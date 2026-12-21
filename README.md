@@ -10,7 +10,7 @@ Fast tools for viewing and editing very large IFC files, written in Rust.
 - Saves to a new file. Everything you didn't change is copied byte for byte.
 - Supports IFC2X3, IFC4 and IFC4X3.
 
-Status: Phase 1 done (desktop app without 3D, command-line tool). Next: the 3D view
+Status: Phase 2 (3D view) done. Next: cutting openings and more geometry types
 (see [Roadmap](#roadmap)).
 
 ## Download (Windows)
@@ -27,7 +27,12 @@ Open a file with **Open…**, by dropping it on the window, or by passing it on 
 
 - **Left panel:** the spatial structure (click a storey to show only its elements) and the
   classes in the model (tick classes to filter, for example `IfcFurniture`).
-- **Middle:** every element, with Class, Name, Tag, Container and GlobalId. Search by name, tag,
+- **3D view:** the model, coloured by class. Drag to orbit, right-drag (or Shift+drag) to pan,
+  scroll to zoom, click to select (Ctrl+click adds to the selection). **Fit**, **Hide**,
+  **Isolate** and **Show all** work on the selection. With **Filters apply to 3D** ticked, the 3D
+  view shows only what the table lists, so clicking a storey in the tree shows just that storey.
+  Spaces are hidden unless **Spaces** is ticked.
+- **Table (below the 3D view):** every element, with Class, Name, Tag, Container and GlobalId. Search by name, tag,
   GlobalId or class. Click to select; Ctrl+click and Shift+click select several.
 - **Right panel:** the selected element's attributes and property sets (including those from its
   type), and an editor for text attributes (Tag, Name, Description, ObjectType, …) that applies
@@ -45,6 +50,10 @@ records will be removed. Nothing is written until **Save as…**, which always w
 | Ctrl+A | Select all elements shown |
 | Delete | Delete selected elements |
 | Esc | Clear selection |
+| F | Fit the selection (or everything) in the 3D view |
+| H | Hide selected in 3D |
+| I | Isolate selected in 3D |
+| Shift+H | Show all in 3D |
 
 ## Command-line tool
 
@@ -64,6 +73,9 @@ ifc-rustify edit model.ifc out.ifc --changes changes.txt
 
 # Check that no reference points to a missing entity
 ifc-rustify check out.ifc
+
+# Build the 3D geometry and print statistics (and element bounds)
+ifc-rustify geom model.ifc --bounds-csv bounds.csv
 ```
 
 `changes.txt` holds one change per line. Copy GlobalIds from any viewer, such as BIMvision or
@@ -91,6 +103,21 @@ Add `-y` to skip the question.
 The schema tables in `crates/ifc-core/schema/` are generated from IfcOpenShell's schema
 definitions with `tools/gen_schema.py`. That is a dev-only step; the app has no Python dependency.
 
+## 3D geometry
+
+`ifc-core::geometry` turns IFC shapes into triangles on all CPU cores. Shared geometry
+(`IfcMappedItem`) is built once and drawn many times by the GPU. Coordinates are stored relative to
+a model origin, so georeferenced models keep their precision. The viewer derives shading from the
+screen instead of storing normals, which halves the GPU memory per vertex. Clicking renders element
+ids to an off-screen buffer and reads back the pixel under the cursor.
+
+On a 2 GB test file (1 million elements, 11.5 million triangles) the geometry is ready about 2 s
+after the file opens.
+
+Not supported yet: openings are not cut (walls show without holes), and clipped elements show
+uncut; advanced B-reps with curved (NURBS) surfaces are skipped. `ifc-rustify geom` lists any shape
+types in your file that aren't supported yet.
+
 ## Building from source
 
 ```bash
@@ -108,12 +135,14 @@ cargo test --release
 - [x] Desktop app: element table, filters, properties panel, delete and edit, undo, save
 
 **Phase 2: 3D viewer**
-- [ ] Placements, extrusions, triangulated meshes, faceted B-reps
-- [ ] Instanced IfcMappedItem geometry
-- [ ] Orbit, pan and zoom, click to select (synced with the table), hide and isolate, colour by class
+- [x] Placements, extrusions (parametric, arbitrary and composite profiles, with holes), revolved
+  solids, swept disks, blocks, cylinders, triangulated and polygonal face sets, faceted B-reps,
+  surface models, bounding boxes. Checked against IfcOpenShell in the tests.
+- [x] Instanced IfcMappedItem geometry
+- [x] Orbit, pan and zoom, click to select (synced with the table), hide and isolate, colour by class
 
 **Phase 3: more geometry and polish**
-- [ ] Boolean cuts (openings), swept solids, curves
+- [ ] Boolean cuts (openings, clipping), advanced B-reps (NURBS), IfcSectionedSolid, more curve types
 - [ ] Box select, bulk property editing
 - [ ] Rendering performance work for huge models
 

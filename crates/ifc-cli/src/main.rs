@@ -51,6 +51,12 @@ enum Cmd {
     },
     /// Check a file for references to missing entities.
     Check { file: PathBuf },
+    /// Build the 3D geometry and print statistics (and optionally per-element bounds as CSV).
+    Geom {
+        file: PathBuf,
+        #[arg(long)]
+        bounds_csv: Option<PathBuf>,
+    },
 }
 
 fn main() {
@@ -215,6 +221,45 @@ fn run(cli: Cli) -> Result<(), String> {
             }
             edits.push(Edit::Delete(deletes));
             finish(&m, edits, &output, yes)?;
+        }
+        Cmd::Geom { file, bounds_csv } => {
+            let m = open(&file)?;
+            let g = ifc_core::geometry::build(&m, &|_| {});
+            println!(
+                "Geometry in {:.1}s: {} elements with geometry, {} triangles, {} shared meshes, {} instances, {} inline meshes",
+                g.seconds,
+                g.products_with_geometry,
+                g.triangles,
+                g.shared.len(),
+                g.instances.len(),
+                g.inline.len()
+            );
+            println!("Origin {:?}, bounds {:?}", g.origin, g.bounds);
+            for (t, n) in g.unsupported.iter().take(15) {
+                println!("  not supported yet: {t} ({n})");
+            }
+            if let Some(path) = bounds_csv {
+                let mut out = String::from("guid,class,minx,miny,minz,maxx,maxy,maxz\n");
+                for (i, b) in g.product_bounds.iter().enumerate() {
+                    if b[0].is_nan() {
+                        continue;
+                    }
+                    let p = &m.products[i];
+                    let o = g.origin;
+                    out.push_str(&format!(
+                        "{},{},{},{},{},{},{},{}\n",
+                        p.guid,
+                        m.class_name(p.class),
+                        b[0] as f64 + o[0],
+                        b[1] as f64 + o[1],
+                        b[2] as f64 + o[2],
+                        b[3] as f64 + o[0],
+                        b[4] as f64 + o[1],
+                        b[5] as f64 + o[2]
+                    ));
+                }
+                std::fs::write(&path, out).map_err(|e| e.to_string())?;
+            }
         }
         Cmd::Check { file } => {
             let m = open(&file)?;

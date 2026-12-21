@@ -10,6 +10,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 
+mod viewer;
+use viewer::{GpuScene, ViewEvent, Viewer};
+
 fn main() -> eframe::Result {
     let start_file = std::env::args_os().nth(1).map(PathBuf::from);
     let options = eframe::NativeOptions {
@@ -26,6 +29,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             let mut app = App::new(cc.egui_ctx.clone());
+            app.viewer = cc.wgpu_render_state.as_ref().map(Viewer::new);
             if let Some(p) = start_file {
                 app.open_file(p);
             }
@@ -39,6 +43,8 @@ enum Msg {
     Loaded(PathBuf, Result<Model, String>),
     Planned(u64, Result<SavePlan, String>),
     Saved(Result<String, String>),
+    GeomProgress(u64, f32),
+    Scene(u64, Box<GpuScene>),
 }
 
 /// Attribute types offered for text editing.
@@ -85,6 +91,18 @@ struct App {
     guid_dialog: bool,
     guid_text: String,
     about: bool,
+
+    // 3D view.
+    viewer: Option<Viewer>,
+    model_gen: u64,
+    geom_progress: Option<f32>,
+    show_3d: bool,
+    show_spaces: bool,
+    filters_3d: bool,
+    hidden_3d: HashSet<u32>,
+    isolate_3d: Option<HashSet<u32>>,
+    class_colors: Vec<u32>,
+    state_sig: (u64, u64),
 }
 
 impl App {
@@ -121,6 +139,16 @@ impl App {
             guid_dialog: false,
             guid_text: String::new(),
             about: false,
+            viewer: None,
+            model_gen: 0,
+            geom_progress: None,
+            show_3d: true,
+            show_spaces: false,
+            filters_3d: true,
+            hidden_3d: HashSet::new(),
+            isolate_3d: None,
+            class_colors: Vec::new(),
+            state_sig: (u64::MAX, 0),
         }
     }
 
@@ -131,6 +159,13 @@ impl App {
             return;
         }
         self.model = None;
+        self.model_gen += 1;
+        self.geom_progress = None;
+        self.hidden_3d.clear();
+        self.isolate_3d = None;
+        if let Some(v) = &mut self.viewer {
+            v.clear();
+        }
         self.edits.clear();
         self.edits_changed();
         self.selected.clear();
@@ -193,6 +228,225 @@ impl App {
             tx.send(Msg::Planned(gen, res)).ok();
             ctx.request_repaint();
         });
+    }
+
+    fn start_geometry(&mut self, m: Arc<Model>) {
+        let Some(v) = &self.viewer else { return };
+        let device = v.device();
+        let gen = self.model_gen;
+        self.geom_progress = Some(0.0);
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let tx2 = tx.clone();
+            let ctx2 = ctx.clone();
+            let g = ifc_core::geometry::build(&m, &move |f| {
+                tx2.send(Msg::GeomProgress(gen, f)).ok();
+                ctx2.request_repaint();
+            });
+            let scene = GpuScene::upload(&device, g);
+            tx.send(Msg::Scene(gen, Box::new(scene))).ok();
+            ctx.request_repaint();
+        });
+    }
+
+    /// Uploads colours and visibility to the viewer when anything they depend on changed.
+    fn sync_3d(&mut self) {
+        let (Some(m), Some(v)) = (self.model.clone(), self.viewer.as_mut()) else {
+            return;
+        };
+        if v.scene.is_none() {
+            return;
+        }
+        let mut h: u64 = self.selected.len() as u64;
+        for &i in &self.selected {
+            h ^= (i as u64 + 1).wrapping_mul(0x9E3779B97F4A7C15);
+        }
+        let sig = (h, self.generation ^ (self.filtered.len() as u64) << 32);
+        if sig == self.state_sig {
+            return;
+        }
+        self.state_sig = sig;
+        let plan = self
+            .plan
+            .as_ref()
+            .filter(|(g, _)| *g == self.generation)
+            .map(|(_, p)| p.as_ref());
+        let mut in_filter = vec![!self.filters_3d; m.products.len()];
+        if self.filters_3d {
+            for &i in &self.filtered {
+                in_filter[i as usize] = true;
+            }
+        }
+        let state: Vec<u32> = (0..m.products.len())
+            .into_par_iter()
+            .map(|i| {
+                let p = &m.products[i];
+                let mut s = self
+                    .class_colors
+                    .get(p.class as usize)
+                    .copied()
+                    .unwrap_or(0xaaaaaa);
+                let space = m.type_name(p.rec).starts_with("IFCSPACE");
+                let hide = !in_filter[i]
+                    || hidden(&self.user_deleted, plan, p.rec)
+                    || (space && !self.show_spaces)
+                    || self.hidden_3d.contains(&(i as u32))
+                    || self
+                        .isolate_3d
+                        .as_ref()
+                        .is_some_and(|iso| !iso.contains(&(i as u32)));
+                if hide {
+                    s |= viewer::HIDDEN;
+                }
+                if self.selected.contains(&(i as u32)) {
+                    s |= viewer::SELECTED;
+                }
+                s
+            })
+            .collect();
+        v.set_state(&state);
+    }
+
+    /// Forces the 3D colours and visibility to be uploaded again.
+    fn touch_3d(&mut self) {
+        self.state_sig = (u64::MAX, 0);
+    }
+
+    fn selection_bounds(&self) -> Option<[f32; 6]> {
+        let scene = self.viewer.as_ref()?.scene.as_ref()?;
+        let mut b = [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        let mut any = false;
+        for &i in &self.selected {
+            let pb = scene.product_bounds[i as usize];
+            if pb[0].is_nan() {
+                continue;
+            }
+            any = true;
+            for k in 0..3 {
+                b[k] = b[k].min(pb[k]);
+                b[k + 3] = b[k + 3].max(pb[k + 3]);
+            }
+        }
+        any.then_some(b)
+    }
+
+    fn fit_3d(&mut self) {
+        let b = self
+            .selection_bounds()
+            .or_else(|| self.viewer.as_ref()?.scene.as_ref().map(|s| s.bounds));
+        if let (Some(b), Some(v)) = (b, self.viewer.as_mut()) {
+            v.fit(b);
+        }
+    }
+
+    fn hide_selected(&mut self) {
+        self.hidden_3d.extend(self.selected.iter().copied());
+        self.selected.clear();
+        self.focus = None;
+        self.touch_3d();
+    }
+
+    fn isolate_selected(&mut self) {
+        if !self.selected.is_empty() {
+            self.isolate_3d = Some(self.selected.clone());
+            self.touch_3d();
+        }
+    }
+
+    fn show_all_3d(&mut self) {
+        self.hidden_3d.clear();
+        self.isolate_3d = None;
+        self.touch_3d();
+    }
+
+    fn view_3d(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button("Fit")
+                .on_hover_text("Zoom to the selection, or to everything (F)")
+                .clicked()
+            {
+                self.fit_3d();
+            }
+            if ui
+                .add_enabled(!self.selected.is_empty(), egui::Button::new("Hide"))
+                .on_hover_text("Hide selected (H)")
+                .clicked()
+            {
+                self.hide_selected();
+            }
+            if ui
+                .add_enabled(!self.selected.is_empty(), egui::Button::new("Isolate"))
+                .on_hover_text("Show only the selected elements (I)")
+                .clicked()
+            {
+                self.isolate_selected();
+            }
+            let any_hidden = !self.hidden_3d.is_empty() || self.isolate_3d.is_some();
+            if ui
+                .add_enabled(any_hidden, egui::Button::new("Show all"))
+                .on_hover_text("Undo hide and isolate (Shift+H)")
+                .clicked()
+            {
+                self.show_all_3d();
+            }
+            ui.separator();
+            if ui.checkbox(&mut self.show_spaces, "Spaces").changed() {
+                self.touch_3d();
+            }
+            if ui
+                .checkbox(&mut self.filters_3d, "Filters apply to 3D")
+                .on_hover_text(
+                    "Show only the elements listed in the table (storey, class and search filters)",
+                )
+                .changed()
+            {
+                self.touch_3d();
+            }
+            if let Some(f) = self.geom_progress {
+                ui.add(
+                    egui::ProgressBar::new(f)
+                        .desired_width(160.0)
+                        .text(format!("Building 3D… {:.0}%", f * 100.0)),
+                );
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.weak("Drag: orbit · Right/Shift+drag: pan · Wheel: zoom · Click: select");
+            });
+        });
+        let Some(v) = self.viewer.as_mut() else {
+            return;
+        };
+        if let Some(ViewEvent::Picked { product, add }) = v.ui(ui) {
+            match product {
+                Some(pi) => {
+                    if add {
+                        if !self.selected.remove(&pi) {
+                            self.selected.insert(pi);
+                            self.focus = Some(pi);
+                        }
+                    } else {
+                        self.selected.clear();
+                        self.selected.insert(pi);
+                        self.focus = Some(pi);
+                    }
+                    self.scroll_to = self.filtered.iter().position(|&x| x == pi);
+                }
+                None if !add => {
+                    self.selected.clear();
+                    self.focus = None;
+                }
+                None => {}
+            }
+        }
     }
 
     fn save(&mut self) {
@@ -265,8 +519,13 @@ impl App {
                                 fmt_n(m.products.len()),
                                 m.schema_id
                             );
-                            self.model = Some(Arc::new(m));
+                            let m = Arc::new(m);
+                            self.class_colors = (0..m.type_names.len())
+                                .map(|t| viewer::class_color(m.class_name(t as u16)))
+                                .collect();
+                            self.model = Some(m.clone());
                             self.filter_dirty = true;
+                            self.start_geometry(m);
                         }
                         Err(e) => self.status = format!("Could not open {}: {e}", path.display()),
                     }
@@ -280,6 +539,32 @@ impl App {
                             }
                             Err(e) => self.status = format!("Error: {e}"),
                         }
+                    }
+                }
+                Msg::GeomProgress(gen, f) => {
+                    if gen == self.model_gen {
+                        self.geom_progress = Some(f);
+                    }
+                }
+                Msg::Scene(gen, scene) => {
+                    if gen == self.model_gen {
+                        self.geom_progress = None;
+                        let unsupported: usize = scene.unsupported.iter().map(|(_, n)| n).sum();
+                        self.status = format!(
+                            "3D ready in {:.1}s: {} elements, {} triangles{}.",
+                            scene.seconds,
+                            fmt_n(scene.products_with_geometry),
+                            fmt_n(scene.triangles),
+                            if unsupported > 0 {
+                                format!(" ({} shapes not supported yet)", fmt_n(unsupported))
+                            } else {
+                                String::new()
+                            }
+                        );
+                        if let Some(v) = &mut self.viewer {
+                            v.set_scene(*scene);
+                        }
+                        self.state_sig = (u64::MAX, 0);
                     }
                 }
                 Msg::Saved(res) => {
@@ -1038,6 +1323,26 @@ impl App {
             return;
         }
         use egui::{Key, Modifiers};
+        let (fit, hide, iso, show_all) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::NONE, Key::F),
+                i.consume_key(Modifiers::NONE, Key::H),
+                i.consume_key(Modifiers::NONE, Key::I),
+                i.consume_key(Modifiers::SHIFT, Key::H),
+            )
+        });
+        if fit {
+            self.fit_3d();
+        }
+        if hide {
+            self.hide_selected();
+        }
+        if iso {
+            self.isolate_selected();
+        }
+        if show_all {
+            self.show_all_3d();
+        }
         let (del, undo, all, save, open, esc) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::NONE, Key::Delete),
@@ -1104,7 +1409,20 @@ impl eframe::App for App {
             .default_size(360.0)
             .min_size(280.0)
             .show(ui, |ui| self.properties(ui));
-        egui::CentralPanel::default().show(ui, |ui| self.table(ui));
+        egui::CentralPanel::default().show(ui, |ui| {
+            if self.viewer.is_some() && self.model.is_some() && self.show_3d {
+                let h = ui.available_height();
+                egui::Panel::bottom("table_panel")
+                    .resizable(true)
+                    .default_size(h * 0.4)
+                    .min_size(120.0)
+                    .show(ui, |ui| self.table(ui));
+                self.view_3d(ui);
+            } else {
+                self.table(ui);
+            }
+        });
+        self.sync_3d();
         self.dialogs(&ctx);
     }
 }

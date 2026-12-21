@@ -10,8 +10,10 @@ name = "IFC-Rustify"
 path = "src/main.rs"
 
 [dependencies]
+bytemuck = { version = "1.25.2", features = ["derive"] }
 eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland", "accesskit"] }
 egui_extras = "0.38.1"
+glam = "0.34.4"
 ifc-core = { path = "../ifc-core" }
 rayon = "1.12.0"
 rfd = "0.18.0"
