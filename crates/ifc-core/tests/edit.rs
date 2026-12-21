@@ -199,3 +199,58 @@ fn deleting_furniture_removes_its_styles_and_layer_entries() {
         assert_eq!(count_class(&out, "IfcSurfaceStyle"), 1, "{f}");
     }
 }
+
+fn stair_and_flights(m: &Model) -> (u32, Vec<u32>) {
+    let stair = m.products.iter().find(|p| m.is_a(p.rec, "IfcStair")).unwrap().rec;
+    let flights: Vec<u32> = m
+        .products
+        .iter()
+        .map(|p| p.rec)
+        .filter(|&r| m.is_a(r, "IfcStairFlight"))
+        .collect();
+    (stair, flights)
+}
+
+#[test]
+fn select_all_but_one_part_keeps_that_part_and_its_assembly() {
+    for f in ["small_ifc4.ifc", "small_ifc2x3.ifc"] {
+        let m = Model::open(&data(f), &|_, _| {}).unwrap();
+        let (_, flights) = stair_and_flights(&m);
+        let keep = flights[0];
+        let all: Vec<u32> = m
+            .products
+            .iter()
+            .map(|p| p.rec)
+            .filter(|&r| r != keep && m.flags(r) & ifc_core::model::flags::TYPE_OBJECT == 0)
+            .collect();
+        let edits = [Edit::Delete(all)];
+        let p = plan(&m, &edits).unwrap();
+        assert!(p.warnings.iter().any(|w| w.contains("assembl")), "{f}: {:?}", p.warnings);
+        let out = roundtrip(&m, &edits);
+        assert_eq!(out.count_dangling_refs(), 0, "{f}");
+        assert_eq!(count_class(&out, "IfcStairFlight"), 1, "{f}");
+        assert_eq!(count_class(&out, "IfcStair"), 1, "{f}");
+        assert_eq!(count_class(&out, "IfcWall"), 0, "{f}");
+        let g = ifc_core::geometry::build(&out, &|_| {});
+        assert_eq!(g.products_with_geometry, 1, "{f}");
+    }
+}
+
+#[test]
+fn deleting_an_assembly_alone_deletes_its_parts() {
+    for f in ["small_ifc4.ifc", "small_ifc2x3.ifc"] {
+        let m = Model::open(&data(f), &|_, _| {}).unwrap();
+        let (_, flights) = stair_and_flights(&m);
+        assert!(flights.len() >= 2);
+        let stairs: Vec<u32> = m
+            .products
+            .iter()
+            .map(|p| p.rec)
+            .filter(|&r| m.is_a(r, "IfcStair"))
+            .collect();
+        let out = roundtrip(&m, &[Edit::Delete(stairs)]);
+        assert_eq!(out.count_dangling_refs(), 0, "{f}");
+        assert_eq!(count_class(&out, "IfcStair"), 0, "{f}");
+        assert_eq!(count_class(&out, "IfcStairFlight"), 0, "{f}");
+    }
+}

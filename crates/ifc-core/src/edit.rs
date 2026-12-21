@@ -107,6 +107,61 @@ fn protect(m: &Model, edits: &[Edit], warnings: &mut Vec<String>) -> Vec<u32> {
             }
         }
     }
+    // Assemblies (and other elements with aggregated or nested parts) follow the selection
+    // of their parts: deleting an assembly alone deletes its parts, but if some of its parts
+    // are selected and others not, the unselected parts stay and so does the assembly.
+    let parts_of = |a: u32| -> Vec<u32> {
+        let aid = m.id(a);
+        let mut v = Vec::new();
+        for &r in m.referrers(a) {
+            let tn = m.type_name(r);
+            if tn != "IFCRELAGGREGATES" && tn != "IFCRELNESTS" {
+                continue;
+            }
+            let Ok(p) = m.params(r) else { continue };
+            let get = |name: &str| m.attr_index(r, name).and_then(|i| p.get(i));
+            if get("RelatingObject").and_then(|v| v.as_ref_id()) != Some(aid) {
+                continue;
+            }
+            if let Some(Value::List(l)) = get("RelatedObjects") {
+                v.extend(l.iter().filter_map(|x| x.as_ref_id()).filter_map(|id| m.idx_of(id)));
+            }
+        }
+        v
+    };
+    let groups: Vec<(u32, Vec<u32>)> = m
+        .products
+        .iter()
+        .map(|p| p.rec)
+        .filter(|&r| targeted[r as usize] && m.flags(r) & flags::SPATIAL == 0)
+        .map(|r| (r, parts_of(r)))
+        .filter(|(_, parts)| !parts.is_empty())
+        .collect();
+    let mut assemblies = 0usize;
+    loop {
+        let mut changed = false;
+        for (a, parts) in &groups {
+            if !targeted[*a as usize] {
+                continue;
+            }
+            let some_deleted = parts.iter().any(|&x| targeted[x as usize]);
+            let some_kept = parts.iter().any(|&x| !targeted[x as usize]);
+            if some_deleted && some_kept {
+                targeted[*a as usize] = false;
+                assemblies += 1;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    if assemblies > 0 {
+        warnings.push(format!(
+            "{assemblies} assembly(ies) kept because some of their parts were not selected (only the selected parts are deleted)."
+        ));
+    }
+
     // Spatial nodes that hold something that stays.
     let mut needed = vec![false; m.spatial.len()];
     for p in &m.products {

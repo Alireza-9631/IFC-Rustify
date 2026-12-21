@@ -971,35 +971,34 @@ impl App {
     }
 
     fn bottom_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if let Some((stage, f)) = &self.busy {
-                ui.add(
-                    egui::ProgressBar::new(*f)
-                        .desired_width(260.0)
-                        .text(format!("{stage}… {:.0}%", f * 100.0))
-                        .animate(true),
-                );
-            } else {
-                ui.label(&self.status);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !self.edits.is_empty() {
-                    let removed = match &self.plan {
-                        Some((g, p)) if *g == self.generation => {
-                            format!(
-                                " · {} records will be removed on save",
-                                fmt_n(p.deleted_count())
-                            )
-                        }
-                        _ => " · working out what to remove…".into(),
-                    };
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{} pending change(s){removed}",
-                            self.edits.len()
-                        ))
+        // Right side first, so a long status message is cut short instead of overlapping it.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if !self.edits.is_empty() {
+                let removed = match &self.plan {
+                    Some((g, p)) if *g == self.generation => {
+                        format!(
+                            " · {} records will be removed on save",
+                            fmt_n(p.deleted_count())
+                        )
+                    }
+                    _ => " · working out what to remove…".into(),
+                };
+                ui.label(
+                    egui::RichText::new(format!("{} pending change(s){removed}", self.edits.len()))
                         .strong(),
+                );
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if let Some((stage, f)) = &self.busy {
+                    ui.add(
+                        egui::ProgressBar::new(*f)
+                            .desired_width(260.0)
+                            .text(format!("{stage}… {:.0}%", f * 100.0))
+                            .animate(true),
                     );
+                } else {
+                    ui.add(egui::Label::new(&self.status).truncate())
+                        .on_hover_text(&self.status);
                 }
             });
         });
