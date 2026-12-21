@@ -1,0 +1,776 @@
+IfcActionRequest|IfcControl|0|PredefinedType~1~IfcActionRequestTypeEnum;Status~1~IfcLabel;LongDescription~1~IfcText
+IfcActor|IfcObject|0|TheActor~0~IfcActorSelect
+IfcActorRole||0|Role~0~IfcRoleEnum;UserDefinedRole~1~IfcLabel;Description~1~IfcText
+IfcActuator|IfcDistributionControlElement|0|PredefinedType~1~IfcActuatorTypeEnum
+IfcActuatorType|IfcDistributionControlElementType|0|PredefinedType~0~IfcActuatorTypeEnum
+IfcAddress||1|Purpose~1~IfcAddressTypeEnum;Description~1~IfcText;UserDefinedPurpose~1~IfcLabel
+IfcAdvancedBrep|IfcManifoldSolidBrep|0|
+IfcAdvancedBrepWithVoids|IfcAdvancedBrep|0|Voids~0~SET [1:?] OF IfcClosedShell
+IfcAdvancedFace|IfcFaceSurface|0|
+IfcAirTerminal|IfcFlowTerminal|0|PredefinedType~1~IfcAirTerminalTypeEnum
+IfcAirTerminalBox|IfcFlowController|0|PredefinedType~1~IfcAirTerminalBoxTypeEnum
+IfcAirTerminalBoxType|IfcFlowControllerType|0|PredefinedType~0~IfcAirTerminalBoxTypeEnum
+IfcAirTerminalType|IfcFlowTerminalType|0|PredefinedType~0~IfcAirTerminalTypeEnum
+IfcAirToAirHeatRecovery|IfcEnergyConversionDevice|0|PredefinedType~1~IfcAirToAirHeatRecoveryTypeEnum
+IfcAirToAirHeatRecoveryType|IfcEnergyConversionDeviceType|0|PredefinedType~0~IfcAirToAirHeatRecoveryTypeEnum
+IfcAlarm|IfcDistributionControlElement|0|PredefinedType~1~IfcAlarmTypeEnum
+IfcAlarmType|IfcDistributionControlElementType|0|PredefinedType~0~IfcAlarmTypeEnum
+IfcAnnotation|IfcProduct|0|
+IfcAnnotationFillArea|IfcGeometricRepresentationItem|0|OuterBoundary~0~IfcCurve;InnerBoundaries~1~SET [1:?] OF IfcCurve
+IfcApplication||0|ApplicationDeveloper~0~IfcOrganization;Version~0~IfcLabel;ApplicationFullName~0~IfcLabel;ApplicationIdentifier~0~IfcIdentifier
+IfcAppliedValue||0|Name~1~IfcLabel;Description~1~IfcText;AppliedValue~1~IfcAppliedValueSelect;UnitBasis~1~IfcMeasureWithUnit;ApplicableDate~1~IfcDate;FixedUntilDate~1~IfcDate;Category~1~IfcLabel;Condition~1~IfcLabel;ArithmeticOperator~1~IfcArithmeticOperatorEnum;Components~1~LIST [1:?] OF IfcAppliedValue
+IfcApproval||0|Identifier~1~IfcIdentifier;Name~1~IfcLabel;Description~1~IfcText;TimeOfApproval~1~IfcDateTime;Status~1~IfcLabel;Level~1~IfcLabel;Qualifier~1~IfcText;RequestingApproval~1~IfcActorSelect;GivingApproval~1~IfcActorSelect
+IfcApprovalRelationship|IfcResourceLevelRelationship|0|RelatingApproval~0~IfcApproval;RelatedApprovals~0~SET [1:?] OF IfcApproval
+IfcArbitraryClosedProfileDef|IfcProfileDef|0|OuterCurve~0~IfcCurve
+IfcArbitraryOpenProfileDef|IfcProfileDef|0|Curve~0~IfcBoundedCurve
+IfcArbitraryProfileDefWithVoids|IfcArbitraryClosedProfileDef|0|InnerCurves~0~SET [1:?] OF IfcCurve
+IfcAsset|IfcGroup|0|Identification~1~IfcIdentifier;OriginalValue~1~IfcCostValue;CurrentValue~1~IfcCostValue;TotalReplacementCost~1~IfcCostValue;Owner~1~IfcActorSelect;User~1~IfcActorSelect;ResponsiblePerson~1~IfcPerson;IncorporationDate~1~IfcDate;DepreciatedValue~1~IfcCostValue
+IfcAsymmetricIShapeProfileDef|IfcParameterizedProfileDef|0|BottomFlangeWidth~0~IfcPositiveLengthMeasure;OverallDepth~0~IfcPositiveLengthMeasure;WebThickness~0~IfcPositiveLengthMeasure;BottomFlangeThickness~0~IfcPositiveLengthMeasure;BottomFlangeFilletRadius~1~IfcNonNegativeLengthMeasure;TopFlangeWidth~0~IfcPositiveLengthMeasure;TopFlangeThickness~1~IfcPositiveLengthMeasure;TopFlangeFilletRadius~1~IfcNonNegativeLengthMeasure;BottomFlangeEdgeRadius~1~IfcNonNegativeLengthMeasure;BottomFlangeSlope~1~IfcPlaneAngleMeasure;TopFlangeEdgeRadius~1~IfcNonNegativeLengthMeasure;TopFlangeSlope~1~IfcPlaneAngleMeasure
+IfcAudioVisualAppliance|IfcFlowTerminal|0|PredefinedType~1~IfcAudioVisualApplianceTypeEnum
+IfcAudioVisualApplianceType|IfcFlowTerminalType|0|PredefinedType~0~IfcAudioVisualApplianceTypeEnum
+IfcAxis1Placement|IfcPlacement|0|Axis~1~IfcDirection
+IfcAxis2Placement2D|IfcPlacement|0|RefDirection~1~IfcDirection
+IfcAxis2Placement3D|IfcPlacement|0|Axis~1~IfcDirection;RefDirection~1~IfcDirection
+IfcBeam|IfcBuildingElement|0|PredefinedType~1~IfcBeamTypeEnum
+IfcBeamStandardCase|IfcBeam|0|
+IfcBeamType|IfcBuildingElementType|0|PredefinedType~0~IfcBeamTypeEnum
+IfcBlobTexture|IfcSurfaceTexture|0|RasterFormat~0~IfcIdentifier;RasterCode~0~IfcBinary
+IfcBlock|IfcCsgPrimitive3D|0|XLength~0~IfcPositiveLengthMeasure;YLength~0~IfcPositiveLengthMeasure;ZLength~0~IfcPositiveLengthMeasure
+IfcBoiler|IfcEnergyConversionDevice|0|PredefinedType~1~IfcBoilerTypeEnum
+IfcBoilerType|IfcEnergyConversionDeviceType|0|PredefinedType~0~IfcBoilerTypeEnum
+IfcBooleanClippingResult|IfcBooleanResult|0|
+IfcBooleanResult|IfcGeometricRepresentationItem|0|Operator~0~IfcBooleanOperator;FirstOperand~0~IfcBooleanOperand;SecondOperand~0~IfcBooleanOperand
+IfcBoundaryCondition||1|Name~1~IfcLabel
+IfcBoundaryCurve|IfcCompositeCurveOnSurface|0|
+IfcBoundaryEdgeCondition|IfcBoundaryCondition|0|TranslationalStiffnessByLengthX~1~IfcModulusOfTranslationalSubgradeReactionSelect;TranslationalStiffnessByLengthY~1~IfcModulusOfTranslationalSubgradeReactionSelect;TranslationalStiffnessByLengthZ~1~IfcModulusOfTranslationalSubgradeReactionSelect;RotationalStiffnessByLengthX~1~IfcModulusOfRotationalSubgradeReactionSelect;RotationalStiffnessByLengthY~1~IfcModulusOfRotationalSubgradeReactionSelect;RotationalStiffnessByLengthZ~1~IfcModulusOfRotationalSubgradeReactionSelect
+IfcBoundaryFaceCondition|IfcBoundaryCondition|0|TranslationalStiffnessByAreaX~1~IfcModulusOfSubgradeReactionSelect;TranslationalStiffnessByAreaY~1~IfcModulusOfSubgradeReactionSelect;TranslationalStiffnessByAreaZ~1~IfcModulusOfSubgradeReactionSelect
+IfcBoundaryNodeCondition|IfcBoundaryCondition|0|TranslationalStiffnessX~1~IfcTranslationalStiffnessSelect;TranslationalStiffnessY~1~IfcTranslationalStiffnessSelect;TranslationalStiffnessZ~1~IfcTranslationalStiffnessSelect;RotationalStiffnessX~1~IfcRotationalStiffnessSelect;RotationalStiffnessY~1~IfcRotationalStiffnessSelect;RotationalStiffnessZ~1~IfcRotationalStiffnessSelect
+IfcBoundaryNodeConditionWarping|IfcBoundaryNodeCondition|0|WarpingStiffness~1~IfcWarpingStiffnessSelect
+IfcBoundedCurve|IfcCurve|1|
+IfcBoundedSurface|IfcSurface|1|
+IfcBoundingBox|IfcGeometricRepresentationItem|0|Corner~0~IfcCartesianPoint;XDim~0~IfcPositiveLengthMeasure;YDim~0~IfcPositiveLengthMeasure;ZDim~0~IfcPositiveLengthMeasure
+IfcBoxedHalfSpace|IfcHalfSpaceSolid|0|Enclosure~0~IfcBoundingBox
+IfcBSplineCurve|IfcBoundedCurve|1|Degree~0~IfcInteger;ControlPointsList~0~LIST [2:?] OF IfcCartesianPoint;CurveForm~0~IfcBSplineCurveForm;ClosedCurve~0~IfcLogical;SelfIntersect~0~IfcLogical
+IfcBSplineCurveWithKnots|IfcBSplineCurve|0|KnotMultiplicities~0~LIST [2:?] OF IfcInteger;Knots~0~LIST [2:?] OF IfcParameterValue;KnotSpec~0~IfcKnotType
+IfcBSplineSurface|IfcBoundedSurface|1|UDegree~0~IfcInteger;VDegree~0~IfcInteger;ControlPointsList~0~LIST [2:?] OF LIST [2:?] OF IfcCartesianPoint;SurfaceForm~0~IfcBSplineSurfaceForm;UClosed~0~IfcLogical;VClosed~0~IfcLogical;SelfIntersect~0~IfcLogical
+IfcBSplineSurfaceWithKnots|IfcBSplineSurface|0|UMultiplicities~0~LIST [2:?] OF IfcInteger;VMultiplicities~0~LIST [2:?] OF IfcInteger;UKnots~0~LIST [2:?] OF IfcParameterValue;VKnots~0~LIST [2:?] OF IfcParameterValue;KnotSpec~0~IfcKnotType
+IfcBuilding|IfcSpatialStructureElement|0|ElevationOfRefHeight~1~IfcLengthMeasure;ElevationOfTerrain~1~IfcLengthMeasure;BuildingAddress~1~IfcPostalAddress
+IfcBuildingElement|IfcElement|1|
+IfcBuildingElementPart|IfcElementComponent|0|PredefinedType~1~IfcBuildingElementPartTypeEnum
+IfcBuildingElementPartType|IfcElementComponentType|0|PredefinedType~0~IfcBuildingElementPartTypeEnum
+IfcBuildingElementProxy|IfcBuildingElement|0|PredefinedType~1~IfcBuildingElementProxyTypeEnum
+IfcBuildingElementProxyType|IfcBuildingElementType|0|PredefinedType~0~IfcBuildingElementProxyTypeEnum
+IfcBuildingElementType|IfcElementType|1|
+IfcBuildingStorey|IfcSpatialStructureElement|0|Elevation~1~IfcLengthMeasure
+IfcBuildingSystem|IfcSystem|0|PredefinedType~1~IfcBuildingSystemTypeEnum;LongName~1~IfcLabel
+IfcBurner|IfcEnergyConversionDevice|0|PredefinedType~1~IfcBurnerTypeEnum
+IfcBurnerType|IfcEnergyConversionDeviceType|0|PredefinedType~0~IfcBurnerTypeEnum
+IfcCableCarrierFitting|IfcFlowFitting|0|PredefinedType~1~IfcCableCarrierFittingTypeEnum
+IfcCableCarrierFittingType|IfcFlowFittingType|0|PredefinedType~0~IfcCableCarrierFittingTypeEnum
+IfcCableCarrierSegment|IfcFlowSegment|0|PredefinedType~1~IfcCableCarrierSegmentTypeEnum
+IfcCableCarrierSegmentType|IfcFlowSegmentType|0|PredefinedType~0~IfcCableCarrierSegmentTypeEnum
+IfcCableFitting|IfcFlowFitting|0|PredefinedType~1~IfcCableFittingTypeEnum
+IfcCableFittingType|IfcFlowFittingType|0|PredefinedType~0~IfcCableFittingTypeEnum
+IfcCableSegment|IfcFlowSegment|0|PredefinedType~1~IfcCableSegmentTypeEnum
+IfcCableSegmentType|IfcFlowSegmentType|0|PredefinedType~0~IfcCableSegmentTypeEnum
+IfcCartesianPoint|IfcPoint|0|Coordinates~0~LIST [1:3] OF IfcLengthMeasure
+IfcCartesianPointList|IfcGeometricRepresentationItem|1|
+IfcCartesianPointList2D|IfcCartesianPointList|0|CoordList~0~LIST [1:?] OF LIST [2:2] OF IfcLengthMeasure
+IfcCartesianPointList3D|IfcCartesianPointList|0|CoordList~0~LIST [1:?] OF LIST [3:3] OF IfcLengthMeasure
+IfcCartesianTransformationOperator|IfcGeometricRepresentationItem|1|Axis1~1~IfcDirection;Axis2~1~IfcDirection;LocalOrigin~0~IfcCartesianPoint;Scale~1~IfcReal
+IfcCartesianTransformationOperator2D|IfcCartesianTransformationOperator|0|
+IfcCartesianTransformationOperator2DnonUniform|IfcCartesianTransformationOperator2D|0|Scale2~1~IfcReal
+IfcCartesianTransformationOperator3D|IfcCartesianTransformationOperator|0|Axis3~1~IfcDirection
+IfcCartesianTransformationOperator3DnonUniform|IfcCartesianTransformationOperator3D|0|Scale2~1~IfcReal;Scale3~1~IfcReal
+IfcCenterLineProfileDef|IfcArbitraryOpenProfileDef|0|Thickness~0~IfcPositiveLengthMeasure
+IfcChiller|IfcEnergyConversionDevice|0|PredefinedType~1~IfcChillerTypeEnum
+IfcChillerType|IfcEnergyConversionDeviceType|0|PredefinedType~0~IfcChillerTypeEnum
+IfcChimney|IfcBuildingElement|0|PredefinedType~1~IfcChimneyTypeEnum
+IfcChimneyType|IfcBuildingElementType|0|PredefinedType~0~IfcChimneyTypeEnum
+IfcCircle|IfcConic|0|Radius~0~IfcPositiveLengthMeasure
+IfcCircleHollowProfileDef|IfcCircleProfileDef|0|WallThickness~0~IfcPositiveLengthMeasure
+IfcCircleProfileDef|IfcParameterizedProfileDef|0|Radius~0~IfcPositiveLengthMeasure
+IfcCivilElement|IfcElement|0|
+IfcCivilElementType|IfcElementType|0|
+IfcClassification|IfcExternalInformation|0|Source~1~IfcLabel;Edition~1~IfcLabel;EditionDate~1~IfcDate;Name~0~IfcLabel;Description~1~IfcText;Location~1~IfcURIReference;ReferenceTokens~1~LIST [1:?] OF IfcIdentifier
+IfcClassificationReference|IfcExternalReference|0|ReferencedSource~1~IfcClassificationReferenceSelect;Description~1~IfcText;Sort~1~IfcIdentifier
+IfcClosedShell|IfcConnectedFaceSet|0|
+IfcCoil|IfcEnergyConversionDevice|0|PredefinedType~1~IfcCoilTypeEnum
+IfcCoilType|IfcEnergyConversionDeviceType|0|PredefinedType~0~IfcCoilTypeEnum
+IfcColourRgb|IfcColourSpecification|0|Red~0~IfcNormalisedRatioMeasure;Green~0~IfcNormalisedRatioMeasure;Blue~0~IfcNormalisedRatioMeasure
+IfcColourRgbList|IfcPresentationItem|0|ColourList~0~LIST [1:?] OF LIST [3:3] OF IfcNormalisedRatioMeasure
+IfcColourSpecification|IfcPresentationItem|1|Name~1~IfcLabel
+IfcColumn|IfcBuildingElement|0|PredefinedType~1~IfcColumnTypeEnum
+IfcColumnStandardCase|IfcColumn|0|
+IfcColumnType|IfcBuildingElementType|0|PredefinedType~0~IfcColumnTypeEnum
+IfcCommunicationsAppliance|IfcFlowTerminal|0|PredefinedType~1~IfcCommunicationsApplianceTypeEnum
+IfcCommunicationsApplianceType|IfcFlowTerminalType|0|PredefinedType~0~IfcCommunicationsApplianceTypeEnum
+IfcComplexProperty|IfcProperty|0|UsageName~0~IfcIdentifier;HasProperties~0~SET [1:?] OF IfcProperty
+IfcComplexPropertyTemplate|IfcPropertyTemplate|0|UsageName~1~IfcLabel;TemplateType~1~IfcComplexPropertyTemplateTypeEnum;HasPropertyTemplates~1~SET [1:?] OF IfcPropertyTemplate
+IfcCompositeCurve|IfcBoundedCurve|0|Segments~0~LIST [1:?] OF IfcCompositeCurveSegment;SelfIntersect~0~IfcLogical
+IfcCompositeCurveOnSurface|IfcCompositeCurve|0|
+IfcCompositeCurveSegment|IfcGeometricRepresentationItem|0|Transition~0~IfcTransitionCode;SameSense~0~IfcBoolean;ParentCurve~0~IfcCurve
+IfcCompositeProfileDef|IfcProfileDef|0|Profiles~0~SET [2:?] OF IfcProfileDef;Label~1~IfcLabel
+IfcCompressor|IfcFlowMovingDevice|0|PredefinedType~1~IfcCompressorTypeEnum
+IfcCompressorType|IfcFlowMovingDeviceType|0|PredefinedType~0~IfcCompressorTypeEnum
+IfcCondenser|IfcEnergyConversionDevice|0|PredefinedType~1~IfcCondenserTypeEnum
+IfcCondenserType|IfcEnergyConversionDeviceType|0|PredefinedType~0~IfcCondenserTypeEnum
+IfcConic|IfcCurve|1|Position~0~IfcAxis2Placement
+IfcConnectedFaceSet|IfcTopologicalRepresentationItem|0|CfsFaces~0~SET [1:?] OF IfcFace
+IfcConnectionCurveGeometry|IfcConnectionGeometry|0|CurveOnRelatingElement~0~IfcCurveOrEdgeCurve;CurveOnRelatedElement~1~IfcCurveOrEdgeCurve
+IfcConnectionGeometry||1|
+IfcConnectionPointEccentricity|IfcConnectionPointGeometry|0|EccentricityInX~1~IfcLengthMeasure;EccentricityInY~1~IfcLengthMeasure;EccentricityInZ~1~IfcLengthMeasure
+IfcConnectionPointGeometry|IfcConnectionGeometry|0|PointOnRelatingElement~0~IfcPointOrVertexPoint;PointOnRelatedElement~1~IfcPointOrVertexPoint
+IfcConnectionSurfaceGeometry|IfcConnectionGeometry|0|SurfaceOnRelatingElement~0~IfcSurfaceOrFaceSurface;SurfaceOnRelatedElement~1~IfcSurfaceOrFaceSurface
+IfcConnectionVolumeGeometry|IfcConnectionGeometry|0|VolumeOnRelatingElement~0~IfcSolidOrShell;VolumeOnRelatedElement~1~IfcSolidOrShell
+IfcConstraint||1|Name~0~IfcLabel;Description~1~IfcText;ConstraintGrade~0~IfcConstraintEnum;ConstraintSource~1~IfcLabel;CreatingActor~1~IfcActorSelect;CreationTime~1~IfcDateTime;UserDefinedGrade~1~IfcLabel
+IfcConstructionEquipmentResource|IfcConstructionResource|0|PredefinedType~1~IfcConstructionEquipmentResourceTypeEnum
+IfcConstructionEquipmentResourceType|IfcConstructionResourceType|0|PredefinedType~0~IfcConstructionEquipmentResourceTypeEnum
+IfcConstructionMaterialResource|IfcConstructionResource|0|PredefinedType~1~IfcConstructionMaterialResourceTypeEnum
+IfcConstructionMaterialResourceType|IfcConstructionResourceType|0|PredefinedType~0~IfcConstructionMaterialResourceTypeEnum
+IfcConstructionProductResource|IfcConstructionResource|0|PredefinedType~1~IfcConstructionProductResourceTypeEnum
+IfcConstructionProductResourceType|IfcConstructionResourceType|0|PredefinedType~0~IfcConstructionProductResourceTypeEnum
+IfcConstructionResource|IfcResource|1|Usage~1~IfcResourceTime;BaseCosts~1~LIST [1:?] OF IfcAppliedValue;BaseQuantity~1~IfcPhysicalQuantity
+IfcConstructionResourceType|IfcTypeResource|1|BaseCosts~1~LIST [1:?] OF IfcAppliedValue;BaseQuantity~1~IfcPhysicalQuantity
+IfcContext|IfcObjectDefinition|1|ObjectType~1~IfcLabel;LongName~1~IfcLabel;Phase~1~IfcLabel;RepresentationContexts~1~SET [1:?] OF IfcRepresentationContext;UnitsInContext~1~IfcUnitAssignment
+IfcContextDependentUnit|IfcNamedUnit|0|Name~0~IfcLabel
+IfcControl|IfcObject|1|Identification~1~IfcIdentifier
+IfcController|IfcDistributionControlElement|0|PredefinedType~1~IfcControllerTypeEnum
+IfcControllerType|IfcDistributionControlElementType|0|PredefinedType~0~IfcControllerTypeEnum
+IfcConversionBasedUnit|IfcNamedUnit|0|Name~0~IfcLabel;ConversionFactor~0~IfcMeasureWithUnit
+IfcConversionBasedUnitWithOffset|IfcConversionBasedUnit|0|ConversionOffset~0~IfcReal
+IfcCooledBeam|IfcEnergyConversionDevice|0|PredefinedType~1~IfcCooledBeamTypeEnum
+IfcCooledBeamType|IfcEnergyConversionDeviceType|0|PredefinedType~0~IfcCooledBeamTypeEnum
+IfcCoolingTower|IfcEnergyConversionDevice|0|PredefinedType~1~IfcCoolingTowerTypeEnum
+IfcCoolingTowerType|IfcEnergyConversionDeviceType|0|PredefinedType~0~IfcCoolingTowerTypeEnum
+IfcCoordinateOperation||1|SourceCRS~0~IfcCoordinateReferenceSystemSelect;TargetCRS~0~IfcCoordinateReferenceSystem
+IfcCoordinateReferenceSystem||1|Name~0~IfcLabel;Description~1~IfcText;GeodeticDatum~1~IfcIdentifier;VerticalDatum~1~IfcIdentifier
+IfcCostItem|IfcControl|0|PredefinedType~1~IfcCostItemTypeEnum;CostValues~1~LIST [1:?] OF IfcCostValue;CostQuantities~1~LIST [1:?] OF IfcPhysicalQuantity
+IfcCostSchedule|IfcControl|0|PredefinedType~1~IfcCostScheduleTypeEnum;Status~1~IfcLabel;SubmittedOn~1~IfcDateTime;UpdateDate~1~IfcDateTime
+IfcCostValue|IfcAppliedValue|0|
+IfcCovering|IfcBuildingElement|0|PredefinedType~1~IfcCoveringTypeEnum
+IfcCoveringType|IfcBuildingElementType|0|PredefinedType~0~IfcCoveringTypeEnum
+IfcCrewResource|IfcConstructionResource|0|PredefinedType~1~IfcCrewResourceTypeEnum
+IfcCrewResourceType|IfcConstructionResourceType|0|PredefinedType~0~IfcCrewResourceTypeEnum
+IfcCsgPrimitive3D|IfcGeometricRepresentationItem|1|Position~0~IfcAxis2Placement3D
+IfcCsgSolid|IfcSolidModel|0|TreeRootExpression~0~IfcCsgSelect
+IfcCShapeProfileDef|IfcParameterizedProfileDef|0|Depth~0~IfcPositiveLengthMeasure;Width~0~IfcPositiveLengthMeasure;WallThickness~0~IfcPositiveLengthMeasure;Girth~0~IfcPositiveLengthMeasure;InternalFilletRadius~1~IfcNonNegativeLengthMeasure
+IfcCurrencyRelationship|IfcResourceLevelRelationship|0|RelatingMonetaryUnit~0~IfcMonetaryUnit;RelatedMonetaryUnit~0~IfcMonetaryUnit;ExchangeRate~0~IfcPositiveRatioMeasure;RateDateTime~1~IfcDateTime;RateSource~1~IfcLibraryInformation
+IfcCurtainWall|IfcBuildingElement|0|PredefinedType~1~IfcCurtainWallTypeEnum
+IfcCurtainWallType|IfcBuildingElementType|0|PredefinedType~0~IfcCurtainWallTypeEnum
+IfcCurve|IfcGeometricRepresentationItem|1|
+IfcCurveBoundedPlane|IfcBoundedSurface|0|BasisSurface~0~IfcPlane;OuterBoundary~0~IfcCurve;InnerBoundaries~0~SET [0:?] OF IfcCurve
+IfcCurveBoundedSurface|IfcBoundedSurface|0|BasisSurface~0~IfcSurface;Boundaries~0~SET [1:?] OF IfcBoundaryCurve;ImplicitOuter~0~IfcBoolean
+IfcCurveStyle|IfcPresentationStyle|0|CurveFont~1~IfcCurveFontOrScaledCurveFontSelect;CurveWidth~1~IfcSizeSelect;CurveColour~1~IfcColour;ModelOrDraughting~1~IfcBoolean
+IfcCurveStyleFont|IfcPresentationItem|0|Name~1~IfcLabel;PatternList~0~LIST [1:?] OF IfcCurveStyleFontPattern
+IfcCurveStyleFontAndScaling|IfcPresentationItem|0|Name~1~IfcLabel;CurveFont~0~IfcCurveStyleFontSelect;CurveFontScaling~0~IfcPositiveRatioMeasure
+IfcCurveStyleFontPattern|IfcPresentationItem|0|VisibleSegmentLength~0~IfcLengthMeasure;InvisibleSegmentLength~0~IfcPositiveLengthMeasure
+IfcCylindricalSurface|IfcElementarySurface|0|Radius~0~IfcPositiveLengthMeasure
+IfcDamper|IfcFlowController|0|PredefinedType~1~IfcDamperTypeEnum
+IfcDamperType|IfcFlowControllerType|0|PredefinedType~0~IfcDamperTypeEnum
+IfcDerivedProfileDef|IfcProfileDef|0|ParentProfile~0~IfcProfileDef;Operator~0~IfcCartesianTransformationOperator2D;Label~1~IfcLabel
+IfcDerivedUnit||0|Elements~0~SET [1:?] OF IfcDerivedUnitElement;UnitType~0~IfcDerivedUnitEnum;UserDefinedType~1~IfcLabel
+IfcDerivedUnitElement||0|Unit~0~IfcNamedUnit;Exponent~0~INTEGER
+IfcDimensionalExponents||0|LengthExponent~0~INTEGER;MassExponent~0~INTEGER;TimeExponent~0~INTEGER;ElectricCurrentExponent~0~INTEGER;ThermodynamicTemperatureExponent~0~INTEGER;AmountOfSubstanceExponent~0~INTEGER;LuminousIntensityExponent~0~INTEGER
+IfcDirection|IfcGeometricRepresentationItem|0|DirectionRatios~0~LIST [2:3] OF IfcReal
+IfcDiscreteAccessory|IfcElementComponent|0|PredefinedType~1~IfcDiscreteAccessoryTypeEnum
+IfcDiscreteAccessoryType|IfcElementComponentType|0|PredefinedType~0~IfcDiscreteAccessoryTypeEnum
+IfcDistributionChamberElement|IfcDistributionFlowElement|0|PredefinedType~1~IfcDistributionChamberElementTypeEnum
+IfcDistributionChamberElementType|IfcDistributionFlowElementType|0|PredefinedType~0~IfcDistributionChamberElementTypeEnum
+IfcDistributionCircuit|IfcDistributionSystem|0|
+IfcDistributionControlElement|IfcDistributionElement|0|
+IfcDistributionControlElementType|IfcDistributionElementType|1|
+IfcDistributionElement|IfcElement|0|
+IfcDistributionElementType|IfcElementType|0|
+IfcDistributionFlowElement|IfcDistributionElement|0|
+IfcDistributionFlowElementType|IfcDistributionElementType|1|
+IfcDistributionPort|IfcPort|0|FlowDirection~1~IfcFlowDirectionEnum;PredefinedType~1~IfcDistributionPortTypeEnum;SystemType~1~IfcDistributionSystemEnum
+IfcDistributionSystem|IfcSystem|0|LongName~1~IfcLabel;PredefinedType~1~IfcDistributionSystemEnum
+IfcDocumentInformation|IfcExternalInformation|0|Identification~0~IfcIdentifier;Name~0~IfcLabel;Description~1~IfcText;Location~1~IfcURIReference;Purpose~1~IfcText;IntendedUse~1~IfcText;Scope~1~IfcText;Revision~1~IfcLabel;DocumentOwner~1~IfcActorSelect;Editors~1~SET [1:?] OF IfcActorSelect;CreationTime~1~IfcDateTime;LastRevisionTime~1~IfcDateTime;ElectronicFormat~1~IfcIdentifier;ValidFrom~1~IfcDate;ValidUntil~1~IfcDate;Confidentiality~1~IfcDocumentConfidentialityEnum;Status~1~IfcDocumentStatusEnum
+IfcDocumentInformationRelationship|IfcResourceLevelRelationship|0|RelatingDocument~0~IfcDocumentInformation;RelatedDocuments~0~SET [1:?] OF IfcDocumentInformation;RelationshipType~1~IfcLabel
+IfcDocumentReference|IfcExternalReference|0|Description~1~IfcText;ReferencedDocument~1~IfcDocumentInformation
+IfcDoor|IfcBuildingElement|0|OverallHeight~1~IfcPositiveLengthMeasure;OverallWidth~1~IfcPositiveLengthMeasure;PredefinedType~1~IfcDoorTypeEnum;OperationType~1~IfcDoorTypeOperationEnum;UserDefinedOperationType~1~IfcLabel
+IfcDoorLiningProperties|IfcPreDefinedPropertySet|0|LiningDepth~1~IfcPositiveLengthMeasure;LiningThickness~1~IfcNonNegativeLengthMeasure;ThresholdDepth~1~IfcPositiveLengthMeasure;ThresholdThickness~1~IfcNonNegativeLengthMeasure;TransomThickness~1~IfcNonNegativeLengthMeasure;TransomOffset~1~IfcLengthMeasure;LiningOffset~1~IfcLengthMeasure;ThresholdOffset~1~IfcLengthMeasure;CasingThickness~1~IfcPositiveLengthMeasure;CasingDepth~1~IfcPositiveLengthMeasure;ShapeAspectStyle~1~IfcShapeAspect;LiningToPanelOffsetX~1~IfcLengthMeasure;LiningToPanelOffsetY~1~IfcLengthMeasure
+IfcDoorPanelProperties|IfcPreDefinedPropertySet|0|PanelDepth~1~IfcPositiveLengthMeasure;PanelOperation~0~IfcDoorPanelOperationEnum;PanelWidth~1~IfcNormalisedRatioMeasure;PanelPosition~0~IfcDoorPanelPositionEnum;ShapeAspectStyle~1~IfcShapeAspect
+IfcDoorStandardCase|IfcDoor|0|
+IfcDoorStyle|IfcTypeProduct|0|OperationType~0~IfcDoorStyleOperationEnum;ConstructionType~0~IfcDoorStyleConstructionEnum;ParameterTakesPrecedence~0~IfcBoolean;Sizeable~0~IfcBoolean
+IfcDoorType|IfcBuildingElementType|0|PredefinedType~0~IfcDoorTypeEnum;OperationType~0~IfcDoorTypeOperationEnum;ParameterTakesPrecedence~1~IfcBoolean;UserDefinedOperationType~1~IfcLabel
+IfcDraughtingPreDefinedColour|IfcPreDefinedColour|0|
+IfcDraughtingPreDefinedCurveFont|IfcPreDefinedCurveFont|0|
+IfcDuctFitting|IfcFlowFitting|0|PredefinedType~1~IfcDuctFittingTypeEnum
+IfcDuctFittingType|IfcFlowFittingType|0|PredefinedType~0~IfcDuctFittingTypeEnum
+IfcDuctSegment|IfcFlowSegment|0|PredefinedType~1~IfcDuctSegmentTypeEnum
+IfcDuctSegmentType|IfcFlowSegmentType|0|PredefinedType~0~IfcDuctSegmentTypeEnum
+IfcDuctSilencer|IfcFlowTreatmentDevice|0|PredefinedType~1~IfcDuctSilencerTypeEnum
+IfcDuctSilencerType|IfcFlowTreatmentDeviceType|0|PredefinedType~0~IfcDuctSilencerTypeEnum
+IfcEdge|IfcTopologicalRepresentationItem|0|EdgeStart~0~IfcVertex;EdgeEnd~0~IfcVertex
+IfcEdgeCurve|IfcEdge|0|EdgeGeometry~0~IfcCurve;SameSense~0~IfcBoolean
+IfcEdgeLoop|IfcLoop|0|EdgeList~0~LIST [1:?] OF IfcOrientedEdge
+IfcElectricAppliance|IfcFlowTerminal|0|PredefinedType~1~IfcElectricApplianceTypeEnum
+IfcElectricApplianceType|IfcFlowTerminalType|0|PredefinedType~0~IfcElectricApplianceTypeEnum
+IfcElectricDistributionBoard|IfcFlowController|0|PredefinedType~1~IfcElectricDistributionBoardTypeEnum
+IfcElectricDistributionBoardType|IfcFlowControllerType|0|PredefinedType~0~IfcElectricDistributionBoardTypeEnum
+IfcElectricFlowStorageDevice|IfcFlowStorageDevice|0|PredefinedType~1~IfcElectricFlowStorageDeviceTypeEnum
+IfcElectricFlowStorageDeviceType|IfcFlowStorageDeviceType|0|PredefinedType~0~IfcElectricFlowStorageDeviceTypeEnum
+IfcElectricGenerator|IfcEnergyConversionDevice|0|PredefinedType~1~IfcElectricGeneratorTypeEnum
+IfcElectricGeneratorType|IfcEnergyConversionDeviceType|0|PredefinedType~0~IfcElectricGeneratorTypeEnum
+IfcElectricMotor|IfcEnergyConversionDevice|0|PredefinedType~1~IfcElectricMotorTypeEnum
+IfcElectricMotorType|IfcEnergyConversionDeviceType|0|PredefinedType~0~IfcElectricMotorTypeEnum
+IfcElectricTimeControl|IfcFlowController|0|PredefinedType~1~IfcElectricTimeControlTypeEnum
+IfcElectricTimeControlType|IfcFlowControllerType|0|PredefinedType~0~IfcElectricTimeControlTypeEnum
+IfcElement|IfcProduct|1|Tag~1~IfcIdentifier
+IfcElementarySurface|IfcSurface|1|Position~0~IfcAxis2Placement3D
+IfcElementAssembly|IfcElement|0|AssemblyPlace~1~IfcAssemblyPlaceEnum;PredefinedType~1~IfcElementAssemblyTypeEnum
+IfcElementAssemblyType|IfcElementType|0|PredefinedType~0~IfcElementAssemblyTypeEnum
+IfcElementComponent|IfcElement|1|
+IfcElementComponentType|IfcElementType|1|
+IfcElementQuantity|IfcQuantitySet|0|MethodOfMeasurement~1~IfcLabel;Quantities~0~SET [1:?] OF IfcPhysicalQuantity
+IfcElementType|IfcTypeProduct|1|ElementType~1~IfcLabel
+IfcEllipse|IfcConic|0|SemiAxis1~0~IfcPositiveLengthMeasure;SemiAxis2~0~IfcPositiveLengthMeasure
+IfcEllipseProfileDef|IfcParameterizedProfileDef|0|SemiAxis1~0~IfcPositiveLengthMeasure;SemiAxis2~0~IfcPositiveLengthMeasure
+IfcEnergyConversionDevice|IfcDistributionFlowElement|0|
+IfcEnergyConversionDeviceType|IfcDistributionFlowElementType|1|
+IfcEngine|IfcEnergyConversionDevice|0|PredefinedType~1~IfcEngineTypeEnum
+IfcEngineType|IfcEnergyConversionDeviceType|0|PredefinedType~0~IfcEngineTypeEnum
+IfcEvaporativeCooler|IfcEnergyConversionDevice|0|PredefinedType~1~IfcEvaporativeCoolerTypeEnum
+IfcEvaporativeCoolerType|IfcEnergyConversionDeviceType|0|PredefinedType~0~IfcEvaporativeCoolerTypeEnum
+IfcEvaporator|IfcEnergyConversionDevice|0|PredefinedType~1~IfcEvaporatorTypeEnum
+IfcEvaporatorType|IfcEnergyConversionDeviceType|0|PredefinedType~0~IfcEvaporatorTypeEnum
+IfcEvent|IfcProcess|0|PredefinedType~1~IfcEventTypeEnum;EventTriggerType~1~IfcEventTriggerTypeEnum;UserDefinedEventTriggerType~1~IfcLabel;EventOccurenceTime~1~IfcEventTime
+IfcEventTime|IfcSchedulingTime|0|ActualDate~1~IfcDateTime;EarlyDate~1~IfcDateTime;LateDate~1~IfcDateTime;ScheduleDate~1~IfcDateTime
+IfcEventType|IfcTypeProcess|0|PredefinedType~0~IfcEventTypeEnum;EventTriggerType~0~IfcEventTriggerTypeEnum;UserDefinedEventTriggerType~1~IfcLabel
+IfcExtendedProperties|IfcPropertyAbstraction|1|Name~1~IfcIdentifier;Description~1~IfcText;Properties~0~SET [1:?] OF IfcProperty
+IfcExternalInformation||1|
+IfcExternallyDefinedHatchStyle|IfcExternalReference|0|
+IfcExternallyDefinedSurfaceStyle|IfcExternalReference|0|
+IfcExternallyDefinedTextFont|IfcExternalReference|0|
+IfcExternalReference||1|Location~1~IfcURIReference;Identification~1~IfcIdentifier;Name~1~IfcLabel
+IfcExternalReferenceRelationship|IfcResourceLevelRelationship|0|RelatingReference~0~IfcExternalReference;RelatedResourceObjects~0~SET [1:?] OF IfcResourceObjectSelect
+IfcExternalSpatialElement|IfcExternalSpatialStructureElement|0|PredefinedType~1~IfcExternalSpatialElementTypeEnum
+IfcExternalSpatialStructureElement|IfcSpatialElement|1|
+IfcExtrudedAreaSolid|IfcSweptAreaSolid|0|ExtrudedDirection~0~IfcDirection;Depth~0~IfcPositiveLengthMeasure
+IfcExtrudedAreaSolidTapered|IfcExtrudedAreaSolid|0|EndSweptArea~0~IfcProfileDef
+IfcFace|IfcTopologicalRepresentationItem|0|Bounds~0~SET [1:?] OF IfcFaceBound
+IfcFaceBasedSurfaceModel|IfcGeometricRepresentationItem|0|FbsmFaces~0~SET [1:?] OF IfcConnectedFaceSet
+IfcFaceBound|IfcTopologicalRepresentationItem|0|Bound~0~IfcLoop;Orientation~0~IfcBoolean
+IfcFaceOuterBound|IfcFaceBound|0|
+IfcFaceSurface|IfcFace|0|FaceSurface~0~IfcSurface;SameSense~0~IfcBoolean
+IfcFacetedBrep|IfcManifoldSolidBrep|0|
+IfcFacetedBrepWithVoids|IfcFacetedBrep|0|Voids~0~SET [1:?] OF IfcClosedShell
+IfcFailureConnectionCondition|IfcStructuralConnectionCondition|0|TensionFailureX~1~IfcForceMeasure;TensionFailureY~1~IfcForceMeasure;TensionFailureZ~1~IfcForceMeasure;CompressionFailureX~1~IfcForceMeasure;CompressionFailureY~1~IfcForceMeasure;CompressionFailureZ~1~IfcForceMeasure
+IfcFan|IfcFlowMovingDevice|0|PredefinedType~1~IfcFanTypeEnum
+IfcFanType|IfcFlowMovingDeviceType|0|PredefinedType~0~IfcFanTypeEnum
+IfcFastener|IfcElementComponent|0|PredefinedType~1~IfcFastenerTypeEnum
+IfcFastenerType|IfcElementComponentType|0|PredefinedType~0~IfcFastenerTypeEnum
+IfcFeatureElement|IfcElement|1|
+IfcFeatureElementAddition|IfcFeatureElement|1|
+IfcFeatureElementSubtraction|IfcFeatureElement|1|
+IfcFillAreaStyle|IfcPresentationStyle|0|FillStyles~0~SET [1:?] OF IfcFillStyleSelect;ModelorDraughting~1~IfcBoolean
+IfcFillAreaStyleHatching|IfcGeometricRepresentationItem|0|HatchLineAppearance~0~IfcCurveStyle;StartOfNextHatchLine~0~IfcHatchLineDistanceSelect;PointOfReferenceHatchLine~1~IfcCartesianPoint;PatternStart~1~IfcCartesianPoint;HatchLineAngle~0~IfcPlaneAngleMeasure
+IfcFillAreaStyleTiles|IfcGeometricRepresentationItem|0|TilingPattern~0~LIST [2:2] OF IfcVector;Tiles~0~SET [1:?] OF IfcStyledItem;TilingScale~0~IfcPositiveRatioMeasure
+IfcFilter|IfcFlowTreatmentDevice|0|PredefinedType~1~IfcFilterTypeEnum
+IfcFilterType|IfcFlowTreatmentDeviceType|0|PredefinedType~0~IfcFilterTypeEnum
+IfcFireSuppressionTerminal|IfcFlowTerminal|0|PredefinedType~1~IfcFireSuppressionTerminalTypeEnum
+IfcFireSuppressionTerminalType|IfcFlowTerminalType|0|PredefinedType~0~IfcFireSuppressionTerminalTypeEnum
+IfcFixedReferenceSweptAreaSolid|IfcSweptAreaSolid|0|Directrix~0~IfcCurve;StartParam~1~IfcParameterValue;EndParam~1~IfcParameterValue;FixedReference~0~IfcDirection
+IfcFlowController|IfcDistributionFlowElement|0|
+IfcFlowControllerType|IfcDistributionFlowElementType|1|
+IfcFlowFitting|IfcDistributionFlowElement|0|
+IfcFlowFittingType|IfcDistributionFlowElementType|1|
+IfcFlowInstrument|IfcDistributionControlElement|0|PredefinedType~1~IfcFlowInstrumentTypeEnum
+IfcFlowInstrumentType|IfcDistributionControlElementType|0|PredefinedType~0~IfcFlowInstrumentTypeEnum
+IfcFlowMeter|IfcFlowController|0|PredefinedType~1~IfcFlowMeterTypeEnum
+IfcFlowMeterType|IfcFlowControllerType|0|PredefinedType~0~IfcFlowMeterTypeEnum
+IfcFlowMovingDevice|IfcDistributionFlowElement|0|
+IfcFlowMovingDeviceType|IfcDistributionFlowElementType|1|
+IfcFlowSegment|IfcDistributionFlowElement|0|
+IfcFlowSegmentType|IfcDistributionFlowElementType|1|
+IfcFlowStorageDevice|IfcDistributionFlowElement|0|
+IfcFlowStorageDeviceType|IfcDistributionFlowElementType|1|
+IfcFlowTerminal|IfcDistributionFlowElement|0|
+IfcFlowTerminalType|IfcDistributionFlowElementType|1|
+IfcFlowTreatmentDevice|IfcDistributionFlowElement|0|
+IfcFlowTreatmentDeviceType|IfcDistributionFlowElementType|1|
+IfcFooting|IfcBuildingElement|0|PredefinedType~1~IfcFootingTypeEnum
+IfcFootingType|IfcBuildingElementType|0|PredefinedType~0~IfcFootingTypeEnum
+IfcFurnishingElement|IfcElement|0|
+IfcFurnishingElementType|IfcElementType|0|
+IfcFurniture|IfcFurnishingElement|0|PredefinedType~1~IfcFurnitureTypeEnum
+IfcFurnitureType|IfcFurnishingElementType|0|AssemblyPlace~0~IfcAssemblyPlaceEnum;PredefinedType~1~IfcFurnitureTypeEnum
+IfcGeographicElement|IfcElement|0|PredefinedType~1~IfcGeographicElementTypeEnum
+IfcGeographicElementType|IfcElementType|0|PredefinedType~0~IfcGeographicElementTypeEnum
+IfcGeometricCurveSet|IfcGeometricSet|0|
+IfcGeometricRepresentationContext|IfcRepresentationContext|0|CoordinateSpaceDimension~0~IfcDimensionCount;Precision~1~IfcReal;WorldCoordinateSystem~0~IfcAxis2Placement;TrueNorth~1~IfcDirection
+IfcGeometricRepresentationItem|IfcRepresentationItem|1|
+IfcGeometricRepresentationSubContext|IfcGeometricRepresentationContext|0|ParentContext~0~IfcGeometricRepresentationContext;TargetScale~1~IfcPositiveRatioMeasure;TargetView~0~IfcGeometricProjectionEnum;UserDefinedTargetView~1~IfcLabel
+IfcGeometricSet|IfcGeometricRepresentationItem|0|Elements~0~SET [1:?] OF IfcGeometricSetSelect
+IfcGrid|IfcProduct|0|UAxes~0~LIST [1:?] OF IfcGridAxis;VAxes~0~LIST [1:?] OF IfcGridAxis;WAxes~1~LIST [1:?] OF IfcGridAxis;PredefinedType~1~IfcGridTypeEnum
+IfcGridAxis||0|AxisTag~1~IfcLabel;AxisCurve~0~IfcCurve;SameSense~0~IfcBoolean
+IfcGridPlacement|IfcObjectPlacement|0|PlacementLocation~0~IfcVirtualGridIntersection;PlacementRefDirection~1~IfcGridPlacementDirectionSelect
+IfcGroup|IfcObject|0|
+IfcHalfSpaceSolid|IfcGeometricRepresentationItem|0|BaseSurface~0~IfcSurface;AgreementFlag~0~IfcBoolean
+IfcHeatExchanger|IfcEnergyConversionDevice|0|PredefinedType~1~IfcHeatExchangerTypeEnum
+IfcHeatExchangerType|IfcEnergyConversionDeviceType|0|PredefinedType~0~IfcHeatExchangerTypeEnum
+IfcHumidifier|IfcEnergyConversionDevice|0|PredefinedType~1~IfcHumidifierTypeEnum
+IfcHumidifierType|IfcEnergyConversionDeviceType|0|PredefinedType~0~IfcHumidifierTypeEnum
+IfcImageTexture|IfcSurfaceTexture|0|URLReference~0~IfcURIReference
+IfcIndexedColourMap|IfcPresentationItem|0|MappedTo~0~IfcTessellatedFaceSet;Opacity~1~IfcNormalisedRatioMeasure;Colours~0~IfcColourRgbList;ColourIndex~0~LIST [1:?] OF IfcPositiveInteger
+IfcIndexedPolyCurve|IfcBoundedCurve|0|Points~0~IfcCartesianPointList;Segments~1~LIST [1:?] OF IfcSegmentIndexSelect;SelfIntersect~1~IfcBoolean
+IfcIndexedPolygonalFace|IfcTessellatedItem|0|CoordIndex~0~LIST [3:?] OF IfcPositiveInteger
+IfcIndexedPolygonalFaceWithVoids|IfcIndexedPolygonalFace|0|InnerCoordIndices~0~LIST [1:?] OF LIST [3:?] OF IfcPositiveInteger
+IfcIndexedTextureMap|IfcTextureCoordinate|1|MappedTo~0~IfcTessellatedFaceSet;TexCoords~0~IfcTextureVertexList
+IfcIndexedTriangleTextureMap|IfcIndexedTextureMap|0|TexCoordIndex~1~LIST [1:?] OF LIST [3:3] OF IfcPositiveInteger
+IfcInterceptor|IfcFlowTreatmentDevice|0|PredefinedType~1~IfcInterceptorTypeEnum
+IfcInterceptorType|IfcFlowTreatmentDeviceType|0|PredefinedType~0~IfcInterceptorTypeEnum
+IfcIntersectionCurve|IfcSurfaceCurve|0|
+IfcInventory|IfcGroup|0|PredefinedType~1~IfcInventoryTypeEnum;Jurisdiction~1~IfcActorSelect;ResponsiblePersons~1~SET [1:?] OF IfcPerson;LastUpdateDate~1~IfcDate;CurrentValue~1~IfcCostValue;OriginalValue~1~IfcCostValue
+IfcIrregularTimeSeries|IfcTimeSeries|0|Values~0~LIST [1:?] OF IfcIrregularTimeSeriesValue
+IfcIrregularTimeSeriesValue||0|TimeStamp~0~IfcDateTime;ListValues~0~LIST [1:?] OF IfcValue
+IfcIShapeProfileDef|IfcParameterizedProfileDef|0|OverallWidth~0~IfcPositiveLengthMeasure;OverallDepth~0~IfcPositiveLengthMeasure;WebThickness~0~IfcPositiveLengthMeasure;FlangeThickness~0~IfcPositiveLengthMeasure;FilletRadius~1~IfcNonNegativeLengthMeasure;FlangeEdgeRadius~1~IfcNonNegativeLengthMeasure;FlangeSlope~1~IfcPlaneAngleMeasure
+IfcJunctionBox|IfcFlowFitting|0|PredefinedType~1~IfcJunctionBoxTypeEnum
+IfcJunctionBoxType|IfcFlowFittingType|0|PredefinedType~0~IfcJunctionBoxTypeEnum
+IfcLaborResource|IfcConstructionResource|0|PredefinedType~1~IfcLaborResourceTypeEnum
+IfcLaborResourceType|IfcConstructionResourceType|0|PredefinedType~0~IfcLaborResourceTypeEnum
+IfcLagTime|IfcSchedulingTime|0|LagValue~0~IfcTimeOrRatioSelect;DurationType~0~IfcTaskDurationEnum
+IfcLamp|IfcFlowTerminal|0|PredefinedType~1~IfcLampTypeEnum
+IfcLampType|IfcFlowTerminalType|0|PredefinedType~0~IfcLampTypeEnum
+IfcLibraryInformation|IfcExternalInformation|0|Name~0~IfcLabel;Version~1~IfcLabel;Publisher~1~IfcActorSelect;VersionDate~1~IfcDateTime;Location~1~IfcURIReference;Description~1~IfcText
+IfcLibraryReference|IfcExternalReference|0|Description~1~IfcText;Language~1~IfcLanguageId;ReferencedLibrary~1~IfcLibraryInformation
+IfcLightDistributionData||0|MainPlaneAngle~0~IfcPlaneAngleMeasure;SecondaryPlaneAngle~0~LIST [1:?] OF IfcPlaneAngleMeasure;LuminousIntensity~0~LIST [1:?] OF IfcLuminousIntensityDistributionMeasure
+IfcLightFixture|IfcFlowTerminal|0|PredefinedType~1~IfcLightFixtureTypeEnum
+IfcLightFixtureType|IfcFlowTerminalType|0|PredefinedType~0~IfcLightFixtureTypeEnum
+IfcLightIntensityDistribution||0|LightDistributionCurve~0~IfcLightDistributionCurveEnum;DistributionData~0~LIST [1:?] OF IfcLightDistributionData
+IfcLightSource|IfcGeometricRepresentationItem|1|Name~1~IfcLabel;LightColour~0~IfcColourRgb;AmbientIntensity~1~IfcNormalisedRatioMeasure;Intensity~1~IfcNormalisedRatioMeasure
+IfcLightSourceAmbient|IfcLightSource|0|
+IfcLightSourceDirectional|IfcLightSource|0|Orientation~0~IfcDirection
+IfcLightSourceGoniometric|IfcLightSource|0|Position~0~IfcAxis2Placement3D;ColourAppearance~1~IfcColourRgb;ColourTemperature~0~IfcThermodynamicTemperatureMeasure;LuminousFlux~0~IfcLuminousFluxMeasure;LightEmissionSource~0~IfcLightEmissionSourceEnum;LightDistributionDataSource~0~IfcLightDistributionDataSourceSelect
+IfcLightSourcePositional|IfcLightSource|0|Position~0~IfcCartesianPoint;Radius~0~IfcPositiveLengthMeasure;ConstantAttenuation~0~IfcReal;DistanceAttenuation~0~IfcReal;QuadricAttenuation~0~IfcReal
+IfcLightSourceSpot|IfcLightSourcePositional|0|Orientation~0~IfcDirection;ConcentrationExponent~1~IfcReal;SpreadAngle~0~IfcPositivePlaneAngleMeasure;BeamWidthAngle~0~IfcPositivePlaneAngleMeasure
+IfcLine|IfcCurve|0|Pnt~0~IfcCartesianPoint;Dir~0~IfcVector
+IfcLocalPlacement|IfcObjectPlacement|0|PlacementRelTo~1~IfcObjectPlacement;RelativePlacement~0~IfcAxis2Placement
+IfcLoop|IfcTopologicalRepresentationItem|0|
+IfcLShapeProfileDef|IfcParameterizedProfileDef|0|Depth~0~IfcPositiveLengthMeasure;Width~1~IfcPositiveLengthMeasure;Thickness~0~IfcPositiveLengthMeasure;FilletRadius~1~IfcNonNegativeLengthMeasure;EdgeRadius~1~IfcNonNegativeLengthMeasure;LegSlope~1~IfcPlaneAngleMeasure
+IfcManifoldSolidBrep|IfcSolidModel|1|Outer~0~IfcClosedShell
+IfcMapConversion|IfcCoordinateOperation|0|Eastings~0~IfcLengthMeasure;Northings~0~IfcLengthMeasure;OrthogonalHeight~0~IfcLengthMeasure;XAxisAbscissa~1~IfcReal;XAxisOrdinate~1~IfcReal;Scale~1~IfcReal
+IfcMappedItem|IfcRepresentationItem|0|MappingSource~0~IfcRepresentationMap;MappingTarget~0~IfcCartesianTransformationOperator
+IfcMaterial|IfcMaterialDefinition|0|Name~0~IfcLabel;Description~1~IfcText;Category~1~IfcLabel
+IfcMaterialClassificationRelationship||0|MaterialClassifications~0~SET [1:?] OF IfcClassificationSelect;ClassifiedMaterial~0~IfcMaterial
+IfcMaterialConstituent|IfcMaterialDefinition|0|Name~1~IfcLabel;Description~1~IfcText;Material~0~IfcMaterial;Fraction~1~IfcNormalisedRatioMeasure;Category~1~IfcLabel
+IfcMaterialConstituentSet|IfcMaterialDefinition|0|Name~1~IfcLabel;Description~1~IfcText;MaterialConstituents~1~SET [1:?] OF IfcMaterialConstituent
+IfcMaterialDefinition||1|
+IfcMaterialDefinitionRepresentation|IfcProductRepresentation|0|RepresentedMaterial~0~IfcMaterial
+IfcMaterialLayer|IfcMaterialDefinition|0|Material~1~IfcMaterial;LayerThickness~0~IfcNonNegativeLengthMeasure;IsVentilated~1~IfcLogical;Name~1~IfcLabel;Description~1~IfcText;Category~1~IfcLabel;Priority~1~IfcInteger
+IfcMaterialLayerSet|IfcMaterialDefinition|0|MaterialLayers~0~LIST [1:?] OF IfcMaterialLayer;LayerSetName~1~IfcLabel;Description~1~IfcText
+IfcMaterialLayerSetUsage|IfcMaterialUsageDefinition|0|ForLayerSet~0~IfcMaterialLayerSet;LayerSetDirection~0~IfcLayerSetDirectionEnum;DirectionSense~0~IfcDirectionSenseEnum;OffsetFromReferenceLine~0~IfcLengthMeasure;ReferenceExtent~1~IfcPositiveLengthMeasure
+IfcMaterialLayerWithOffsets|IfcMaterialLayer|0|OffsetDirection~0~IfcLayerSetDirectionEnum;OffsetValues~0~ARRAY [1:2] OF IfcLengthMeasure
+IfcMaterialList||0|Materials~0~LIST [1:?] OF IfcMaterial
+IfcMaterialProfile|IfcMaterialDefinition|0|Name~1~IfcLabel;Description~1~IfcText;Material~1~IfcMaterial;Profile~0~IfcProfileDef;Priority~1~IfcInteger;Category~1~IfcLabel
+IfcMaterialProfileSet|IfcMaterialDefinition|0|Name~1~IfcLabel;Description~1~IfcText;MaterialProfiles~0~LIST [1:?] OF IfcMaterialProfile;CompositeProfile~1~IfcCompositeProfileDef
+IfcMaterialProfileSetUsage|IfcMaterialUsageDefinition|0|ForProfileSet~0~IfcMaterialProfileSet;CardinalPoint~1~IfcCardinalPointReference;ReferenceExtent~1~IfcPositiveLengthMeasure
+IfcMaterialProfileSetUsageTapering|IfcMaterialProfileSetUsage|0|ForProfileEndSet~0~IfcMaterialProfileSet;CardinalEndPoint~1~IfcCardinalPointReference
+IfcMaterialProfileWithOffsets|IfcMaterialProfile|0|OffsetValues~0~ARRAY [1:2] OF IfcLengthMeasure
+IfcMaterialProperties|IfcExtendedProperties|0|Material~0~IfcMaterialDefinition
+IfcMaterialRelationship|IfcResourceLevelRelationship|0|RelatingMaterial~0~IfcMaterial;RelatedMaterials~0~SET [1:?] OF IfcMaterial;Expression~1~IfcLabel
+IfcMaterialUsageDefinition||1|
+IfcMeasureWithUnit||0|ValueComponent~0~IfcValue;UnitComponent~0~IfcUnit
+IfcMechanicalFastener|IfcElementComponent|0|NominalDiameter~1~IfcPositiveLengthMeasure;NominalLength~1~IfcPositiveLengthMeasure;PredefinedType~1~IfcMechanicalFastenerTypeEnum
+IfcMechanicalFastenerType|IfcElementComponentType|0|PredefinedType~0~IfcMechanicalFastenerTypeEnum;NominalDiameter~1~IfcPositiveLengthMeasure;NominalLength~1~IfcPositiveLengthMeasure
+IfcMedicalDevice|IfcFlowTerminal|0|PredefinedType~1~IfcMedicalDeviceTypeEnum
+IfcMedicalDeviceType|IfcFlowTerminalType|0|PredefinedType~0~IfcMedicalDeviceTypeEnum
+IfcMember|IfcBuildingElement|0|PredefinedType~1~IfcMemberTypeEnum
+IfcMemberStandardCase|IfcMember|0|
+IfcMemberType|IfcBuildingElementType|0|PredefinedType~0~IfcMemberTypeEnum
+IfcMetric|IfcConstraint|0|Benchmark~0~IfcBenchmarkEnum;ValueSource~1~IfcLabel;DataValue~1~IfcMetricValueSelect;ReferencePath~1~IfcReference
+IfcMirroredProfileDef|IfcDerivedProfileDef|0|
+IfcMonetaryUnit||0|Currency~0~IfcLabel
+IfcMotorConnection|IfcEnergyConversionDevice|0|PredefinedType~1~IfcMotorConnectionTypeEnum
+IfcMotorConnectionType|IfcEnergyConversionDeviceType|0|PredefinedType~0~IfcMotorConnectionTypeEnum
+IfcNamedUnit||1|Dimensions~0~IfcDimensionalExponents;UnitType~0~IfcUnitEnum
+IfcObject|IfcObjectDefinition|1|ObjectType~1~IfcLabel
+IfcObjectDefinition|IfcRoot|1|
+IfcObjective|IfcConstraint|0|BenchmarkValues~1~LIST [1:?] OF IfcConstraint;LogicalAggregator~1~IfcLogicalOperatorEnum;ObjectiveQualifier~0~IfcObjectiveEnum;UserDefinedQualifier~1~IfcLabel
+IfcObjectPlacement||1|
+IfcOccupant|IfcActor|0|PredefinedType~1~IfcOccupantTypeEnum
+IfcOffsetCurve2D|IfcCurve|0|BasisCurve~0~IfcCurve;Distance~0~IfcLengthMeasure;SelfIntersect~0~IfcLogical
+IfcOffsetCurve3D|IfcCurve|0|BasisCurve~0~IfcCurve;Distance~0~IfcLengthMeasure;SelfIntersect~0~IfcLogical;RefDirection~0~IfcDirection
+IfcOpeningElement|IfcFeatureElementSubtraction|0|PredefinedType~1~IfcOpeningElementTypeEnum
+IfcOpeningStandardCase|IfcOpeningElement|0|
+IfcOpenShell|IfcConnectedFaceSet|0|
+IfcOrganization||0|Identification~1~IfcIdentifier;Name~0~IfcLabel;Description~1~IfcText;Roles~1~LIST [1:?] OF IfcActorRole;Addresses~1~LIST [1:?] OF IfcAddress
+IfcOrganizationRelationship|IfcResourceLevelRelationship|0|RelatingOrganization~0~IfcOrganization;RelatedOrganizations~0~SET [1:?] OF IfcOrganization
+IfcOrientedEdge|IfcEdge|0|EdgeElement~0~IfcEdge;Orientation~0~IfcBoolean
+IfcOuterBoundaryCurve|IfcBoundaryCurve|0|
+IfcOutlet|IfcFlowTerminal|0|PredefinedType~1~IfcOutletTypeEnum
+IfcOutletType|IfcFlowTerminalType|0|PredefinedType~0~IfcOutletTypeEnum
+IfcOwnerHistory||0|OwningUser~0~IfcPersonAndOrganization;OwningApplication~0~IfcApplication;State~1~IfcStateEnum;ChangeAction~1~IfcChangeActionEnum;LastModifiedDate~1~IfcTimeStamp;LastModifyingUser~1~IfcPersonAndOrganization;LastModifyingApplication~1~IfcApplication;CreationDate~0~IfcTimeStamp
+IfcParameterizedProfileDef|IfcProfileDef|1|Position~1~IfcAxis2Placement2D
+IfcPath|IfcTopologicalRepresentationItem|0|EdgeList~0~LIST [1:?] OF IfcOrientedEdge
+IfcPcurve|IfcCurve|0|BasisSurface~0~IfcSurface;ReferenceCurve~0~IfcCurve
+IfcPerformanceHistory|IfcControl|0|LifeCyclePhase~0~IfcLabel;PredefinedType~1~IfcPerformanceHistoryTypeEnum
+IfcPermeableCoveringProperties|IfcPreDefinedPropertySet|0|OperationType~0~IfcPermeableCoveringOperationEnum;PanelPosition~0~IfcWindowPanelPositionEnum;FrameDepth~1~IfcPositiveLengthMeasure;FrameThickness~1~IfcPositiveLengthMeasure;ShapeAspectStyle~1~IfcShapeAspect
+IfcPermit|IfcControl|0|PredefinedType~1~IfcPermitTypeEnum;Status~1~IfcLabel;LongDescription~1~IfcText
+IfcPerson||0|Identification~1~IfcIdentifier;FamilyName~1~IfcLabel;GivenName~1~IfcLabel;MiddleNames~1~LIST [1:?] OF IfcLabel;PrefixTitles~1~LIST [1:?] OF IfcLabel;SuffixTitles~1~LIST [1:?] OF IfcLabel;Roles~1~LIST [1:?] OF IfcActorRole;Addresses~1~LIST [1:?] OF IfcAddress
+IfcPersonAndOrganization||0|ThePerson~0~IfcPerson;TheOrganization~0~IfcOrganization;Roles~1~LIST [1:?] OF IfcActorRole
+IfcPhysicalComplexQuantity|IfcPhysicalQuantity|0|HasQuantities~0~SET [1:?] OF IfcPhysicalQuantity;Discrimination~0~IfcLabel;Quality~1~IfcLabel;Usage~1~IfcLabel
+IfcPhysicalQuantity||1|Name~0~IfcLabel;Description~1~IfcText
+IfcPhysicalSimpleQuantity|IfcPhysicalQuantity|1|Unit~1~IfcNamedUnit
+IfcPile|IfcBuildingElement|0|PredefinedType~1~IfcPileTypeEnum;ConstructionType~1~IfcPileConstructionEnum
+IfcPileType|IfcBuildingElementType|0|PredefinedType~0~IfcPileTypeEnum
+IfcPipeFitting|IfcFlowFitting|0|PredefinedType~1~IfcPipeFittingTypeEnum
+IfcPipeFittingType|IfcFlowFittingType|0|PredefinedType~0~IfcPipeFittingTypeEnum
+IfcPipeSegment|IfcFlowSegment|0|PredefinedType~1~IfcPipeSegmentTypeEnum
+IfcPipeSegmentType|IfcFlowSegmentType|0|PredefinedType~0~IfcPipeSegmentTypeEnum
+IfcPixelTexture|IfcSurfaceTexture|0|Width~0~IfcInteger;Height~0~IfcInteger;ColourComponents~0~IfcInteger;Pixel~0~LIST [1:?] OF IfcBinary
+IfcPlacement|IfcGeometricRepresentationItem|1|Location~0~IfcCartesianPoint
+IfcPlanarBox|IfcPlanarExtent|0|Placement~0~IfcAxis2Placement
+IfcPlanarExtent|IfcGeometricRepresentationItem|0|SizeInX~0~IfcLengthMeasure;SizeInY~0~IfcLengthMeasure
+IfcPlane|IfcElementarySurface|0|
+IfcPlate|IfcBuildingElement|0|PredefinedType~1~IfcPlateTypeEnum
+IfcPlateStandardCase|IfcPlate|0|
+IfcPlateType|IfcBuildingElementType|0|PredefinedType~0~IfcPlateTypeEnum
+IfcPoint|IfcGeometricRepresentationItem|1|
+IfcPointOnCurve|IfcPoint|0|BasisCurve~0~IfcCurve;PointParameter~0~IfcParameterValue
+IfcPointOnSurface|IfcPoint|0|BasisSurface~0~IfcSurface;PointParameterU~0~IfcParameterValue;PointParameterV~0~IfcParameterValue
+IfcPolygonalBoundedHalfSpace|IfcHalfSpaceSolid|0|Position~0~IfcAxis2Placement3D;PolygonalBoundary~0~IfcBoundedCurve
+IfcPolygonalFaceSet|IfcTessellatedFaceSet|0|Closed~1~IfcBoolean;Faces~0~LIST [1:?] OF IfcIndexedPolygonalFace;PnIndex~1~LIST [1:?] OF IfcPositiveInteger
+IfcPolyline|IfcBoundedCurve|0|Points~0~LIST [2:?] OF IfcCartesianPoint
+IfcPolyLoop|IfcLoop|0|Polygon~0~LIST [3:?] OF IfcCartesianPoint
+IfcPort|IfcProduct|1|
+IfcPostalAddress|IfcAddress|0|InternalLocation~1~IfcLabel;AddressLines~1~LIST [1:?] OF IfcLabel;PostalBox~1~IfcLabel;Town~1~IfcLabel;Region~1~IfcLabel;PostalCode~1~IfcLabel;Country~1~IfcLabel
+IfcPreDefinedColour|IfcPreDefinedItem|1|
+IfcPreDefinedCurveFont|IfcPreDefinedItem|1|
+IfcPreDefinedItem|IfcPresentationItem|1|Name~0~IfcLabel
+IfcPreDefinedProperties|IfcPropertyAbstraction|1|
+IfcPreDefinedPropertySet|IfcPropertySetDefinition|1|
+IfcPreDefinedTextFont|IfcPreDefinedItem|1|
+IfcPresentationItem||1|
+IfcPresentationLayerAssignment||0|Name~0~IfcLabel;Description~1~IfcText;AssignedItems~0~SET [1:?] OF IfcLayeredItem;Identifier~1~IfcIdentifier
+IfcPresentationLayerWithStyle|IfcPresentationLayerAssignment|0|LayerOn~0~IfcLogical;LayerFrozen~0~IfcLogical;LayerBlocked~0~IfcLogical;LayerStyles~0~SET [0:?] OF IfcPresentationStyle
+IfcPresentationStyle||1|Name~1~IfcLabel
+IfcPresentationStyleAssignment||0|Styles~0~SET [1:?] OF IfcPresentationStyleSelect
+IfcProcedure|IfcProcess|0|PredefinedType~1~IfcProcedureTypeEnum
+IfcProcedureType|IfcTypeProcess|0|PredefinedType~0~IfcProcedureTypeEnum
+IfcProcess|IfcObject|1|Identification~1~IfcIdentifier;LongDescription~1~IfcText
+IfcProduct|IfcObject|1|ObjectPlacement~1~IfcObjectPlacement;Representation~1~IfcProductRepresentation
+IfcProductDefinitionShape|IfcProductRepresentation|0|
+IfcProductRepresentation||1|Name~1~IfcLabel;Description~1~IfcText;Representations~0~LIST [1:?] OF IfcRepresentation
+IfcProfileDef||0|ProfileType~0~IfcProfileTypeEnum;ProfileName~1~IfcLabel
+IfcProfileProperties|IfcExtendedProperties|0|ProfileDefinition~0~IfcProfileDef
+IfcProject|IfcContext|0|
+IfcProjectedCRS|IfcCoordinateReferenceSystem|0|MapProjection~1~IfcIdentifier;MapZone~1~IfcIdentifier;MapUnit~1~IfcNamedUnit
+IfcProjectionElement|IfcFeatureElementAddition|0|PredefinedType~1~IfcProjectionElementTypeEnum
+IfcProjectLibrary|IfcContext|0|
+IfcProjectOrder|IfcControl|0|PredefinedType~1~IfcProjectOrderTypeEnum;Status~1~IfcLabel;LongDescription~1~IfcText
+IfcProperty|IfcPropertyAbstraction|1|Name~0~IfcIdentifier;Description~1~IfcText
+IfcPropertyAbstraction||1|
+IfcPropertyBoundedValue|IfcSimpleProperty|0|UpperBoundValue~1~IfcValue;LowerBoundValue~1~IfcValue;Unit~1~IfcUnit;SetPointValue~1~IfcValue
+IfcPropertyDefinition|IfcRoot|1|
+IfcPropertyDependencyRelationship|IfcResourceLevelRelationship|0|DependingProperty~0~IfcProperty;DependantProperty~0~IfcProperty;Expression~1~IfcText
+IfcPropertyEnumeratedValue|IfcSimpleProperty|0|EnumerationValues~1~LIST [1:?] OF IfcValue;EnumerationReference~1~IfcPropertyEnumeration
+IfcPropertyEnumeration|IfcPropertyAbstraction|0|Name~0~IfcLabel;EnumerationValues~0~LIST [1:?] OF IfcValue;Unit~1~IfcUnit
+IfcPropertyListValue|IfcSimpleProperty|0|ListValues~1~LIST [1:?] OF IfcValue;Unit~1~IfcUnit
+IfcPropertyReferenceValue|IfcSimpleProperty|0|UsageName~1~IfcText;PropertyReference~1~IfcObjectReferenceSelect
+IfcPropertySet|IfcPropertySetDefinition|0|HasProperties~0~SET [1:?] OF IfcProperty
+IfcPropertySetDefinition|IfcPropertyDefinition|1|
+IfcPropertySetTemplate|IfcPropertyTemplateDefinition|0|TemplateType~1~IfcPropertySetTemplateTypeEnum;ApplicableEntity~1~IfcIdentifier;HasPropertyTemplates~0~SET [1:?] OF IfcPropertyTemplate
+IfcPropertySingleValue|IfcSimpleProperty|0|NominalValue~1~IfcValue;Unit~1~IfcUnit
+IfcPropertyTableValue|IfcSimpleProperty|0|DefiningValues~1~LIST [1:?] OF IfcValue;DefinedValues~1~LIST [1:?] OF IfcValue;Expression~1~IfcText;DefiningUnit~1~IfcUnit;DefinedUnit~1~IfcUnit;CurveInterpolation~1~IfcCurveInterpolationEnum
+IfcPropertyTemplate|IfcPropertyTemplateDefinition|1|
+IfcPropertyTemplateDefinition|IfcPropertyDefinition|1|
+IfcProtectiveDevice|IfcFlowController|0|PredefinedType~1~IfcProtectiveDeviceTypeEnum
+IfcProtectiveDeviceTrippingUnit|IfcDistributionControlElement|0|PredefinedType~1~IfcProtectiveDeviceTrippingUnitTypeEnum
+IfcProtectiveDeviceTrippingUnitType|IfcDistributionControlElementType|0|PredefinedType~0~IfcProtectiveDeviceTrippingUnitTypeEnum
+IfcProtectiveDeviceType|IfcFlowControllerType|0|PredefinedType~0~IfcProtectiveDeviceTypeEnum
+IfcProxy|IfcProduct|0|ProxyType~0~IfcObjectTypeEnum;Tag~1~IfcLabel
+IfcPump|IfcFlowMovingDevice|0|PredefinedType~1~IfcPumpTypeEnum
+IfcPumpType|IfcFlowMovingDeviceType|0|PredefinedType~0~IfcPumpTypeEnum
+IfcQuantityArea|IfcPhysicalSimpleQuantity|0|AreaValue~0~IfcAreaMeasure;Formula~1~IfcLabel
+IfcQuantityCount|IfcPhysicalSimpleQuantity|0|CountValue~0~IfcCountMeasure;Formula~1~IfcLabel
+IfcQuantityLength|IfcPhysicalSimpleQuantity|0|LengthValue~0~IfcLengthMeasure;Formula~1~IfcLabel
+IfcQuantitySet|IfcPropertySetDefinition|1|
+IfcQuantityTime|IfcPhysicalSimpleQuantity|0|TimeValue~0~IfcTimeMeasure;Formula~1~IfcLabel
+IfcQuantityVolume|IfcPhysicalSimpleQuantity|0|VolumeValue~0~IfcVolumeMeasure;Formula~1~IfcLabel
+IfcQuantityWeight|IfcPhysicalSimpleQuantity|0|WeightValue~0~IfcMassMeasure;Formula~1~IfcLabel
+IfcRailing|IfcBuildingElement|0|PredefinedType~1~IfcRailingTypeEnum
+IfcRailingType|IfcBuildingElementType|0|PredefinedType~0~IfcRailingTypeEnum
+IfcRamp|IfcBuildingElement|0|PredefinedType~1~IfcRampTypeEnum
+IfcRampFlight|IfcBuildingElement|0|PredefinedType~1~IfcRampFlightTypeEnum
+IfcRampFlightType|IfcBuildingElementType|0|PredefinedType~0~IfcRampFlightTypeEnum
+IfcRampType|IfcBuildingElementType|0|PredefinedType~0~IfcRampTypeEnum
+IfcRationalBSplineCurveWithKnots|IfcBSplineCurveWithKnots|0|WeightsData~0~LIST [2:?] OF IfcReal
+IfcRationalBSplineSurfaceWithKnots|IfcBSplineSurfaceWithKnots|0|WeightsData~0~LIST [2:?] OF LIST [2:?] OF IfcReal
+IfcRectangleHollowProfileDef|IfcRectangleProfileDef|0|WallThickness~0~IfcPositiveLengthMeasure;InnerFilletRadius~1~IfcNonNegativeLengthMeasure;OuterFilletRadius~1~IfcNonNegativeLengthMeasure
+IfcRectangleProfileDef|IfcParameterizedProfileDef|0|XDim~0~IfcPositiveLengthMeasure;YDim~0~IfcPositiveLengthMeasure
+IfcRectangularPyramid|IfcCsgPrimitive3D|0|XLength~0~IfcPositiveLengthMeasure;YLength~0~IfcPositiveLengthMeasure;Height~0~IfcPositiveLengthMeasure
+IfcRectangularTrimmedSurface|IfcBoundedSurface|0|BasisSurface~0~IfcSurface;U1~0~IfcParameterValue;V1~0~IfcParameterValue;U2~0~IfcParameterValue;V2~0~IfcParameterValue;Usense~0~IfcBoolean;Vsense~0~IfcBoolean
+IfcRecurrencePattern||0|RecurrenceType~0~IfcRecurrenceTypeEnum;DayComponent~1~SET [1:?] OF IfcDayInMonthNumber;WeekdayComponent~1~SET [1:?] OF IfcDayInWeekNumber;MonthComponent~1~SET [1:?] OF IfcMonthInYearNumber;Position~1~IfcInteger;Interval~1~IfcInteger;Occurrences~1~IfcInteger;TimePeriods~1~LIST [1:?] OF IfcTimePeriod
+IfcReference||0|TypeIdentifier~1~IfcIdentifier;AttributeIdentifier~1~IfcIdentifier;InstanceName~1~IfcLabel;ListPositions~1~LIST [1:?] OF IfcInteger;InnerReference~1~IfcReference
+IfcRegularTimeSeries|IfcTimeSeries|0|TimeStep~0~IfcTimeMeasure;Values~0~LIST [1:?] OF IfcTimeSeriesValue
+IfcReinforcementBarProperties|IfcPreDefinedProperties|0|TotalCrossSectionArea~0~IfcAreaMeasure;SteelGrade~0~IfcLabel;BarSurface~1~IfcReinforcingBarSurfaceEnum;EffectiveDepth~1~IfcLengthMeasure;NominalBarDiameter~1~IfcPositiveLengthMeasure;BarCount~1~IfcCountMeasure
+IfcReinforcementDefinitionProperties|IfcPreDefinedPropertySet|0|DefinitionType~1~IfcLabel;ReinforcementSectionDefinitions~0~LIST [1:?] OF IfcSectionReinforcementProperties
+IfcReinforcingBar|IfcReinforcingElement|0|NominalDiameter~1~IfcPositiveLengthMeasure;CrossSectionArea~1~IfcAreaMeasure;BarLength~1~IfcPositiveLengthMeasure;PredefinedType~1~IfcReinforcingBarTypeEnum;BarSurface~1~IfcReinforcingBarSurfaceEnum
+IfcReinforcingBarType|IfcReinforcingElementType|0|PredefinedType~0~IfcReinforcingBarTypeEnum;NominalDiameter~1~IfcPositiveLengthMeasure;CrossSectionArea~1~IfcAreaMeasure;BarLength~1~IfcPositiveLengthMeasure;BarSurface~1~IfcReinforcingBarSurfaceEnum;BendingShapeCode~1~IfcLabel;BendingParameters~1~LIST [1:?] OF IfcBendingParameterSelect
+IfcReinforcingElement|IfcElementComponent|1|SteelGrade~1~IfcLabel
+IfcReinforcingElementType|IfcElementComponentType|1|
+IfcReinforcingMesh|IfcReinforcingElement|0|MeshLength~1~IfcPositiveLengthMeasure;MeshWidth~1~IfcPositiveLengthMeasure;LongitudinalBarNominalDiameter~1~IfcPositiveLengthMeasure;TransverseBarNominalDiameter~1~IfcPositiveLengthMeasure;LongitudinalBarCrossSectionArea~1~IfcAreaMeasure;TransverseBarCrossSectionArea~1~IfcAreaMeasure;LongitudinalBarSpacing~1~IfcPositiveLengthMeasure;TransverseBarSpacing~1~IfcPositiveLengthMeasure;PredefinedType~1~IfcReinforcingMeshTypeEnum
+IfcReinforcingMeshType|IfcReinforcingElementType|0|PredefinedType~0~IfcReinforcingMeshTypeEnum;MeshLength~1~IfcPositiveLengthMeasure;MeshWidth~1~IfcPositiveLengthMeasure;LongitudinalBarNominalDiameter~1~IfcPositiveLengthMeasure;TransverseBarNominalDiameter~1~IfcPositiveLengthMeasure;LongitudinalBarCrossSectionArea~1~IfcAreaMeasure;TransverseBarCrossSectionArea~1~IfcAreaMeasure;LongitudinalBarSpacing~1~IfcPositiveLengthMeasure;TransverseBarSpacing~1~IfcPositiveLengthMeasure;BendingShapeCode~1~IfcLabel;BendingParameters~1~LIST [1:?] OF IfcBendingParameterSelect
+IfcRelAggregates|IfcRelDecomposes|0|RelatingObject~0~IfcObjectDefinition;RelatedObjects~0~SET [1:?] OF IfcObjectDefinition
+IfcRelAssigns|IfcRelationship|1|RelatedObjects~0~SET [1:?] OF IfcObjectDefinition;RelatedObjectsType~1~IfcObjectTypeEnum
+IfcRelAssignsToActor|IfcRelAssigns|0|RelatingActor~0~IfcActor;ActingRole~1~IfcActorRole
+IfcRelAssignsToControl|IfcRelAssigns|0|RelatingControl~0~IfcControl
+IfcRelAssignsToGroup|IfcRelAssigns|0|RelatingGroup~0~IfcGroup
+IfcRelAssignsToGroupByFactor|IfcRelAssignsToGroup|0|Factor~0~IfcRatioMeasure
+IfcRelAssignsToProcess|IfcRelAssigns|0|RelatingProcess~0~IfcProcessSelect;QuantityInProcess~1~IfcMeasureWithUnit
+IfcRelAssignsToProduct|IfcRelAssigns|0|RelatingProduct~0~IfcProductSelect
+IfcRelAssignsToResource|IfcRelAssigns|0|RelatingResource~0~IfcResourceSelect
+IfcRelAssociates|IfcRelationship|1|RelatedObjects~0~SET [1:?] OF IfcDefinitionSelect
+IfcRelAssociatesApproval|IfcRelAssociates|0|RelatingApproval~0~IfcApproval
+IfcRelAssociatesClassification|IfcRelAssociates|0|RelatingClassification~0~IfcClassificationSelect
+IfcRelAssociatesConstraint|IfcRelAssociates|0|Intent~1~IfcLabel;RelatingConstraint~0~IfcConstraint
+IfcRelAssociatesDocument|IfcRelAssociates|0|RelatingDocument~0~IfcDocumentSelect
+IfcRelAssociatesLibrary|IfcRelAssociates|0|RelatingLibrary~0~IfcLibrarySelect
+IfcRelAssociatesMaterial|IfcRelAssociates|0|RelatingMaterial~0~IfcMaterialSelect
+IfcRelationship|IfcRoot|1|
+IfcRelConnects|IfcRelationship|1|
+IfcRelConnectsElements|IfcRelConnects|0|ConnectionGeometry~1~IfcConnectionGeometry;RelatingElement~0~IfcElement;RelatedElement~0~IfcElement
+IfcRelConnectsPathElements|IfcRelConnectsElements|0|RelatingPriorities~0~LIST [0:?] OF IfcInteger;RelatedPriorities~0~LIST [0:?] OF IfcInteger;RelatedConnectionType~0~IfcConnectionTypeEnum;RelatingConnectionType~0~IfcConnectionTypeEnum
+IfcRelConnectsPorts|IfcRelConnects|0|RelatingPort~0~IfcPort;RelatedPort~0~IfcPort;RealizingElement~1~IfcElement
+IfcRelConnectsPortToElement|IfcRelConnects|0|RelatingPort~0~IfcPort;RelatedElement~0~IfcDistributionElement
+IfcRelConnectsStructuralActivity|IfcRelConnects|0|RelatingElement~0~IfcStructuralActivityAssignmentSelect;RelatedStructuralActivity~0~IfcStructuralActivity
+IfcRelConnectsStructuralMember|IfcRelConnects|0|RelatingStructuralMember~0~IfcStructuralMember;RelatedStructuralConnection~0~IfcStructuralConnection;AppliedCondition~1~IfcBoundaryCondition;AdditionalConditions~1~IfcStructuralConnectionCondition;SupportedLength~1~IfcLengthMeasure;ConditionCoordinateSystem~1~IfcAxis2Placement3D
+IfcRelConnectsWithEccentricity|IfcRelConnectsStructuralMember|0|ConnectionConstraint~0~IfcConnectionGeometry
+IfcRelConnectsWithRealizingElements|IfcRelConnectsElements|0|RealizingElements~0~SET [1:?] OF IfcElement;ConnectionType~1~IfcLabel
+IfcRelContainedInSpatialStructure|IfcRelConnects|0|RelatedElements~0~SET [1:?] OF IfcProduct;RelatingStructure~0~IfcSpatialElement
+IfcRelCoversBldgElements|IfcRelConnects|0|RelatingBuildingElement~0~IfcElement;RelatedCoverings~0~SET [1:?] OF IfcCovering
+IfcRelCoversSpaces|IfcRelConnects|0|RelatingSpace~0~IfcSpace;RelatedCoverings~0~SET [1:?] OF IfcCovering
+IfcRelDeclares|IfcRelationship|0|RelatingContext~0~IfcContext;RelatedDefinitions~0~SET [1:?] OF IfcDefinitionSelect
+IfcRelDecomposes|IfcRelationship|1|
+IfcRelDefines|IfcRelationship|1|
+IfcRelDefinesByObject|IfcRelDefines|0|RelatedObjects~0~SET [1:?] OF IfcObject;RelatingObject~0~IfcObject
+IfcRelDefinesByProperties|IfcRelDefines|0|RelatedObjects~0~SET [1:?] OF IfcObjectDefinition;RelatingPropertyDefinition~0~IfcPropertySetDefinitionSelect
+IfcRelDefinesByTemplate|IfcRelDefines|0|RelatedPropertySets~0~SET [1:?] OF IfcPropertySetDefinition;RelatingTemplate~0~IfcPropertySetTemplate
+IfcRelDefinesByType|IfcRelDefines|0|RelatedObjects~0~SET [1:?] OF IfcObject;RelatingType~0~IfcTypeObject
+IfcRelFillsElement|IfcRelConnects|0|RelatingOpeningElement~0~IfcOpeningElement;RelatedBuildingElement~0~IfcElement
+IfcRelFlowControlElements|IfcRelConnects|0|RelatedControlElements~0~SET [1:?] OF IfcDistributionControlElement;RelatingFlowElement~0~IfcDistributionFlowElement
+IfcRelInterferesElements|IfcRelConnects|0|RelatingElement~0~IfcElement;RelatedElement~0~IfcElement;InterferenceGeometry~1~IfcConnectionGeometry;InterferenceType~1~IfcIdentifier;ImpliedOrder~0~LOGICAL
+IfcRelNests|IfcRelDecomposes|0|RelatingObject~0~IfcObjectDefinition;RelatedObjects~0~LIST [1:?] OF IfcObjectDefinition
+IfcRelProjectsElement|IfcRelDecomposes|0|RelatingElement~0~IfcElement;RelatedFeatureElement~0~IfcFeatureElementAddition
+IfcRelReferencedInSpatialStructure|IfcRelConnects|0|RelatedElements~0~SET [1:?] OF IfcProduct;RelatingStructure~0~IfcSpatialElement
+IfcRelSequence|IfcRelConnects|0|RelatingProcess~0~IfcProcess;RelatedProcess~0~IfcProcess;TimeLag~1~IfcLagTime;SequenceType~1~IfcSequenceEnum;UserDefinedSequenceType~1~IfcLabel
+IfcRelServicesBuildings|IfcRelConnects|0|RelatingSystem~0~IfcSystem;RelatedBuildings~0~SET [1:?] OF IfcSpatialElement
+IfcRelSpaceBoundary|IfcRelConnects|0|RelatingSpace~0~IfcSpaceBoundarySelect;RelatedBuildingElement~0~IfcElement;ConnectionGeometry~1~IfcConnectionGeometry;PhysicalOrVirtualBoundary~0~IfcPhysicalOrVirtualEnum;InternalOrExternalBoundary~0~IfcInternalOrExternalEnum
+IfcRelSpaceBoundary1stLevel|IfcRelSpaceBoundary|0|ParentBoundary~1~IfcRelSpaceBoundary1stLevel
+IfcRelSpaceBoundary2ndLevel|IfcRelSpaceBoundary1stLevel|0|CorrespondingBoundary~1~IfcRelSpaceBoundary2ndLevel
+IfcRelVoidsElement|IfcRelDecomposes|0|RelatingBuildingElement~0~IfcElement;RelatedOpeningElement~0~IfcFeatureElementSubtraction
+IfcReparametrisedCompositeCurveSegment|IfcCompositeCurveSegment|0|ParamLength~0~IfcParameterValue
+IfcRepresentation||1|ContextOfItems~0~IfcRepresentationContext;RepresentationIdentifier~1~IfcLabel;RepresentationType~1~IfcLabel;Items~0~SET [1:?] OF IfcRepresentationItem
+IfcRepresentationContext||1|ContextIdentifier~1~IfcLabel;ContextType~1~IfcLabel
+IfcRepresentationItem||1|
+IfcRepresentationMap||0|MappingOrigin~0~IfcAxis2Placement;MappedRepresentation~0~IfcRepresentation
+IfcResource|IfcObject|1|Identification~1~IfcIdentifier;LongDescription~1~IfcText
+IfcResourceApprovalRelationship|IfcResourceLevelRelationship|0|RelatedResourceObjects~0~SET [1:?] OF IfcResourceObjectSelect;RelatingApproval~0~IfcApproval
+IfcResourceConstraintRelationship|IfcResourceLevelRelationship|0|RelatingConstraint~0~IfcConstraint;RelatedResourceObjects~0~SET [1:?] OF IfcResourceObjectSelect
+IfcResourceLevelRelationship||1|Name~1~IfcLabel;Description~1~IfcText
+IfcResourceTime|IfcSchedulingTime|0|ScheduleWork~1~IfcDuration;ScheduleUsage~1~IfcPositiveRatioMeasure;ScheduleStart~1~IfcDateTime;ScheduleFinish~1~IfcDateTime;ScheduleContour~1~IfcLabel;LevelingDelay~1~IfcDuration;IsOverAllocated~1~IfcBoolean;StatusTime~1~IfcDateTime;ActualWork~1~IfcDuration;ActualUsage~1~IfcPositiveRatioMeasure;ActualStart~1~IfcDateTime;ActualFinish~1~IfcDateTime;RemainingWork~1~IfcDuration;RemainingUsage~1~IfcPositiveRatioMeasure;Completion~1~IfcPositiveRatioMeasure
+IfcRevolvedAreaSolid|IfcSweptAreaSolid|0|Axis~0~IfcAxis1Placement;Angle~0~IfcPlaneAngleMeasure
+IfcRevolvedAreaSolidTapered|IfcRevolvedAreaSolid|0|EndSweptArea~0~IfcProfileDef
+IfcRightCircularCone|IfcCsgPrimitive3D|0|Height~0~IfcPositiveLengthMeasure;BottomRadius~0~IfcPositiveLengthMeasure
+IfcRightCircularCylinder|IfcCsgPrimitive3D|0|Height~0~IfcPositiveLengthMeasure;Radius~0~IfcPositiveLengthMeasure
+IfcRoof|IfcBuildingElement|0|PredefinedType~1~IfcRoofTypeEnum
+IfcRoofType|IfcBuildingElementType|0|PredefinedType~0~IfcRoofTypeEnum
+IfcRoot||1|GlobalId~0~IfcGloballyUniqueId;OwnerHistory~1~IfcOwnerHistory;Name~1~IfcLabel;Description~1~IfcText
+IfcRoundedRectangleProfileDef|IfcRectangleProfileDef|0|RoundingRadius~0~IfcPositiveLengthMeasure
+IfcSanitaryTerminal|IfcFlowTerminal|0|PredefinedType~1~IfcSanitaryTerminalTypeEnum
+IfcSanitaryTerminalType|IfcFlowTerminalType|0|PredefinedType~0~IfcSanitaryTerminalTypeEnum
+IfcSchedulingTime||1|Name~1~IfcLabel;DataOrigin~1~IfcDataOriginEnum;UserDefinedDataOrigin~1~IfcLabel
+IfcSeamCurve|IfcSurfaceCurve|0|
+IfcSectionedSpine|IfcGeometricRepresentationItem|0|SpineCurve~0~IfcCompositeCurve;CrossSections~0~LIST [2:?] OF IfcProfileDef;CrossSectionPositions~0~LIST [2:?] OF IfcAxis2Placement3D
+IfcSectionProperties|IfcPreDefinedProperties|0|SectionType~0~IfcSectionTypeEnum;StartProfile~0~IfcProfileDef;EndProfile~1~IfcProfileDef
+IfcSectionReinforcementProperties|IfcPreDefinedProperties|0|LongitudinalStartPosition~0~IfcLengthMeasure;LongitudinalEndPosition~0~IfcLengthMeasure;TransversePosition~1~IfcLengthMeasure;ReinforcementRole~0~IfcReinforcingBarRoleEnum;SectionDefinition~0~IfcSectionProperties;CrossSectionReinforcementDefinitions~0~SET [1:?] OF IfcReinforcementBarProperties
+IfcSensor|IfcDistributionControlElement|0|PredefinedType~1~IfcSensorTypeEnum
+IfcSensorType|IfcDistributionControlElementType|0|PredefinedType~0~IfcSensorTypeEnum
+IfcShadingDevice|IfcBuildingElement|0|PredefinedType~1~IfcShadingDeviceTypeEnum
+IfcShadingDeviceType|IfcBuildingElementType|0|PredefinedType~0~IfcShadingDeviceTypeEnum
+IfcShapeAspect||0|ShapeRepresentations~0~LIST [1:?] OF IfcShapeModel;Name~1~IfcLabel;Description~1~IfcText;ProductDefinitional~0~IfcLogical;PartOfProductDefinitionShape~1~IfcProductRepresentationSelect
+IfcShapeModel|IfcRepresentation|1|
+IfcShapeRepresentation|IfcShapeModel|0|
+IfcShellBasedSurfaceModel|IfcGeometricRepresentationItem|0|SbsmBoundary~0~SET [1:?] OF IfcShell
+IfcSimpleProperty|IfcProperty|1|
+IfcSimplePropertyTemplate|IfcPropertyTemplate|0|TemplateType~1~IfcSimplePropertyTemplateTypeEnum;PrimaryMeasureType~1~IfcLabel;SecondaryMeasureType~1~IfcLabel;Enumerators~1~IfcPropertyEnumeration;PrimaryUnit~1~IfcUnit;SecondaryUnit~1~IfcUnit;Expression~1~IfcLabel;AccessState~1~IfcStateEnum
+IfcSite|IfcSpatialStructureElement|0|RefLatitude~1~IfcCompoundPlaneAngleMeasure;RefLongitude~1~IfcCompoundPlaneAngleMeasure;RefElevation~1~IfcLengthMeasure;LandTitleNumber~1~IfcLabel;SiteAddress~1~IfcPostalAddress
+IfcSIUnit|IfcNamedUnit|0|Prefix~1~IfcSIPrefix;Name~0~IfcSIUnitName
+IfcSlab|IfcBuildingElement|0|PredefinedType~1~IfcSlabTypeEnum
+IfcSlabElementedCase|IfcSlab|0|
+IfcSlabStandardCase|IfcSlab|0|
+IfcSlabType|IfcBuildingElementType|0|PredefinedType~0~IfcSlabTypeEnum
+IfcSlippageConnectionCondition|IfcStructuralConnectionCondition|0|SlippageX~1~IfcLengthMeasure;SlippageY~1~IfcLengthMeasure;SlippageZ~1~IfcLengthMeasure
+IfcSolarDevice|IfcEnergyConversionDevice|0|PredefinedType~1~IfcSolarDeviceTypeEnum
+IfcSolarDeviceType|IfcEnergyConversionDeviceType|0|PredefinedType~0~IfcSolarDeviceTypeEnum
+IfcSolidModel|IfcGeometricRepresentationItem|1|
+IfcSpace|IfcSpatialStructureElement|0|PredefinedType~1~IfcSpaceTypeEnum;ElevationWithFlooring~1~IfcLengthMeasure
+IfcSpaceHeater|IfcFlowTerminal|0|PredefinedType~1~IfcSpaceHeaterTypeEnum
+IfcSpaceHeaterType|IfcFlowTerminalType|0|PredefinedType~0~IfcSpaceHeaterTypeEnum
+IfcSpaceType|IfcSpatialStructureElementType|0|PredefinedType~0~IfcSpaceTypeEnum;LongName~1~IfcLabel
+IfcSpatialElement|IfcProduct|1|LongName~1~IfcLabel
+IfcSpatialElementType|IfcTypeProduct|1|ElementType~1~IfcLabel
+IfcSpatialStructureElement|IfcSpatialElement|1|CompositionType~1~IfcElementCompositionEnum
+IfcSpatialStructureElementType|IfcSpatialElementType|1|
+IfcSpatialZone|IfcSpatialElement|0|PredefinedType~1~IfcSpatialZoneTypeEnum
+IfcSpatialZoneType|IfcSpatialElementType|0|PredefinedType~0~IfcSpatialZoneTypeEnum;LongName~1~IfcLabel
+IfcSphere|IfcCsgPrimitive3D|0|Radius~0~IfcPositiveLengthMeasure
+IfcSphericalSurface|IfcElementarySurface|0|Radius~0~IfcPositiveLengthMeasure
+IfcStackTerminal|IfcFlowTerminal|0|PredefinedType~1~IfcStackTerminalTypeEnum
+IfcStackTerminalType|IfcFlowTerminalType|0|PredefinedType~0~IfcStackTerminalTypeEnum
+IfcStair|IfcBuildingElement|0|PredefinedType~1~IfcStairTypeEnum
+IfcStairFlight|IfcBuildingElement|0|NumberOfRisers~1~IfcInteger;NumberOfTreads~1~IfcInteger;RiserHeight~1~IfcPositiveLengthMeasure;TreadLength~1~IfcPositiveLengthMeasure;PredefinedType~1~IfcStairFlightTypeEnum
+IfcStairFlightType|IfcBuildingElementType|0|PredefinedType~0~IfcStairFlightTypeEnum
+IfcStairType|IfcBuildingElementType|0|PredefinedType~0~IfcStairTypeEnum
+IfcStructuralAction|IfcStructuralActivity|1|DestabilizingLoad~1~IfcBoolean
+IfcStructuralActivity|IfcProduct|1|AppliedLoad~0~IfcStructuralLoad;GlobalOrLocal~0~IfcGlobalOrLocalEnum
+IfcStructuralAnalysisModel|IfcSystem|0|PredefinedType~0~IfcAnalysisModelTypeEnum;OrientationOf2DPlane~1~IfcAxis2Placement3D;LoadedBy~1~SET [1:?] OF IfcStructuralLoadGroup;HasResults~1~SET [1:?] OF IfcStructuralResultGroup;SharedPlacement~1~IfcObjectPlacement
+IfcStructuralConnection|IfcStructuralItem|1|AppliedCondition~1~IfcBoundaryCondition
+IfcStructuralConnectionCondition||1|Name~1~IfcLabel
+IfcStructuralCurveAction|IfcStructuralAction|0|ProjectedOrTrue~1~IfcProjectedOrTrueLengthEnum;PredefinedType~0~IfcStructuralCurveActivityTypeEnum
+IfcStructuralCurveConnection|IfcStructuralConnection|0|Axis~0~IfcDirection
+IfcStructuralCurveMember|IfcStructuralMember|0|PredefinedType~0~IfcStructuralCurveMemberTypeEnum;Axis~0~IfcDirection
+IfcStructuralCurveMemberVarying|IfcStructuralCurveMember|0|
+IfcStructuralCurveReaction|IfcStructuralReaction|0|PredefinedType~0~IfcStructuralCurveActivityTypeEnum
+IfcStructuralItem|IfcProduct|1|
+IfcStructuralLinearAction|IfcStructuralCurveAction|0|
+IfcStructuralLoad||1|Name~1~IfcLabel
+IfcStructuralLoadCase|IfcStructuralLoadGroup|0|SelfWeightCoefficients~1~LIST [3:3] OF IfcRatioMeasure
+IfcStructuralLoadConfiguration|IfcStructuralLoad|0|Values~0~LIST [1:?] OF IfcStructuralLoadOrResult;Locations~1~LIST [1:?] OF LIST [1:2] OF IfcLengthMeasure
+IfcStructuralLoadGroup|IfcGroup|0|PredefinedType~0~IfcLoadGroupTypeEnum;ActionType~0~IfcActionTypeEnum;ActionSource~0~IfcActionSourceTypeEnum;Coefficient~1~IfcRatioMeasure;Purpose~1~IfcLabel
+IfcStructuralLoadLinearForce|IfcStructuralLoadStatic|0|LinearForceX~1~IfcLinearForceMeasure;LinearForceY~1~IfcLinearForceMeasure;LinearForceZ~1~IfcLinearForceMeasure;LinearMomentX~1~IfcLinearMomentMeasure;LinearMomentY~1~IfcLinearMomentMeasure;LinearMomentZ~1~IfcLinearMomentMeasure
+IfcStructuralLoadOrResult|IfcStructuralLoad|1|
+IfcStructuralLoadPlanarForce|IfcStructuralLoadStatic|0|PlanarForceX~1~IfcPlanarForceMeasure;PlanarForceY~1~IfcPlanarForceMeasure;PlanarForceZ~1~IfcPlanarForceMeasure
+IfcStructuralLoadSingleDisplacement|IfcStructuralLoadStatic|0|DisplacementX~1~IfcLengthMeasure;DisplacementY~1~IfcLengthMeasure;DisplacementZ~1~IfcLengthMeasure;RotationalDisplacementRX~1~IfcPlaneAngleMeasure;RotationalDisplacementRY~1~IfcPlaneAngleMeasure;RotationalDisplacementRZ~1~IfcPlaneAngleMeasure
+IfcStructuralLoadSingleDisplacementDistortion|IfcStructuralLoadSingleDisplacement|0|Distortion~1~IfcCurvatureMeasure
+IfcStructuralLoadSingleForce|IfcStructuralLoadStatic|0|ForceX~1~IfcForceMeasure;ForceY~1~IfcForceMeasure;ForceZ~1~IfcForceMeasure;MomentX~1~IfcTorqueMeasure;MomentY~1~IfcTorqueMeasure;MomentZ~1~IfcTorqueMeasure
+IfcStructuralLoadSingleForceWarping|IfcStructuralLoadSingleForce|0|WarpingMoment~1~IfcWarpingMomentMeasure
+IfcStructuralLoadStatic|IfcStructuralLoadOrResult|1|
+IfcStructuralLoadTemperature|IfcStructuralLoadStatic|0|DeltaTConstant~1~IfcThermodynamicTemperatureMeasure;DeltaTY~1~IfcThermodynamicTemperatureMeasure;DeltaTZ~1~IfcThermodynamicTemperatureMeasure
+IfcStructuralMember|IfcStructuralItem|1|
+IfcStructuralPlanarAction|IfcStructuralSurfaceAction|0|
+IfcStructuralPointAction|IfcStructuralAction|0|
+IfcStructuralPointConnection|IfcStructuralConnection|0|ConditionCoordinateSystem~1~IfcAxis2Placement3D
+IfcStructuralPointReaction|IfcStructuralReaction|0|
+IfcStructuralReaction|IfcStructuralActivity|1|
+IfcStructuralResultGroup|IfcGroup|0|TheoryType~0~IfcAnalysisTheoryTypeEnum;ResultForLoadGroup~1~IfcStructuralLoadGroup;IsLinear~0~IfcBoolean
+IfcStructuralSurfaceAction|IfcStructuralAction|0|ProjectedOrTrue~1~IfcProjectedOrTrueLengthEnum;PredefinedType~0~IfcStructuralSurfaceActivityTypeEnum
+IfcStructuralSurfaceConnection|IfcStructuralConnection|0|
+IfcStructuralSurfaceMember|IfcStructuralMember|0|PredefinedType~0~IfcStructuralSurfaceMemberTypeEnum;Thickness~1~IfcPositiveLengthMeasure
+IfcStructuralSurfaceMemberVarying|IfcStructuralSurfaceMember|0|
+IfcStructuralSurfaceReaction|IfcStructuralReaction|0|PredefinedType~0~IfcStructuralSurfaceActivityTypeEnum
+IfcStyledItem|IfcRepresentationItem|0|Item~1~IfcRepresentationItem;Styles~0~SET [1:?] OF IfcStyleAssignmentSelect;Name~1~IfcLabel
+IfcStyledRepresentation|IfcStyleModel|0|
+IfcStyleModel|IfcRepresentation|1|
+IfcSubContractResource|IfcConstructionResource|0|PredefinedType~1~IfcSubContractResourceTypeEnum
+IfcSubContractResourceType|IfcConstructionResourceType|0|PredefinedType~0~IfcSubContractResourceTypeEnum
+IfcSubedge|IfcEdge|0|ParentEdge~0~IfcEdge
+IfcSurface|IfcGeometricRepresentationItem|1|
+IfcSurfaceCurve|IfcCurve|0|Curve3D~0~IfcCurve;AssociatedGeometry~0~LIST [1:2] OF IfcPcurve;MasterRepresentation~0~IfcPreferredSurfaceCurveRepresentation
+IfcSurfaceCurveSweptAreaSolid|IfcSweptAreaSolid|0|Directrix~0~IfcCurve;StartParam~1~IfcParameterValue;EndParam~1~IfcParameterValue;ReferenceSurface~0~IfcSurface
+IfcSurfaceFeature|IfcFeatureElement|0|PredefinedType~1~IfcSurfaceFeatureTypeEnum
+IfcSurfaceOfLinearExtrusion|IfcSweptSurface|0|ExtrudedDirection~0~IfcDirection;Depth~0~IfcLengthMeasure
+IfcSurfaceOfRevolution|IfcSweptSurface|0|AxisPosition~0~IfcAxis1Placement
+IfcSurfaceReinforcementArea|IfcStructuralLoadOrResult|0|SurfaceReinforcement1~1~LIST [2:3] OF IfcLengthMeasure;SurfaceReinforcement2~1~LIST [2:3] OF IfcLengthMeasure;ShearReinforcement~1~IfcRatioMeasure
+IfcSurfaceStyle|IfcPresentationStyle|0|Side~0~IfcSurfaceSide;Styles~0~SET [1:5] OF IfcSurfaceStyleElementSelect
+IfcSurfaceStyleLighting|IfcPresentationItem|0|DiffuseTransmissionColour~0~IfcColourRgb;DiffuseReflectionColour~0~IfcColourRgb;TransmissionColour~0~IfcColourRgb;ReflectanceColour~0~IfcColourRgb
+IfcSurfaceStyleRefraction|IfcPresentationItem|0|RefractionIndex~1~IfcReal;DispersionFactor~1~IfcReal
+IfcSurfaceStyleRendering|IfcSurfaceStyleShading|0|DiffuseColour~1~IfcColourOrFactor;TransmissionColour~1~IfcColourOrFactor;DiffuseTransmissionColour~1~IfcColourOrFactor;ReflectionColour~1~IfcColourOrFactor;SpecularColour~1~IfcColourOrFactor;SpecularHighlight~1~IfcSpecularHighlightSelect;ReflectanceMethod~0~IfcReflectanceMethodEnum
+IfcSurfaceStyleShading|IfcPresentationItem|0|SurfaceColour~0~IfcColourRgb;Transparency~1~IfcNormalisedRatioMeasure
+IfcSurfaceStyleWithTextures|IfcPresentationItem|0|Textures~0~LIST [1:?] OF IfcSurfaceTexture
+IfcSurfaceTexture|IfcPresentationItem|1|RepeatS~0~IfcBoolean;RepeatT~0~IfcBoolean;Mode~1~IfcIdentifier;TextureTransform~1~IfcCartesianTransformationOperator2D;Parameter~1~LIST [1:?] OF IfcIdentifier
+IfcSweptAreaSolid|IfcSolidModel|1|SweptArea~0~IfcProfileDef;Position~1~IfcAxis2Placement3D
+IfcSweptDiskSolid|IfcSolidModel|0|Directrix~0~IfcCurve;Radius~0~IfcPositiveLengthMeasure;InnerRadius~1~IfcPositiveLengthMeasure;StartParam~1~IfcParameterValue;EndParam~1~IfcParameterValue
+IfcSweptDiskSolidPolygonal|IfcSweptDiskSolid|0|FilletRadius~1~IfcPositiveLengthMeasure
+IfcSweptSurface|IfcSurface|1|SweptCurve~0~IfcProfileDef;Position~1~IfcAxis2Placement3D
+IfcSwitchingDevice|IfcFlowController|0|PredefinedType~1~IfcSwitchingDeviceTypeEnum
+IfcSwitchingDeviceType|IfcFlowControllerType|0|PredefinedType~0~IfcSwitchingDeviceTypeEnum
+IfcSystem|IfcGroup|0|
+IfcSystemFurnitureElement|IfcFurnishingElement|0|PredefinedType~1~IfcSystemFurnitureElementTypeEnum
+IfcSystemFurnitureElementType|IfcFurnishingElementType|0|PredefinedType~1~IfcSystemFurnitureElementTypeEnum
+IfcTable||0|Name~1~IfcLabel;Rows~1~LIST [1:?] OF IfcTableRow;Columns~1~LIST [1:?] OF IfcTableColumn
+IfcTableColumn||0|Identifier~1~IfcIdentifier;Name~1~IfcLabel;Description~1~IfcText;Unit~1~IfcUnit;ReferencePath~1~IfcReference
+IfcTableRow||0|RowCells~1~LIST [1:?] OF IfcValue;IsHeading~1~IfcBoolean
+IfcTank|IfcFlowStorageDevice|0|PredefinedType~1~IfcTankTypeEnum
+IfcTankType|IfcFlowStorageDeviceType|0|PredefinedType~0~IfcTankTypeEnum
+IfcTask|IfcProcess|0|Status~1~IfcLabel;WorkMethod~1~IfcLabel;IsMilestone~0~IfcBoolean;Priority~1~IfcInteger;TaskTime~1~IfcTaskTime;PredefinedType~1~IfcTaskTypeEnum
+IfcTaskTime|IfcSchedulingTime|0|DurationType~1~IfcTaskDurationEnum;ScheduleDuration~1~IfcDuration;ScheduleStart~1~IfcDateTime;ScheduleFinish~1~IfcDateTime;EarlyStart~1~IfcDateTime;EarlyFinish~1~IfcDateTime;LateStart~1~IfcDateTime;LateFinish~1~IfcDateTime;FreeFloat~1~IfcDuration;TotalFloat~1~IfcDuration;IsCritical~1~IfcBoolean;StatusTime~1~IfcDateTime;ActualDuration~1~IfcDuration;ActualStart~1~IfcDateTime;ActualFinish~1~IfcDateTime;RemainingTime~1~IfcDuration;Completion~1~IfcPositiveRatioMeasure
+IfcTaskTimeRecurring|IfcTaskTime|0|Recurrence~0~IfcRecurrencePattern
+IfcTaskType|IfcTypeProcess|0|PredefinedType~0~IfcTaskTypeEnum;WorkMethod~1~IfcLabel
+IfcTelecomAddress|IfcAddress|0|TelephoneNumbers~1~LIST [1:?] OF IfcLabel;FacsimileNumbers~1~LIST [1:?] OF IfcLabel;PagerNumber~1~IfcLabel;ElectronicMailAddresses~1~LIST [1:?] OF IfcLabel;WWWHomePageURL~1~IfcURIReference;MessagingIDs~1~LIST [1:?] OF IfcURIReference
+IfcTendon|IfcReinforcingElement|0|PredefinedType~1~IfcTendonTypeEnum;NominalDiameter~1~IfcPositiveLengthMeasure;CrossSectionArea~1~IfcAreaMeasure;TensionForce~1~IfcForceMeasure;PreStress~1~IfcPressureMeasure;FrictionCoefficient~1~IfcNormalisedRatioMeasure;AnchorageSlip~1~IfcPositiveLengthMeasure;MinCurvatureRadius~1~IfcPositiveLengthMeasure
+IfcTendonAnchor|IfcReinforcingElement|0|PredefinedType~1~IfcTendonAnchorTypeEnum
+IfcTendonAnchorType|IfcReinforcingElementType|0|PredefinedType~0~IfcTendonAnchorTypeEnum
+IfcTendonType|IfcReinforcingElementType|0|PredefinedType~0~IfcTendonTypeEnum;NominalDiameter~1~IfcPositiveLengthMeasure;CrossSectionArea~1~IfcAreaMeasure;SheathDiameter~1~IfcPositiveLengthMeasure
+IfcTessellatedFaceSet|IfcTessellatedItem|1|Coordinates~0~IfcCartesianPointList3D
+IfcTessellatedItem|IfcGeometricRepresentationItem|1|
+IfcTextLiteral|IfcGeometricRepresentationItem|0|Literal~0~IfcPresentableText;Placement~0~IfcAxis2Placement;Path~0~IfcTextPath
+IfcTextLiteralWithExtent|IfcTextLiteral|0|Extent~0~IfcPlanarExtent;BoxAlignment~0~IfcBoxAlignment
+IfcTextStyle|IfcPresentationStyle|0|TextCharacterAppearance~1~IfcTextStyleForDefinedFont;TextStyle~1~IfcTextStyleTextModel;TextFontStyle~0~IfcTextFontSelect;ModelOrDraughting~1~IfcBoolean
+IfcTextStyleFontModel|IfcPreDefinedTextFont|0|FontFamily~0~LIST [1:?] OF IfcTextFontName;FontStyle~1~IfcFontStyle;FontVariant~1~IfcFontVariant;FontWeight~1~IfcFontWeight;FontSize~0~IfcSizeSelect
+IfcTextStyleForDefinedFont|IfcPresentationItem|0|Colour~0~IfcColour;BackgroundColour~1~IfcColour
+IfcTextStyleTextModel|IfcPresentationItem|0|TextIndent~1~IfcSizeSelect;TextAlign~1~IfcTextAlignment;TextDecoration~1~IfcTextDecoration;LetterSpacing~1~IfcSizeSelect;WordSpacing~1~IfcSizeSelect;TextTransform~1~IfcTextTransformation;LineHeight~1~IfcSizeSelect
+IfcTextureCoordinate|IfcPresentationItem|1|Maps~0~LIST [1:?] OF IfcSurfaceTexture
+IfcTextureCoordinateGenerator|IfcTextureCoordinate|0|Mode~0~IfcLabel;Parameter~1~LIST [1:?] OF IfcReal
+IfcTextureMap|IfcTextureCoordinate|0|Vertices~0~LIST [3:?] OF IfcTextureVertex;MappedTo~0~IfcFace
+IfcTextureVertex|IfcPresentationItem|0|Coordinates~0~LIST [2:2] OF IfcParameterValue
+IfcTextureVertexList|IfcPresentationItem|0|TexCoordsList~0~LIST [1:?] OF LIST [2:2] OF IfcParameterValue
+IfcTimePeriod||0|StartTime~0~IfcTime;EndTime~0~IfcTime
+IfcTimeSeries||1|Name~0~IfcLabel;Description~1~IfcText;StartTime~0~IfcDateTime;EndTime~0~IfcDateTime;TimeSeriesDataType~0~IfcTimeSeriesDataTypeEnum;DataOrigin~0~IfcDataOriginEnum;UserDefinedDataOrigin~1~IfcLabel;Unit~1~IfcUnit
+IfcTimeSeriesValue||0|ListValues~0~LIST [1:?] OF IfcValue
+IfcTopologicalRepresentationItem|IfcRepresentationItem|1|
+IfcTopologyRepresentation|IfcShapeModel|0|
+IfcToroidalSurface|IfcElementarySurface|0|MajorRadius~0~IfcPositiveLengthMeasure;MinorRadius~0~IfcPositiveLengthMeasure
+IfcTransformer|IfcEnergyConversionDevice|0|PredefinedType~1~IfcTransformerTypeEnum
+IfcTransformerType|IfcEnergyConversionDeviceType|0|PredefinedType~0~IfcTransformerTypeEnum
+IfcTransportElement|IfcElement|0|PredefinedType~1~IfcTransportElementTypeEnum
+IfcTransportElementType|IfcElementType|0|PredefinedType~0~IfcTransportElementTypeEnum
+IfcTrapeziumProfileDef|IfcParameterizedProfileDef|0|BottomXDim~0~IfcPositiveLengthMeasure;TopXDim~0~IfcPositiveLengthMeasure;YDim~0~IfcPositiveLengthMeasure;TopXOffset~0~IfcLengthMeasure
+IfcTriangulatedFaceSet|IfcTessellatedFaceSet|0|Normals~1~LIST [1:?] OF LIST [3:3] OF IfcParameterValue;Closed~1~IfcBoolean;CoordIndex~0~LIST [1:?] OF LIST [3:3] OF IfcPositiveInteger;PnIndex~1~LIST [1:?] OF IfcPositiveInteger
+IfcTrimmedCurve|IfcBoundedCurve|0|BasisCurve~0~IfcCurve;Trim1~0~SET [1:2] OF IfcTrimmingSelect;Trim2~0~SET [1:2] OF IfcTrimmingSelect;SenseAgreement~0~IfcBoolean;MasterRepresentation~0~IfcTrimmingPreference
+IfcTShapeProfileDef|IfcParameterizedProfileDef|0|Depth~0~IfcPositiveLengthMeasure;FlangeWidth~0~IfcPositiveLengthMeasure;WebThickness~0~IfcPositiveLengthMeasure;FlangeThickness~0~IfcPositiveLengthMeasure;FilletRadius~1~IfcNonNegativeLengthMeasure;FlangeEdgeRadius~1~IfcNonNegativeLengthMeasure;WebEdgeRadius~1~IfcNonNegativeLengthMeasure;WebSlope~1~IfcPlaneAngleMeasure;FlangeSlope~1~IfcPlaneAngleMeasure
+IfcTubeBundle|IfcEnergyConversionDevice|0|PredefinedType~1~IfcTubeBundleTypeEnum
+IfcTubeBundleType|IfcEnergyConversionDeviceType|0|PredefinedType~0~IfcTubeBundleTypeEnum
+IfcTypeObject|IfcObjectDefinition|0|ApplicableOccurrence~1~IfcIdentifier;HasPropertySets~1~SET [1:?] OF IfcPropertySetDefinition
+IfcTypeProcess|IfcTypeObject|1|Identification~1~IfcIdentifier;LongDescription~1~IfcText;ProcessType~1~IfcLabel
+IfcTypeProduct|IfcTypeObject|0|RepresentationMaps~1~LIST [1:?] OF IfcRepresentationMap;Tag~1~IfcLabel
+IfcTypeResource|IfcTypeObject|1|Identification~1~IfcIdentifier;LongDescription~1~IfcText;ResourceType~1~IfcLabel
+IfcUnitaryControlElement|IfcDistributionControlElement|0|PredefinedType~1~IfcUnitaryControlElementTypeEnum
+IfcUnitaryControlElementType|IfcDistributionControlElementType|0|PredefinedType~0~IfcUnitaryControlElementTypeEnum
+IfcUnitaryEquipment|IfcEnergyConversionDevice|0|PredefinedType~1~IfcUnitaryEquipmentTypeEnum
+IfcUnitaryEquipmentType|IfcEnergyConversionDeviceType|0|PredefinedType~0~IfcUnitaryEquipmentTypeEnum
+IfcUnitAssignment||0|Units~0~SET [1:?] OF IfcUnit
+IfcUShapeProfileDef|IfcParameterizedProfileDef|0|Depth~0~IfcPositiveLengthMeasure;FlangeWidth~0~IfcPositiveLengthMeasure;WebThickness~0~IfcPositiveLengthMeasure;FlangeThickness~0~IfcPositiveLengthMeasure;FilletRadius~1~IfcNonNegativeLengthMeasure;EdgeRadius~1~IfcNonNegativeLengthMeasure;FlangeSlope~1~IfcPlaneAngleMeasure
+IfcValve|IfcFlowController|0|PredefinedType~1~IfcValveTypeEnum
+IfcValveType|IfcFlowControllerType|0|PredefinedType~0~IfcValveTypeEnum
+IfcVector|IfcGeometricRepresentationItem|0|Orientation~0~IfcDirection;Magnitude~0~IfcLengthMeasure
+IfcVertex|IfcTopologicalRepresentationItem|0|
+IfcVertexLoop|IfcLoop|0|LoopVertex~0~IfcVertex
+IfcVertexPoint|IfcVertex|0|VertexGeometry~0~IfcPoint
+IfcVibrationIsolator|IfcElementComponent|0|PredefinedType~1~IfcVibrationIsolatorTypeEnum
+IfcVibrationIsolatorType|IfcElementComponentType|0|PredefinedType~0~IfcVibrationIsolatorTypeEnum
+IfcVirtualElement|IfcElement|0|
+IfcVirtualGridIntersection||0|IntersectingAxes~0~LIST [2:2] OF IfcGridAxis;OffsetDistances~0~LIST [2:3] OF IfcLengthMeasure
+IfcVoidingFeature|IfcFeatureElementSubtraction|0|PredefinedType~1~IfcVoidingFeatureTypeEnum
+IfcWall|IfcBuildingElement|0|PredefinedType~1~IfcWallTypeEnum
+IfcWallElementedCase|IfcWall|0|
+IfcWallStandardCase|IfcWall|0|
+IfcWallType|IfcBuildingElementType|0|PredefinedType~0~IfcWallTypeEnum
+IfcWasteTerminal|IfcFlowTerminal|0|PredefinedType~1~IfcWasteTerminalTypeEnum
+IfcWasteTerminalType|IfcFlowTerminalType|0|PredefinedType~0~IfcWasteTerminalTypeEnum
+IfcWindow|IfcBuildingElement|0|OverallHeight~1~IfcPositiveLengthMeasure;OverallWidth~1~IfcPositiveLengthMeasure;PredefinedType~1~IfcWindowTypeEnum;PartitioningType~1~IfcWindowTypePartitioningEnum;UserDefinedPartitioningType~1~IfcLabel
+IfcWindowLiningProperties|IfcPreDefinedPropertySet|0|LiningDepth~1~IfcPositiveLengthMeasure;LiningThickness~1~IfcNonNegativeLengthMeasure;TransomThickness~1~IfcNonNegativeLengthMeasure;MullionThickness~1~IfcNonNegativeLengthMeasure;FirstTransomOffset~1~IfcNormalisedRatioMeasure;SecondTransomOffset~1~IfcNormalisedRatioMeasure;FirstMullionOffset~1~IfcNormalisedRatioMeasure;SecondMullionOffset~1~IfcNormalisedRatioMeasure;ShapeAspectStyle~1~IfcShapeAspect;LiningOffset~1~IfcLengthMeasure;LiningToPanelOffsetX~1~IfcLengthMeasure;LiningToPanelOffsetY~1~IfcLengthMeasure
+IfcWindowPanelProperties|IfcPreDefinedPropertySet|0|OperationType~0~IfcWindowPanelOperationEnum;PanelPosition~0~IfcWindowPanelPositionEnum;FrameDepth~1~IfcPositiveLengthMeasure;FrameThickness~1~IfcPositiveLengthMeasure;ShapeAspectStyle~1~IfcShapeAspect
+IfcWindowStandardCase|IfcWindow|0|
+IfcWindowStyle|IfcTypeProduct|0|ConstructionType~0~IfcWindowStyleConstructionEnum;OperationType~0~IfcWindowStyleOperationEnum;ParameterTakesPrecedence~0~IfcBoolean;Sizeable~0~IfcBoolean
+IfcWindowType|IfcBuildingElementType|0|PredefinedType~0~IfcWindowTypeEnum;PartitioningType~0~IfcWindowTypePartitioningEnum;ParameterTakesPrecedence~1~IfcBoolean;UserDefinedPartitioningType~1~IfcLabel
+IfcWorkCalendar|IfcControl|0|WorkingTimes~1~SET [1:?] OF IfcWorkTime;ExceptionTimes~1~SET [1:?] OF IfcWorkTime;PredefinedType~1~IfcWorkCalendarTypeEnum
+IfcWorkControl|IfcControl|1|CreationDate~0~IfcDateTime;Creators~1~SET [1:?] OF IfcPerson;Purpose~1~IfcLabel;Duration~1~IfcDuration;TotalFloat~1~IfcDuration;StartTime~0~IfcDateTime;FinishTime~1~IfcDateTime
+IfcWorkPlan|IfcWorkControl|0|PredefinedType~1~IfcWorkPlanTypeEnum
+IfcWorkSchedule|IfcWorkControl|0|PredefinedType~1~IfcWorkScheduleTypeEnum
+IfcWorkTime|IfcSchedulingTime|0|RecurrencePattern~1~IfcRecurrencePattern;Start~1~IfcDate;Finish~1~IfcDate
+IfcZone|IfcSystem|0|LongName~1~IfcLabel
+IfcZShapeProfileDef|IfcParameterizedProfileDef|0|Depth~0~IfcPositiveLengthMeasure;FlangeWidth~0~IfcPositiveLengthMeasure;WebThickness~0~IfcPositiveLengthMeasure;FlangeThickness~0~IfcPositiveLengthMeasure;FilletRadius~1~IfcNonNegativeLengthMeasure;EdgeRadius~1~IfcNonNegativeLengthMeasure

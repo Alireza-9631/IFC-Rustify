@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = ["crates/ifc-core", "crates/ifc-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/Alireza-9631/IFC-Rustify"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+
+# Keep debug builds usable on large files.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

@@ -1,0 +1,274 @@
+//! `ifc-rustify` command-line tool.
+
+use clap::{Parser, Subcommand};
+use ifc_core::{model::flags, save_as, Edit, Model, Value, NONE};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+#[derive(Parser)]
+#[command(
+    name = "ifc-rustify",
+    version,
+    about = "Fast tools for very large IFC files"
+)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Show schema, entity counts and element classes.
+    Info { file: PathBuf },
+    /// Show the spatial structure (project, site, building, storeys) with element counts.
+    Tree { file: PathBuf },
+    /// Delete elements by class (subtypes included) and/or GlobalId, and save a new file.
+    Delete {
+        input: PathBuf,
+        output: PathBuf,
+        /// Class to delete, e.g. IfcFurnishingElement. Repeatable.
+        #[arg(long = "class")]
+        classes: Vec<String>,
+        /// GlobalId to delete. Repeatable.
+        #[arg(long = "guid")]
+        guids: Vec<String>,
+        /// Don't ask for confirmation.
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Apply a changes file and save a new file. Lines:
+    ///   DELETE <GlobalId>
+    ///   TAG <GlobalId> <new tag>
+    ///   SET <GlobalId> <Attribute> <new text>
+    Edit {
+        input: PathBuf,
+        output: PathBuf,
+        #[arg(long)]
+        changes: PathBuf,
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Check a file for references to missing entities.
+    Check { file: PathBuf },
+}
+
+fn main() {
+    let cli = Cli::parse();
+    if let Err(e) = run(cli) {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn open(path: &Path) -> Result<Model, String> {
+    let last = std::sync::Mutex::new(String::new());
+    let m = Model::open(path, &|stage, _| {
+        let mut l = last.lock().unwrap();
+        if *l != stage && stage != "Done" {
+            eprintln!("  {stage}...");
+            *l = stage.to_string();
+        }
+    })?;
+    eprintln!(
+        "Opened {} in {:.1}s: {} entities, schema {} ({})",
+        path.display(),
+        m.load_seconds,
+        m.len(),
+        m.schema_id,
+        m.schema.name
+    );
+    Ok(m)
+}
+
+fn confirm(question: &str) -> bool {
+    eprint!("{question} [y/N] ");
+    std::io::stderr().flush().ok();
+    let mut s = String::new();
+    std::io::stdin().read_line(&mut s).ok();
+    matches!(s.trim(), "y" | "Y" | "yes")
+}
+
+fn run(cli: Cli) -> Result<(), String> {
+    match cli.cmd {
+        Cmd::Info { file } => {
+            let m = open(&file)?;
+            let mut counts = std::collections::BTreeMap::<String, usize>::new();
+            for p in &m.products {
+                *counts.entry(m.class_name(p.class).to_string()).or_default() += 1;
+            }
+            let mut v: Vec<_> = counts.into_iter().collect();
+            v.sort_by(|a, b| b.1.cmp(&a.1));
+            println!("{:>10}  class", "count");
+            for (c, n) in v {
+                println!("{n:>10}  {c}");
+            }
+        }
+        Cmd::Tree { file } => {
+            let m = open(&file)?;
+            fn show(m: &Model, n: u32, depth: usize) {
+                let node = &m.spatial[n as usize];
+                println!(
+                    "{}{} \"{}\"  ({} elements)",
+                    "  ".repeat(depth),
+                    m.class_name(node.class),
+                    node.name,
+                    node.count
+                );
+                for &c in &node.children {
+                    show(m, c, depth + 1);
+                }
+            }
+            for r in m.spatial_roots() {
+                show(&m, r, 0);
+            }
+            let orphans = m
+                .products
+                .iter()
+                .filter(|p| {
+                    p.container == NONE
+                        && m.flags(p.rec) & flags::PRODUCT != 0
+                        && m.flags(p.rec) & flags::SPATIAL == 0
+                })
+                .count();
+            if orphans > 0 {
+                println!("({orphans} elements not in any spatial container)");
+            }
+        }
+        Cmd::Delete {
+            input,
+            output,
+            classes,
+            guids,
+            yes,
+        } => {
+            let m = open(&input)?;
+            let mut targets = Vec::new();
+            for c in &classes {
+                let e = m
+                    .schema
+                    .entity(c)
+                    .ok_or_else(|| format!("unknown class {c} in {}", m.schema.name))?;
+                targets.extend(
+                    m.products
+                        .iter()
+                        .filter(|p| m.entity(p.rec).is_some_and(|pe| m.schema.is_a(pe, e)))
+                        .map(|p| p.rec),
+                );
+            }
+            for g in &guids {
+                match m.product_by_guid(g) {
+                    Some(p) => targets.push(m.products[p as usize].rec),
+                    None => eprintln!("Warning: GlobalId {g} not found"),
+                }
+            }
+            targets.sort_unstable();
+            targets.dedup();
+            finish(&m, vec![Edit::Delete(targets)], &output, yes)?;
+        }
+        Cmd::Edit {
+            input,
+            output,
+            changes,
+            yes,
+        } => {
+            let m = open(&input)?;
+            let text = std::fs::read_to_string(&changes)
+                .map_err(|e| format!("cannot read {}: {e}", changes.display()))?;
+            let mut edits = Vec::new();
+            let mut deletes = Vec::new();
+            for (ln, line) in text.lines().enumerate() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
+                    continue;
+                }
+                let mut parts = line.splitn(2, char::is_whitespace);
+                let cmd = parts.next().unwrap_or_default().to_ascii_uppercase();
+                let rest = parts.next().unwrap_or_default().trim();
+                let mut rp = rest.splitn(2, char::is_whitespace);
+                let guid = rp.next().unwrap_or_default();
+                let tail = rp.next().unwrap_or_default().trim();
+                let Some(p) = m.product_by_guid(guid) else {
+                    eprintln!("Line {}: GlobalId {guid} not found, skipped", ln + 1);
+                    continue;
+                };
+                let rec = m.products[p as usize].rec;
+                match cmd.as_str() {
+                    "DELETE" => deletes.push(rec),
+                    "TAG" => edits.push(Edit::SetAttr {
+                        targets: vec![rec],
+                        attr: "Tag".into(),
+                        value: Value::string(tail),
+                    }),
+                    "SET" => {
+                        let mut tp = tail.splitn(2, char::is_whitespace);
+                        let attr = tp.next().unwrap_or_default().to_string();
+                        let val = tp.next().unwrap_or_default().trim();
+                        edits.push(Edit::SetAttr {
+                            targets: vec![rec],
+                            attr,
+                            value: Value::string(val),
+                        });
+                    }
+                    other => eprintln!("Line {}: unknown command {other}, skipped", ln + 1),
+                }
+            }
+            edits.push(Edit::Delete(deletes));
+            finish(&m, edits, &output, yes)?;
+        }
+        Cmd::Check { file } => {
+            let m = open(&file)?;
+            let d = m.count_dangling_refs();
+            if d == 0 {
+                println!("OK: no references to missing entities");
+            } else {
+                println!("{d} references point to missing entities");
+                std::process::exit(2);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn finish(m: &Model, edits: Vec<Edit>, output: &Path, yes: bool) -> Result<(), String> {
+    let requested: usize = edits
+        .iter()
+        .map(|e| match e {
+            Edit::Delete(t) => t.len(),
+            _ => 0,
+        })
+        .sum();
+    let sets: usize = edits
+        .iter()
+        .map(|e| match e {
+            Edit::SetAttr { targets, .. } => targets.len(),
+            _ => 0,
+        })
+        .sum();
+    let preview = ifc_core::plan(m, &edits)?;
+    for w in &preview.warnings {
+        eprintln!("Warning: {w}");
+    }
+    eprintln!("{requested} elements to delete, {sets} attribute changes.");
+    eprintln!(
+        "Records removed in total (with their geometry, openings, unused property sets): {}",
+        preview.deleted_count()
+    );
+    for (c, n) in preview.deleted_by_class(m).iter().take(12) {
+        eprintln!("  {n:>9}  {c}");
+    }
+    if requested == 0 && sets == 0 {
+        return Err("nothing to change".into());
+    }
+    if !yes && !confirm(&format!("Write {}?", output.display())) {
+        return Err("cancelled".into());
+    }
+    let t = Instant::now();
+    save_as(m, &preview, output, &mut |_| {})?;
+    eprintln!(
+        "Saved {} in {:.1}s",
+        output.display(),
+        t.elapsed().as_secs_f32()
+    );
+    Ok(())
+}

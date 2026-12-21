@@ -1,0 +1,11 @@
+//! ifc-core: open very large IFC files quickly, inspect them, edit them and save the result.
+
+pub mod edit;
+pub mod model;
+pub mod schema;
+pub mod step;
+
+pub use edit::{plan, save_as, Edit, SavePlan};
+pub use model::{Model, Product, PropertySet, SpatialNode, NONE};
+pub use schema::Schema;
+pub use step::Value;

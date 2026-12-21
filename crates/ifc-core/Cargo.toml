@@ -1,0 +1,12 @@
+[package]
+name = "ifc-core"
+description = "Fast IFC (STEP) reader, editor and writer for very large files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+memchr = "2.8.4"
+memmap2 = "0.9.12"
+rayon = "1.12.0"
+rustc-hash = "2.1.5"
