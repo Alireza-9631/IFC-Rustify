@@ -153,3 +153,7 @@ pip install ifcopenshell
 python tools/gen_schema.py                    # regenerate schema tables
 python tools/make_test_model.py test.ifc      # create a test model
 ```
+
+### Troubleshooting
+
+The app writes a log to `%TEMP%\IFC-Rustify.log` (on Linux `/tmp/IFC-Rustify.log`): each save, the file chosen, the result and any crash. Send it along with a bug report.

@@ -13,7 +13,48 @@ use std::sync::{mpsc, Arc};
 mod viewer;
 use viewer::{GpuScene, ViewEvent, Viewer};
 
+/// Diagnostic log in the temp folder (%TEMP%\\IFC-Rustify.log on Windows).
+fn log_path() -> PathBuf {
+    std::env::temp_dir().join("IFC-Rustify.log")
+}
+
+fn log(msg: &str) {
+    use std::io::Write;
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log_path()) {
+        writeln!(f, "[{t}] {msg}").ok();
+    }
+}
+
+fn panic_text(e: &Box<dyn std::any::Any + Send>) -> String {
+    e.downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| e.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown error".into())
+}
+
+fn show_in_folder(path: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        let mut arg = std::ffi::OsString::from("/select,");
+        arg.push(path);
+        std::process::Command::new("explorer").arg(arg).spawn().ok();
+    }
+    #[cfg(not(windows))]
+    if let Some(dir) = path.parent() {
+        std::process::Command::new("xdg-open").arg(dir).spawn().ok();
+    }
+}
+
 fn main() -> eframe::Result {
+    log(&format!("start, version {}", env!("CARGO_PKG_VERSION")));
+    std::panic::set_hook(Box::new(|info| {
+        let bt = std::backtrace::Backtrace::force_capture();
+        log(&format!("PANIC: {info}\n{bt}"));
+    }));
     let start_file = std::env::args_os().nth(1).map(PathBuf::from);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -42,7 +83,7 @@ enum Msg {
     Progress(String, f32),
     Loaded(PathBuf, Result<Model, String>),
     Planned(u64, Result<SavePlan, String>),
-    Saved(Result<String, String>),
+    Saved(Result<(PathBuf, u64, String), String>),
     GeomProgress(u64, f32),
     Scene(u64, Box<GpuScene>),
 }
@@ -95,6 +136,7 @@ struct App {
     want_save: bool,
     want_open: bool,
     error: Option<String>,
+    saved: Option<(PathBuf, u64)>,
 
     // 3D view.
     viewer: Option<Viewer>,
@@ -146,6 +188,7 @@ impl App {
             want_save: false,
             want_open: false,
             error: None,
+            saved: None,
             viewer: None,
             model_gen: 0,
             geom_progress: None,
@@ -474,13 +517,16 @@ impl App {
         if let Some(dir) = m.path.parent() {
             dialog = dialog.set_directory(dir);
         }
+        log("save: opening dialog");
         let Some(mut path) = dialog.save_file() else {
+            log("save: dialog returned no file (cancelled)");
             self.status = "Save cancelled.".into();
             return;
         };
         if path.extension().is_none() {
             path.set_extension("ifc");
         }
+        log(&format!("save: chosen {}", path.display()));
         let plan = self
             .plan
             .as_ref()
@@ -491,7 +537,7 @@ impl App {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let run = || -> Result<String, String> {
+            let run = || -> Result<(PathBuf, u64, String), String> {
                 let plan = match plan {
                     Some(p) => p,
                     None => Arc::new(ifc_core::plan(&m, &edits)?),
@@ -503,15 +549,28 @@ impl App {
                     tx2.send(Msg::Progress("Saving".into(), f)).ok();
                     ctx2.request_repaint();
                 })?;
-                Ok(format!(
+                let size = std::fs::metadata(&path)
+                    .map_err(|e| format!("the file was written but cannot be found at {}: {e}", path.display()))?
+                    .len();
+                let abs = std::fs::canonicalize(&path).unwrap_or(path.clone());
+                let msg = format!(
                     "Saved {} in {:.1}s ({} records removed, {} changed).",
-                    path.display(),
+                    abs.display(),
                     t.elapsed().as_secs_f32(),
                     fmt_n(plan.deleted_count()),
                     fmt_n(plan.patched.len())
-                ))
+                );
+                Ok((abs, size, msg))
             };
-            tx.send(Msg::Saved(run())).ok();
+            let res = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+                Ok(r) => r,
+                Err(e) => Err(format!("internal error: {}", panic_text(&e))),
+            };
+            match &res {
+                Ok((_, size, msg)) => log(&format!("save: ok, {size} bytes. {msg}")),
+                Err(e) => log(&format!("save: FAILED: {e}")),
+            }
+            tx.send(Msg::Saved(res)).ok();
             ctx.request_repaint();
         });
     }
@@ -583,9 +642,15 @@ impl App {
                 Msg::Saved(res) => {
                     self.busy = None;
                     self.status = match res {
-                        Ok(s) => s,
+                        Ok((path, size, s)) => {
+                            self.saved = Some((path, size));
+                            s
+                        }
                         Err(e) => {
-                            self.error = Some(format!("Save failed:\n{e}"));
+                            self.error = Some(format!(
+                                "Save failed:\n{e}\n\nDetails are in {}",
+                                log_path().display()
+                            ));
                             format!("Save failed: {e}")
                         }
                     };
@@ -1446,7 +1511,7 @@ impl eframe::App for App {
         self.sync_3d();
         if let Some(e) = self.error.clone() {
             let mut open = true;
-            egui::Window::new("Error").collapsible(false).open(&mut open).show(&ctx, |ui| {
+            egui::Window::new("Error").collapsible(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).open(&mut open).show(&ctx, |ui| {
                 ui.label(e);
                 if ui.button("OK").clicked() {
                     self.error = None;
@@ -1455,6 +1520,36 @@ impl eframe::App for App {
             if !open {
                 self.error = None;
             }
+        }
+        if let Some((path, size)) = self.saved.clone() {
+            let mut open = true;
+            let mut close = false;
+            egui::Window::new("Saved").collapsible(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).open(&mut open).show(&ctx, |ui| {
+                ui.label("The edited model was saved to:");
+                ui.monospace(path.display().to_string());
+                ui.label(format!("Size: {:.1} MB", size as f64 / 1e6));
+                ui.horizontal(|ui| {
+                    if ui.button("Show in folder").clicked() {
+                        show_in_folder(&path);
+                    }
+                    if ui.button("OK").clicked() {
+                        close = true;
+                    }
+                });
+            });
+            if !open || close {
+                self.saved = None;
+            }
+        }
+        if let Some((stage, f)) = self.busy.clone().filter(|(s, _)| s == "Saving") {
+            egui::Window::new("Saving")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(&ctx, |ui| {
+                    ui.label(format!("{stage}… do not close the app."));
+                    ui.add(egui::ProgressBar::new(f).show_percentage().desired_width(300.0));
+                });
         }
         if std::mem::take(&mut self.want_save) {
             self.save(frame);
