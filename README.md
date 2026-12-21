@@ -10,13 +10,41 @@ Fast tools for viewing and editing very large IFC files, written in Rust.
 - Saves to a new file. Everything you didn't change is copied byte for byte.
 - Supports IFC2X3, IFC4 and IFC4X3.
 
-Status: Phase 1 (core library and command-line tool). Next: the desktop app with a 3D view
+Status: Phase 1 done (desktop app without 3D, command-line tool). Next: the 3D view
 (see [Roadmap](#roadmap)).
 
 ## Download (Windows)
 
 Every push builds Windows executables: open the repository's **Actions** tab, pick the latest
-green **build** run, and download **IFC-Rustify-windows** from its artifacts.
+green **build** run, and download **IFC-Rustify-windows** from its artifacts. It contains:
+
+- `IFC-Rustify.exe`, the desktop app
+- `ifc-rustify.exe`, the command-line tool
+
+## Desktop app
+
+Open a file with **Open…**, by dropping it on the window, or by passing it on the command line.
+
+- **Left panel:** the spatial structure (click a storey to show only its elements) and the
+  classes in the model (tick classes to filter, for example `IfcFurniture`).
+- **Middle:** every element, with Class, Name, Tag, Container and GlobalId. Search by name, tag,
+  GlobalId or class. Click to select; Ctrl+click and Shift+click select several.
+- **Right panel:** the selected element's attributes and property sets (including those from its
+  type), and an editor for text attributes (Tag, Name, Description, ObjectType, …) that applies
+  to every selected element.
+- **Select by GlobalId…:** paste GlobalIds copied from BIMvision or Trimble Connect.
+
+Deleting and editing only change the list of pending changes; the bottom bar shows how many
+records will be removed. Nothing is written until **Save as…**, which always writes a new file.
+
+| Shortcut | Action |
+|---|---|
+| Ctrl+O | Open |
+| Ctrl+S | Save as |
+| Ctrl+Z | Undo the last change |
+| Ctrl+A | Select all elements shown |
+| Delete | Delete selected elements |
+| Esc | Clear selection |
 
 ## Command-line tool
 
@@ -77,7 +105,7 @@ cargo test --release
 - [x] Spatial tree, products and property sets
 - [x] Delete (with cascade and cleanup), set attributes, save as a new file
 - [x] Command-line tool
-- [ ] Desktop app: element table, filters, properties panel, delete and edit, undo, save
+- [x] Desktop app: element table, filters, properties panel, delete and edit, undo, save
 
 **Phase 2: 3D viewer**
 - [ ] Placements, extrusions, triangulated meshes, faceted B-reps

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ifc-core", "crates/ifc-cli"]
+members = ["crates/ifc-core", "crates/ifc-cli", "crates/ifc-app"]
 
 [workspace.package]
 version = "0.1.0"
