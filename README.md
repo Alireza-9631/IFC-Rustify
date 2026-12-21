@@ -97,7 +97,7 @@ Add `-y` to skip the question.
 | Open | The file is memory-mapped and scanned once to find where each `#id=...;` record is. Nothing is parsed yet. |
 | Link | All cores scan the records for `#id` references and build an inverse index (who references whom). |
 | Elements | Products and the spatial structure (project, site, building, storey, space) are read in parallel. |
-| Delete | Removes the element, detaches it from relationships, cascades to openings and aggregated parts, then removes data whose reference count drops to zero (materials and type objects are kept). |
+| Delete | Removes the element, detaches it from relationships, cascades to openings and aggregated parts, then removes data whose reference count drops to zero (materials and type objects are kept). Presentation layers and styles don't keep geometry alive: they are trimmed or removed with it. The project is never deleted, nor is a site, building or storey that still holds an element that stays. Deleting an assembly (IfcElementAssembly) also deletes its parts. |
 | Save | Streams the original file to a new one: untouched records are copied, deleted ones skipped, changed ones rewritten. |
 
 The schema tables in `crates/ifc-core/schema/` are generated from IfcOpenShell's schema

@@ -606,6 +606,9 @@ impl App {
                     if gen == self.generation {
                         match res {
                             Ok(p) => {
+                                if !p.warnings.is_empty() {
+                                    self.status = format!("Note: {}", p.warnings.join(" "));
+                                }
                                 self.plan = Some((gen, Arc::new(p)));
                                 self.filter_dirty = true;
                             }
@@ -1562,7 +1565,12 @@ impl eframe::App for App {
 }
 
 fn hidden(deleted: &HashSet<u32>, plan: Option<&SavePlan>, rec: u32) -> bool {
-    deleted.contains(&rec) || plan.is_some_and(|p| p.deleted[rec as usize])
+    // Once planned, the plan decides: it may keep some selected records (the project, and
+    // storeys that still hold elements).
+    match plan {
+        Some(p) => p.deleted[rec as usize],
+        None => deleted.contains(&rec),
+    }
 }
 
 /// Name or Tag of a product, with pending edits applied.

@@ -61,6 +61,9 @@ pub fn plan(m: &Model, edits: &[Edit]) -> Result<SavePlan, String> {
         },
         remaining: FxHashMap::default(),
         queue: VecDeque::new(),
+        processed: vec![false; m.len()],
+        index: FxHashMap::default(),
+        dirty: Vec::new(),
     };
     for e in edits {
         if let Edit::SetAttr {
@@ -85,16 +88,105 @@ pub fn plan(m: &Model, edits: &[Edit]) -> Result<SavePlan, String> {
             }
         }
     }
-    for e in edits {
-        if let Edit::Delete(targets) = e {
-            for &t in targets {
-                st.delete(t);
-            }
-        }
+    let targets = protect(m, edits, &mut st.plan.warnings);
+    for t in targets {
+        st.delete(t);
     }
     st.run()?;
     Ok(st.plan)
 }
+
+/// The records to delete, minus those that must stay: the project, and spatial containers
+/// (site, building, storey, ...) that still hold something that is not deleted.
+fn protect(m: &Model, edits: &[Edit], warnings: &mut Vec<String>) -> Vec<u32> {
+    let mut targeted = vec![false; m.len()];
+    for e in edits {
+        if let Edit::Delete(t) = e {
+            for &i in t {
+                targeted[i as usize] = true;
+            }
+        }
+    }
+    // Spatial nodes that hold something that stays.
+    let mut needed = vec![false; m.spatial.len()];
+    for p in &m.products {
+        if targeted[p.rec as usize] {
+            continue;
+        }
+        let mut c = match m.spatial_of.get(&p.rec) {
+            Some(&n) => m.spatial[n as usize].parent,
+            None => p.container,
+        };
+        let mut guard = 0;
+        while c != crate::model::NONE && guard < 64 && !needed[c as usize] {
+            needed[c as usize] = true;
+            c = m.spatial[c as usize].parent;
+            guard += 1;
+        }
+    }
+    let (mut project, mut containers) = (0usize, 0usize);
+    let out = (0..m.len() as u32)
+        .filter(|&i| targeted[i as usize])
+        .filter(|&i| {
+            if m.flags(i) & flags::PROJECT != 0 {
+                project += 1;
+                return false;
+            }
+            if let Some(&n) = m.spatial_of.get(&i) {
+                if needed[n as usize] {
+                    containers += 1;
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+    let elements_left = m.products.iter().any(|p| {
+        !targeted[p.rec as usize]
+            && m.flags(p.rec) & (flags::SPATIAL | flags::TYPE_OBJECT | flags::PROJECT) == 0
+    });
+    if !elements_left && m.products.iter().any(|p| m.flags(p.rec) & (flags::SPATIAL | flags::TYPE_OBJECT | flags::PROJECT) == 0) {
+        warnings.push("Every element is deleted: the saved file will have no elements and nothing to show in 3D.".into());
+    }
+    if project > 0 {
+        warnings.push("The project (IfcProject) is never deleted.".into());
+    }
+    if containers > 0 {
+        warnings.push(format!(
+            "{containers} spatial container(s) (site, building, storey, ...) kept because elements that stay are inside them."
+        ));
+    }
+    out
+}
+
+/// Records that point at something only to describe it (layers, styles). They do not keep
+/// it alive, and go with it when it is deleted.
+fn is_annotating(m: &Model, r: u32) -> bool {
+    matches!(
+        m.type_name(r),
+        "IFCPRESENTATIONLAYERASSIGNMENT"
+            | "IFCPRESENTATIONLAYERWITHSTYLE"
+            | "IFCSTYLEDITEM"
+            | "IFCANNOTATIONSURFACEOCCURRENCE"
+            | "IFCANNOTATIONCURVEOCCURRENCE"
+            | "IFCANNOTATIONFILLAREAOCCURRENCE"
+            | "IFCANNOTATIONSYMBOLOCCURRENCE"
+            | "IFCANNOTATIONTEXTOCCURRENCE"
+    )
+}
+
+/// Where a record's references sit, for records with long reference lists (a layer with
+/// 100,000 items, a storey containing 100,000 elements). Built once, so each deletion costs
+/// O(1) instead of a scan of the whole list.
+struct RefIndex {
+    /// Referenced id → (attribute, occurrences) pairs.
+    at: FxHashMap<u64, Vec<(usize, u32)>>,
+    /// Live entries left per list attribute (attribute → count).
+    live: FxHashMap<usize, u32>,
+}
+
+/// Lists shorter than this are scanned directly.
+const INDEX_MIN: usize = 32;
 
 struct Planner<'a> {
     m: &'a Model,
@@ -102,6 +194,11 @@ struct Planner<'a> {
     /// Live reference count of records touched by deletions.
     remaining: FxHashMap<u32, u32>,
     queue: VecDeque<u32>,
+    /// Deleted records whose referrers have been updated.
+    processed: Vec<bool>,
+    index: FxHashMap<u32, RefIndex>,
+    /// Records whose lists still hold deleted entries, filtered once at the end.
+    dirty: Vec<u32>,
 }
 
 impl Planner<'_> {
@@ -123,9 +220,100 @@ impl Planner<'_> {
     fn run(&mut self) -> Result<(), String> {
         while let Some(x) = self.queue.pop_front() {
             self.detach_from_referrers(x)?;
-            self.release_targets(x);
+            self.processed[x as usize] = true;
+            self.release_targets(x)?;
+        }
+        // Drop deleted entries from long lists in one pass each.
+        let m = self.m;
+        for r in std::mem::take(&mut self.dirty) {
+            if self.plan.deleted[r as usize] {
+                continue;
+            }
+            let deleted = &self.plan.deleted;
+            if let Some(params) = self.plan.patched.get_mut(&r) {
+                for v in params.iter_mut() {
+                    if let Value::List(l) = v {
+                        l.retain(|i| {
+                            i.as_ref_id()
+                                .and_then(|id| m.idx_of(id))
+                                .is_none_or(|t| !deleted[t as usize])
+                        });
+                    }
+                }
+            }
         }
         Ok(())
+    }
+
+    /// The index of a record with long lists (None for short ones).
+    fn ref_index(&mut self, r: u32) -> Result<Option<&mut RefIndex>, String> {
+        if !self.index.contains_key(&r) {
+            let m = self.m;
+            self.params_mut(r)?;
+            let params = &self.plan.patched[&r];
+            if !params
+                .iter()
+                .any(|v| matches!(v, Value::List(l) if l.len() >= INDEX_MIN))
+            {
+                return Ok(None);
+            }
+            let mut at: FxHashMap<u64, Vec<(usize, u32)>> = FxHashMap::default();
+            let mut live: FxHashMap<usize, u32> = FxHashMap::default();
+            for (ai, v) in params.iter().enumerate() {
+                match v {
+                    Value::Ref(id) => at.entry(*id).or_default().push((ai, 1)),
+                    Value::List(l) => {
+                        let mut n = 0;
+                        for id in l.iter().filter_map(|i| i.as_ref_id()) {
+                            // Entries already detached don't count; later ones are subtracted
+                            // when they are processed.
+                            if m.idx_of(id).is_some_and(|t| self.processed[t as usize]) {
+                                continue;
+                            }
+                            n += 1;
+                            let e = at.entry(id).or_default();
+                            match e.iter_mut().find(|(a, _)| *a == ai) {
+                                Some((_, c)) => *c += 1,
+                                None => e.push((ai, 1)),
+                            }
+                        }
+                        live.insert(ai, n);
+                    }
+                    _ => {}
+                }
+            }
+            self.index.insert(r, RefIndex { at, live });
+            self.dirty.push(r);
+        }
+        Ok(self.index.get_mut(&r))
+    }
+
+    /// True if `r` is an annotating record that points at `t` as the thing it describes
+    /// (StyledItem.Item, PresentationLayerAssignment.AssignedItems), not at one of its styles.
+    fn annotates(&mut self, r: u32, t: u32) -> Result<bool, String> {
+        let m = self.m;
+        if !is_annotating(m, r) {
+            return Ok(false);
+        }
+        let attr = if m.type_name(r).starts_with("IFCPRESENTATIONLAYER") { 2 } else { 0 };
+        let tid = m.id(t);
+        if self.plan.deleted[r as usize] {
+            // Deleted records are not patched; read them as written.
+            return Ok(match m.params(r)?.into_iter().nth(attr) {
+                Some(Value::Ref(id)) => id == tid,
+                Some(Value::List(l)) => l.iter().any(|v| v.as_ref_id() == Some(tid)),
+                _ => false,
+            });
+        }
+        if let Some(ix) = self.ref_index(r)? {
+            return Ok(ix.at.get(&tid).is_some_and(|v| v.iter().any(|(a, _)| *a == attr)));
+        }
+        let params = self.params_mut(r)?;
+        Ok(match params.get(attr) {
+            Some(Value::Ref(id)) => *id == tid,
+            Some(Value::List(l)) => l.iter().any(|v| v.as_ref_id() == Some(tid)),
+            _ => false,
+        })
     }
 
     /// Removes references to the deleted record `x` from the records that point at it.
@@ -140,18 +328,51 @@ impl Planner<'_> {
             let rflags = m.flags(r);
             let is_rel = rflags & flags::RELATIONSHIP != 0;
             let is_root = rflags & flags::ROOT != 0;
+            let styled = is_annotating(m, r) && !m.type_name(r).starts_with("IFCPRESENTATIONLAYER");
             let ent = m.entity(r);
+            let optional = |ai: usize| {
+                ent.and_then(|e| m.schema.def(e).attrs.get(ai))
+                    .is_some_and(|a| a.optional)
+            };
             let mut delete_r = false;
             let mut cascade: Vec<u64> = Vec::new();
-            {
+
+            // Attributes of `r` that point at `x`: (attribute, is a list, list now empty).
+            let mut hits: Vec<(usize, bool, bool)> = Vec::new();
+            if let Some(ix) = self.ref_index(r)? {
+                if let Some(v) = ix.at.get(&xid) {
+                    for &(ai, occ) in v {
+                        match ix.live.get_mut(&ai) {
+                            Some(n) => {
+                                *n = n.saturating_sub(occ);
+                                hits.push((ai, true, *n == 0));
+                            }
+                            None => hits.push((ai, false, false)),
+                        }
+                    }
+                }
+                let params = self.params_mut(r)?;
+                for &(ai, is_list, empty) in &hits {
+                    if is_list {
+                        if empty {
+                            if is_rel || !is_root || !optional(ai) {
+                                delete_r = true;
+                            } else {
+                                params[ai] = Value::Null;
+                            }
+                        }
+                    } else if is_rel || styled || !optional(ai) {
+                        delete_r = true;
+                    } else {
+                        params[ai] = Value::Null;
+                    }
+                }
+            } else {
                 let params = self.params_mut(r)?;
                 for (ai, v) in params.iter_mut().enumerate() {
-                    let optional = ent
-                        .and_then(|e| m.schema.def(e).attrs.get(ai))
-                        .is_some_and(|a| a.optional);
                     match v {
                         Value::Ref(id) if *id == xid => {
-                            if is_rel || !optional {
+                            if is_rel || styled || !optional(ai) {
                                 delete_r = true;
                             } else {
                                 *v = Value::Null;
@@ -160,7 +381,7 @@ impl Planner<'_> {
                         Value::List(list) if list.iter().any(|i| i.as_ref_id() == Some(xid)) => {
                             list.retain(|i| i.as_ref_id() != Some(xid));
                             if list.is_empty() {
-                                if is_rel || !is_root || !optional {
+                                if is_rel || !is_root || !optional(ai) {
                                     delete_r = true;
                                 } else {
                                     *v = Value::Null;
@@ -170,32 +391,29 @@ impl Planner<'_> {
                         _ => {}
                     }
                 }
-                if delete_r && is_rel {
-                    // What else goes when this relationship goes because `x` was deleted.
-                    let tn = m.type_name(r);
-                    let attr =
-                        |name: &str| m.attr_index(r, name).and_then(|i| params.get(i)).cloned();
-                    match tn {
-                        "IFCRELVOIDSELEMENT" => {
-                            if attr("RelatingBuildingElement").and_then(|v| v.as_ref_id())
-                                == Some(xid)
-                            {
-                                cascade.extend(
-                                    attr("RelatedOpeningElement").and_then(|v| v.as_ref_id()),
-                                );
-                            }
+            }
+
+            if delete_r && is_rel {
+                // What else goes when this relationship goes because `x` was deleted.
+                let params = self.params_mut(r)?;
+                let tn = m.type_name(r);
+                let attr = |name: &str| m.attr_index(r, name).and_then(|i| params.get(i)).cloned();
+                match tn {
+                    "IFCRELVOIDSELEMENT" => {
+                        if attr("RelatingBuildingElement").and_then(|v| v.as_ref_id()) == Some(xid) {
+                            cascade.extend(attr("RelatedOpeningElement").and_then(|v| v.as_ref_id()));
                         }
-                        "IFCRELAGGREGATES" | "IFCRELNESTS" => {
-                            if attr("RelatingObject").and_then(|v| v.as_ref_id()) == Some(xid)
-                                && m.flags(x) & flags::SPATIAL == 0
-                            {
-                                if let Some(Value::List(l)) = attr("RelatedObjects") {
-                                    cascade.extend(l.iter().filter_map(|v| v.as_ref_id()));
-                                }
-                            }
-                        }
-                        _ => {}
                     }
+                    "IFCRELAGGREGATES" | "IFCRELNESTS" => {
+                        if attr("RelatingObject").and_then(|v| v.as_ref_id()) == Some(xid)
+                            && m.flags(x) & flags::SPATIAL == 0
+                        {
+                            if let Some(Value::List(l)) = attr("RelatedObjects") {
+                                cascade.extend(l.iter().filter_map(|v| v.as_ref_id()));
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
             if delete_r {
@@ -214,17 +432,26 @@ impl Planner<'_> {
     }
 
     /// Drops one reference from each record `x` used; records nobody uses any more go too.
-    fn release_targets(&mut self, x: u32) {
+    fn release_targets(&mut self, x: u32) -> Result<(), String> {
         let m = self.m;
         for t in m.refs(x) {
             if self.plan.deleted[t as usize] {
                 continue;
             }
-            let left = self
-                .remaining
-                .entry(t)
-                .or_insert_with(|| m.referrers(t).len() as u32);
-            *left = left.saturating_sub(1);
+            if !self.remaining.contains_key(&t) {
+                let mut n = 0u32;
+                for &r in m.referrers(t) {
+                    if !self.annotates(r, t)? {
+                        n += 1;
+                    }
+                }
+                self.remaining.insert(t, n);
+            }
+            let x_counts = !self.annotates(x, t)?;
+            let left = self.remaining.get_mut(&t).unwrap();
+            if x_counts {
+                *left = left.saturating_sub(1);
+            }
             if *left == 0 {
                 let f = m.flags(t);
                 let collectable = f & flags::KEEP == 0
@@ -235,6 +462,7 @@ impl Planner<'_> {
                 }
             }
         }
+        Ok(())
     }
 }
 
