@@ -4,6 +4,7 @@
 
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
+use ifc_core::query::{Cond, Field, Op};
 use ifc_core::{model::flags, Edit, Model, PropertySet, SavePlan, Value, NONE};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -86,6 +87,39 @@ enum Msg {
     Saved(Result<(PathBuf, u64, String), String>),
     GeomProgress(u64, f32),
     Scene(u64, Box<GpuScene>),
+    Found(u64, FindAction, String, Vec<bool>),
+    Names(u64, Vec<String>),
+}
+
+/// What to do with the elements a search finds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FindAction {
+    Select,
+    Add,
+    Remove,
+    Filter,
+}
+
+/// One condition row in the Find window.
+#[derive(Clone)]
+struct FindRow {
+    field: String,
+    op: Op,
+    value: String,
+}
+
+impl FindRow {
+    fn cond(&self) -> Option<Cond> {
+        let f = self.field.trim();
+        if f.is_empty() {
+            return None;
+        }
+        Some(Cond {
+            field: Field::parse(f),
+            op: self.op,
+            value: self.value.trim().to_string(),
+        })
+    }
 }
 
 /// Attribute types offered for text editing.
@@ -138,6 +172,15 @@ struct App {
     error: Option<String>,
     saved: Option<(PathBuf, u64)>,
 
+    // Find by data.
+    find_open: bool,
+    find_rows: Vec<FindRow>,
+    find_in_shown: bool,
+    /// Property names in the model (`Pset.Property`), for suggestions.
+    find_names: Option<Vec<String>>,
+    /// Table filter from a search: description and match per product.
+    data_filter: Option<(String, Arc<Vec<bool>>)>,
+
     // 3D view.
     viewer: Option<Viewer>,
     model_gen: u64,
@@ -149,6 +192,8 @@ struct App {
     isolate_3d: Option<HashSet<u32>>,
     class_colors: Vec<u32>,
     state_sig: (u64, u64),
+    /// Last colours and visibility sent to the viewer, per product.
+    state_3d: Vec<u32>,
 }
 
 impl App {
@@ -189,6 +234,16 @@ impl App {
             want_open: false,
             error: None,
             saved: None,
+            find_open: false,
+            find_rows: vec![FindRow {
+                field: String::new(),
+                op: Op::Equals,
+                value: String::new(),
+            }],
+            find_in_shown: true,
+            find_names: None,
+            data_filter: None,
+            state_3d: Vec::new(),
             viewer: None,
             model_gen: 0,
             geom_progress: None,
@@ -224,6 +279,9 @@ impl App {
         self.class_filter.clear();
         self.node_filter = None;
         self.filtered.clear();
+        self.data_filter = None;
+        self.find_names = None;
+        self.state_3d.clear();
         self.busy = Some(("Opening".into(), 0.0));
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
@@ -356,6 +414,7 @@ impl App {
             })
             .collect();
         v.set_state(&state);
+        self.state_3d = state;
     }
 
     /// Forces the 3D colours and visibility to be uploaded again.
@@ -468,14 +527,39 @@ impl App {
                         .text(format!("Building 3D… {:.0}%", f * 100.0)),
                 );
             }
+            if let Some(v) = self.viewer.as_mut() {
+                ui.separator();
+                ui.toggle_value(&mut v.box_mode, "Box select")
+                    .on_hover_text(
+                        "Drag a box to select (B).\n\
+                         Left to right: elements fully inside.\n\
+                         Right to left: elements the box touches.\n\
+                         Ctrl: add to selection · Alt: remove from selection",
+                    );
+            }
+            let hint = if self.viewer.as_ref().is_some_and(|v| v.box_mode) {
+                "Drag right: fully inside · Drag left: touching · Ctrl: add · Alt: remove · Right-drag: pan"
+            } else {
+                "Drag: orbit · Right/Shift+drag: pan · Wheel: zoom · Click: select"
+            };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.weak("Drag: orbit · Right/Shift+drag: pan · Wheel: zoom · Click: select");
+                ui.add(egui::Label::new(egui::RichText::new(hint).weak()).truncate());
             });
         });
         let Some(v) = self.viewer.as_mut() else {
             return;
         };
-        if let Some(ViewEvent::Picked { product, add }) = v.ui(ui) {
+        let event = v.ui(ui);
+        if let Some(ViewEvent::Boxed {
+            rect,
+            window,
+            touched,
+            add,
+            remove,
+        }) = event
+        {
+            self.box_select(rect, window, touched, add, remove);
+        } else if let Some(ViewEvent::Picked { product, add }) = event {
             match product {
                 Some(pi) => {
                     if add {
@@ -616,6 +700,17 @@ impl App {
                         }
                     }
                 }
+                Msg::Found(gen, action, desc, hits) => {
+                    self.busy = None;
+                    if gen == self.model_gen {
+                        self.apply_found(action, desc, hits);
+                    }
+                }
+                Msg::Names(gen, names) => {
+                    if gen == self.model_gen {
+                        self.find_names = Some(names);
+                    }
+                }
                 Msg::GeomProgress(gen, f) => {
                     if gen == self.model_gen {
                         self.geom_progress = Some(f);
@@ -685,11 +780,15 @@ impl App {
         let q = self.search.trim().to_lowercase();
         let (deleted, plan, overrides) = (&self.user_deleted, self.current_plan(), &self.overrides);
         let (show_types, node_filter) = (self.show_types, self.node_filter);
+        let data_filter = self.data_filter.as_ref().map(|(_, f)| f.clone());
         let visible: Vec<u32> = (0..m.products.len() as u32)
             .into_par_iter()
             .filter(|&i| {
                 let p = &m.products[i as usize];
                 if hidden(deleted, plan, p.rec) {
+                    return false;
+                }
+                if data_filter.as_ref().is_some_and(|d| !d[i as usize]) {
                     return false;
                 }
                 let f = m.flags(p.rec);
@@ -766,6 +865,342 @@ impl App {
             self.focus = self.selected.iter().next().copied();
         }
         self.anchor = None;
+    }
+
+    /// Runs the conditions of the Find window in the background.
+    fn run_find(&mut self, action: FindAction) {
+        let Some(m) = self.model.clone() else { return };
+        if self.busy.is_some() {
+            return;
+        }
+        let conds: Vec<Cond> = self.find_rows.iter().filter_map(|r| r.cond()).collect();
+        if conds.is_empty() {
+            self.status = "Find: enter at least one condition.".into();
+            return;
+        }
+        let desc = conds.iter().map(|c| c.text()).collect::<Vec<_>>().join(" AND ");
+        self.busy = Some(("Searching".into(), 0.0));
+        let (tx, ctx, gen) = (self.tx.clone(), self.ctx.clone(), self.model_gen);
+        std::thread::spawn(move || {
+            let tx2 = tx.clone();
+            let ctx2 = ctx.clone();
+            let hits = ifc_core::query::matches(&m, &conds, &move |f| {
+                tx2.send(Msg::Progress("Searching".into(), f)).ok();
+                ctx2.request_repaint();
+            });
+            tx.send(Msg::Found(gen, action, desc, hits)).ok();
+            ctx.request_repaint();
+        });
+    }
+
+    /// Searches for one condition right away (from the Properties panel).
+    fn quick_find(&mut self, field: &str, op: Op, value: &str, action: FindAction) {
+        self.find_rows = vec![FindRow {
+            field: field.to_string(),
+            op,
+            value: value.to_string(),
+        }];
+        self.find_in_shown = false;
+        self.run_find(action);
+    }
+
+    fn apply_found(&mut self, action: FindAction, desc: String, hits: Vec<bool>) {
+        let Some(m) = self.model.clone() else { return };
+        if action == FindAction::Filter {
+            let n = hits.iter().filter(|&&h| h).count();
+            self.data_filter = Some((desc.clone(), Arc::new(hits)));
+            self.refilter();
+            self.status = format!(
+                "Showing elements where {desc}: {} found, {} shown with the other filters.",
+                fmt_n(n),
+                fmt_n(self.filtered.len())
+            );
+            self.touch_3d();
+            return;
+        }
+        let shown: Option<HashSet<u32>> = self
+            .find_in_shown
+            .then(|| self.filtered.iter().copied().collect());
+        let found: Vec<u32> = (0..hits.len() as u32)
+            .filter(|&i| hits[i as usize])
+            .filter(|&i| !self.is_hidden(m.products[i as usize].rec))
+            .filter(|&i| shown.as_ref().is_none_or(|s| s.contains(&i)))
+            .filter(|&i| self.show_types || m.flags(m.products[i as usize].rec) & flags::TYPE_OBJECT == 0)
+            .collect();
+        let n = found.len();
+        match action {
+            FindAction::Select => {
+                self.selected = found.iter().copied().collect();
+            }
+            FindAction::Add => self.selected.extend(found.iter().copied()),
+            FindAction::Remove => {
+                for i in &found {
+                    self.selected.remove(i);
+                }
+            }
+            FindAction::Filter => unreachable!(),
+        }
+        self.reveal_selection();
+        self.status = format!(
+            "{} element(s) where {desc}{}. {} selected.",
+            fmt_n(n),
+            if self.find_in_shown { " (among those shown)" } else { "" },
+            fmt_n(self.selected.len())
+        );
+    }
+
+    /// After selecting by data or in 3D: focus an element and make sure it is listed.
+    fn reveal_selection(&mut self) {
+        if self.focus.is_none_or(|f| !self.selected.contains(&f)) {
+            self.focus = self.selected.iter().min().copied();
+        }
+        let Some(pi) = self.focus else { return };
+        let listed: HashSet<u32> = self.filtered.iter().copied().collect();
+        if self.selected.iter().any(|i| !listed.contains(i)) {
+            // Clear the table filters so the whole selection is listed.
+            self.search.clear();
+            self.class_filter.clear();
+            self.node_filter = None;
+            self.data_filter = None;
+            let keep = self.selected.clone();
+            self.refilter();
+            self.selected = keep;
+            self.focus = Some(pi);
+        }
+        self.scroll_to = self.filtered.iter().position(|&x| x == pi);
+    }
+
+    /// Loads property names for the Find window's suggestions (once per model).
+    fn load_find_names(&mut self) {
+        if self.find_names.is_some() {
+            return;
+        }
+        let Some(m) = self.model.clone() else { return };
+        self.find_names = Some(Vec::new());
+        let (tx, ctx, gen) = (self.tx.clone(), self.ctx.clone(), self.model_gen);
+        std::thread::spawn(move || {
+            let names = ifc_core::query::property_names(&m, 200_000);
+            tx.send(Msg::Names(gen, names)).ok();
+            ctx.request_repaint();
+        });
+    }
+
+    fn find_window(&mut self, ctx: &egui::Context) {
+        if !self.find_open {
+            return;
+        }
+        self.load_find_names();
+        let mut open = true;
+        let mut action = None;
+        let idle = self.busy.is_none();
+        let classes: Vec<String> = match &self.model {
+            Some(m) => self
+                .class_counts
+                .iter()
+                .map(|(c, _)| m.class_name(*c).to_string())
+                .collect(),
+            None => Vec::new(),
+        };
+        let focus_names: Vec<String> = self
+            .focus_psets
+            .as_ref()
+            .map(|(_, ps)| {
+                ps.iter()
+                    .flat_map(|p| p.props.iter().map(move |(n, _)| format!("{}.{n}", p.name)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        egui::Window::new("Find elements by data")
+            .open(&mut open)
+            .min_width(600.0)
+            .show(ctx, |ui| {
+                ui.label("Every condition must match. Text ignores upper/lower case; > and < compare numbers.");
+                ui.add_space(4.0);
+                let mut remove = None;
+                let rows = self.find_rows.len();
+                egui::Grid::new("find_rows").num_columns(4).spacing([6.0, 6.0]).show(ui, |ui| {
+                    for (k, row) in self.find_rows.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add_sized(
+                                [220.0, 20.0],
+                                egui::TextEdit::singleline(&mut row.field)
+                                    .hint_text("Name, Tag, Class, Pset.Property…"),
+                            );
+                            ui.menu_button("…", |ui| {
+                                ui.set_max_height(360.0);
+                                egui::ScrollArea::vertical().show(ui, |ui| {
+                                    let q = row.field.to_lowercase();
+                                    let mut pick = |ui: &mut egui::Ui, s: &str| {
+                                        if ui.button(s).clicked() {
+                                            row.field = s.to_string();
+                                            ui.close();
+                                        }
+                                    };
+                                    ui.weak("Attributes");
+                                    for a in ifc_core::query::ATTRIBUTES {
+                                        pick(ui, a);
+                                    }
+                                    if !focus_names.is_empty() {
+                                        ui.separator();
+                                        ui.weak("Properties of the element shown on the right");
+                                        for n in focus_names.iter().filter(|n| n.to_lowercase().contains(&q)).take(200) {
+                                            pick(ui, n);
+                                        }
+                                    }
+                                    ui.separator();
+                                    match &self.find_names {
+                                        Some(names) if !names.is_empty() => {
+                                            ui.weak("Properties in this model");
+                                            for n in names.iter().filter(|n| n.to_lowercase().contains(&q)).take(300) {
+                                                pick(ui, n);
+                                            }
+                                        }
+                                        _ => {
+                                            ui.weak("Reading property names…");
+                                        }
+                                    }
+                                });
+                            });
+                        });
+                        egui::ComboBox::from_id_salt(("find_op", k))
+                            .selected_text(row.op.label())
+                            .width(130.0)
+                            .show_ui(ui, |ui| {
+                                for op in Op::ALL {
+                                    ui.selectable_value(&mut row.op, op, op.label());
+                                }
+                            });
+                        ui.horizontal(|ui| {
+                            ui.add_enabled_ui(row.op.takes_value(), |ui| {
+                                ui.add_sized(
+                                    [170.0, 20.0],
+                                    egui::TextEdit::singleline(&mut row.value).hint_text("value"),
+                                );
+                            });
+                            if Field::parse(&row.field) == Field::Class && row.op.takes_value() {
+                                ui.menu_button("…", |ui| {
+                                    ui.set_max_height(360.0);
+                                    egui::ScrollArea::vertical().show(ui, |ui| {
+                                        for c in &classes {
+                                            if ui.button(c).clicked() {
+                                                row.value = c.clone();
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                                });
+                            }
+                        });
+                        if ui.add_enabled(rows > 1, egui::Button::new("x")).on_hover_text("Remove this condition").clicked() {
+                            remove = Some(k);
+                        }
+                        ui.end_row();
+                    }
+                });
+                if let Some(k) = remove {
+                    self.find_rows.remove(k);
+                }
+                if ui.button("+ Add condition").clicked() {
+                    self.find_rows.push(FindRow {
+                        field: String::new(),
+                        op: Op::Equals,
+                        value: String::new(),
+                    });
+                }
+                ui.add_space(4.0);
+                ui.checkbox(&mut self.find_in_shown, "Only among the elements shown in the table");
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(idle, egui::Button::new("Select")).clicked() {
+                        action = Some(FindAction::Select);
+                    }
+                    if ui.add_enabled(idle, egui::Button::new("Add to selection")).clicked() {
+                        action = Some(FindAction::Add);
+                    }
+                    if ui.add_enabled(idle, egui::Button::new("Remove from selection")).clicked() {
+                        action = Some(FindAction::Remove);
+                    }
+                    if ui
+                        .add_enabled(idle, egui::Button::new("Show only these"))
+                        .on_hover_text("Filter the table (and the 3D view) to the matching elements")
+                        .clicked()
+                    {
+                        action = Some(FindAction::Filter);
+                    }
+                });
+                ui.separator();
+                egui::CollapsingHeader::new("Examples").show(ui, |ui| {
+                    for (f, o, v) in [
+                        ("Class", "equals", "IfcBeam  (subtypes too: IfcBuildingElement)"),
+                        ("Name", "contains", "HEA"),
+                        ("Tag", "has no value", ""),
+                        ("Pset_WallCommon.FireRating", "equals", "EI60"),
+                        ("Qto_BeamBaseQuantities.Length", ">", "6000"),
+                        ("Profile  (any property set)", "starts with", "IPE"),
+                        ("*.LoadBearing", "equals", "true"),
+                    ] {
+                        ui.label(format!("{f}  {o}  {v}"));
+                    }
+                    ui.weak("Tip: right-click a property in the Properties panel to find all elements with the same value.");
+                });
+            });
+        self.find_open = open;
+        if let Some(a) = action {
+            self.run_find(a);
+        }
+    }
+
+    /// Applies a box drawn in the 3D view.
+    fn box_select(&mut self, rect: [f32; 4], window: bool, touched: Vec<u32>, add: bool, remove: bool) {
+        let Some(v) = &self.viewer else { return };
+        let (Some(vp), Some(scene)) = (v.view_proj(), v.scene.as_ref()) else { return };
+        let state = &self.state_3d;
+        let visible = |i: usize| state.get(i).is_some_and(|s| s & viewer::HIDDEN == 0);
+        // Fully inside: every corner of the element's box projects inside the rectangle.
+        let inside: Vec<u32> = scene
+            .product_bounds
+            .par_iter()
+            .enumerate()
+            .filter(|(i, b)| !b[0].is_nan() && visible(*i))
+            .filter(|(_, b)| {
+                (0..8).all(|c| {
+                    let p = glam::Vec4::new(
+                        if c & 1 == 0 { b[0] } else { b[3] },
+                        if c & 2 == 0 { b[1] } else { b[4] },
+                        if c & 4 == 0 { b[2] } else { b[5] },
+                        1.0,
+                    );
+                    let q = vp * p;
+                    if q.w <= 1e-6 {
+                        return false;
+                    }
+                    let (x, y) = (q.x / q.w, q.y / q.w);
+                    x >= rect[0] && x <= rect[2] && y >= rect[1] && y <= rect[3]
+                })
+            })
+            .map(|(i, _)| i as u32)
+            .collect();
+        let mut found: HashSet<u32> = inside.into_iter().collect();
+        if !window {
+            found.extend(touched.into_iter().filter(|&i| visible(i as usize)));
+        }
+        let n = found.len();
+        if remove {
+            for i in &found {
+                self.selected.remove(i);
+            }
+        } else if add {
+            self.selected.extend(found);
+        } else {
+            self.selected = found;
+        }
+        self.reveal_selection();
+        self.status = format!(
+            "Box ({}): {} element(s). {} selected.",
+            if window { "fully inside" } else { "touching" },
+            fmt_n(n),
+            fmt_n(self.selected.len())
+        );
     }
 
     fn select_all(&mut self) {
@@ -947,6 +1382,13 @@ impl App {
                 .clicked()
             {
                 self.guid_dialog = true;
+            }
+            if ui
+                .add_enabled(has_model, egui::Button::new("Find by data…"))
+                .on_hover_text("Select elements by class, Name, Tag or property values (Ctrl+F)")
+                .clicked()
+            {
+                self.find_open = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("About").clicked() {
@@ -1130,6 +1572,17 @@ impl App {
                 fmt_n(self.filtered.len()),
                 fmt_n(self.selected.len())
             ));
+            let mut clear = false;
+            if let Some((desc, _)) = &self.data_filter {
+                ui.separator();
+                ui.label(egui::RichText::new(format!("Only: {desc}")).color(egui::Color32::from_rgb(120, 180, 255)));
+                clear = ui.small_button("x").on_hover_text("Remove this filter").clicked();
+            }
+            if clear {
+                self.data_filter = None;
+                self.filter_dirty = true;
+                self.touch_3d();
+            }
         });
         ui.separator();
 
@@ -1290,6 +1743,7 @@ impl App {
             ui.separator();
         }
 
+        let mut quick: Option<(String, Op, String, FindAction)> = None;
         egui::ScrollArea::vertical()
             .id_salt("props")
             .show(ui, |ui| {
@@ -1322,8 +1776,24 @@ impl App {
                                                 _ => v.display(),
                                             },
                                         };
-                                    ui.label(name);
-                                    ui.add(egui::Label::new(text).wrap());
+                                    let r1 = ui.label(&name);
+                                    let r2 = ui.add(egui::Label::new(&text).wrap().sense(egui::Sense::click()));
+                                    let searchable = ifc_core::query::ATTRIBUTES.contains(&name.as_str())
+                                        && !matches!(v, Value::Ref(_) | Value::List(_));
+                                    if searchable {
+                                        let value = text.trim_end_matches("  (edited)").to_string();
+                                        let mut chosen = None;
+                                        for r in [r1, r2] {
+                                            r.context_menu(|ui| {
+                                                if let Some(a) = find_menu(ui, &name, &value) {
+                                                    chosen = Some(a);
+                                                }
+                                            });
+                                        }
+                                        if let Some(a) = chosen {
+                                            quick = Some((name.clone(), a.0, value.clone(), a.1));
+                                        }
+                                    }
                                     ui.end_row();
                                 }
                             });
@@ -1351,8 +1821,24 @@ impl App {
                                     .striped(true)
                                     .show(ui, |ui| {
                                         for (n, v) in &ps.props {
-                                            ui.label(n);
-                                            ui.add(egui::Label::new(v).wrap());
+                                            let field = if ps.name.is_empty() {
+                                                n.clone()
+                                            } else {
+                                                format!("{}.{n}", ps.name)
+                                            };
+                                            let r1 = ui.label(n);
+                                            let r2 = ui.add(egui::Label::new(v).wrap().sense(egui::Sense::click()));
+                                            let mut chosen = None;
+                                            for r in [r1, r2] {
+                                                r.context_menu(|ui| {
+                                                    if let Some(a) = find_menu(ui, &field, v) {
+                                                        chosen = Some(a);
+                                                    }
+                                                });
+                                            }
+                                            if let Some(a) = chosen {
+                                                quick = Some((field.clone(), a.0, v.clone(), a.1));
+                                            }
                                             ui.end_row();
                                         }
                                     });
@@ -1360,6 +1846,10 @@ impl App {
                     }
                 }
             });
+        ui.weak("Right-click a value to find elements with the same value.");
+        if let Some((field, op, value, action)) = quick {
+            self.quick_find(&field, op, &value, action);
+        }
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
@@ -1419,6 +1909,20 @@ impl App {
                 i.consume_key(Modifiers::SHIFT, Key::H),
             )
         });
+        let (find, boxm) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::COMMAND, Key::F),
+                i.consume_key(Modifiers::NONE, Key::B),
+            )
+        });
+        if find && self.model.is_some() {
+            self.find_open = true;
+        }
+        if boxm {
+            if let Some(v) = self.viewer.as_mut() {
+                v.box_mode = !v.box_mode;
+            }
+        }
         if fit {
             self.fit_3d();
         }
@@ -1560,6 +2064,7 @@ impl eframe::App for App {
             self.open_dialog(frame);
         }
         self.dialogs(&ctx);
+        self.find_window(&ctx);
     }
 }
 
@@ -1588,6 +2093,36 @@ fn display_attr(
         "Tag" => p.tag.to_string(),
         _ => String::new(),
     }
+}
+
+/// Right-click menu on a property or attribute: returns the chosen search, if any.
+fn find_menu(ui: &mut egui::Ui, field: &str, value: &str) -> Option<(Op, FindAction)> {
+    let short: String = if value.chars().count() > 30 {
+        value.chars().take(30).collect::<String>() + "…"
+    } else {
+        value.to_string()
+    };
+    ui.weak(format!("{field} = {short}"));
+    let mut out = None;
+    if ui.button("Select all with this value").clicked() {
+        out = Some((Op::Equals, FindAction::Select));
+    }
+    if ui.button("Add all with this value to selection").clicked() {
+        out = Some((Op::Equals, FindAction::Add));
+    }
+    if ui.button("Show only elements with this value").clicked() {
+        out = Some((Op::Equals, FindAction::Filter));
+    }
+    if ui.button("Select all with a different value").clicked() {
+        out = Some((Op::NotEquals, FindAction::Select));
+    }
+    if ui.button("Select all that have this property").clicked() {
+        out = Some((Op::Exists, FindAction::Select));
+    }
+    if out.is_some() {
+        ui.close();
+    }
+    out
 }
 
 fn fmt_n(n: usize) -> String {

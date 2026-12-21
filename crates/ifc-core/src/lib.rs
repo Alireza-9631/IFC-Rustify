@@ -3,6 +3,7 @@
 pub mod edit;
 pub mod geometry;
 pub mod model;
+pub mod query;
 pub mod schema;
 pub mod step;
 

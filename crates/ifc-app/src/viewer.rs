@@ -299,6 +299,16 @@ struct Targets {
 /// What the user did in the 3D view this frame.
 pub enum ViewEvent {
     Picked { product: Option<u32>, add: bool },
+    /// A box drawn in box-select mode. `rect` is in normalised device coordinates
+    /// (x0, y0, x1, y1 with x0 < x1, y0 < y1). `window`: dragged left to right, select only what
+    /// is fully inside; otherwise also what the box touches (`touched`: visible ids under it).
+    Boxed {
+        rect: [f32; 4],
+        window: bool,
+        touched: Vec<u32>,
+        add: bool,
+        remove: bool,
+    },
 }
 
 pub struct Viewer {
@@ -317,6 +327,11 @@ pub struct Viewer {
     pub scene: Option<GpuScene>,
     pub camera: Camera,
     dirty: bool,
+    /// Left drag draws a selection box instead of orbiting.
+    pub box_mode: bool,
+    drag_from: Option<egui::Pos2>,
+    /// Ctrl / Alt held when the box drag started.
+    drag_mods: (bool, bool),
 }
 
 impl Viewer {
@@ -464,6 +479,9 @@ impl Viewer {
             scene: None,
             camera: Camera::default(),
             dirty: true,
+            box_mode: false,
+            drag_from: None,
+            drag_mods: (false, false),
         }
     }
 
@@ -677,11 +695,27 @@ impl Viewer {
 
     /// Renders element ids and returns the product under pixel (x, y).
     fn pick(&self, x: u32, y: u32) -> Option<u32> {
+        self.pick_region(x, y, x + 1, y + 1)?.into_iter().next()
+    }
+
+    /// The current view-projection matrix (None before the first frame).
+    pub fn view_proj(&self) -> Option<Mat4> {
+        let t = self.targets.as_ref()?;
+        Some(self.camera.view_proj(t.size[0] as f32 / t.size[1] as f32))
+    }
+
+    /// Renders element ids and returns the distinct products visible in pixels
+    /// x0..x1, y0..y1.
+    fn pick_region(&self, x0: u32, y0: u32, x1: u32, y1: u32) -> Option<Vec<u32>> {
         let t = self.targets.as_ref()?;
         let (w, h) = (t.size[0], t.size[1]);
-        if x >= w || y >= h {
-            return None;
+        let (x0, y0) = (x0.min(w), y0.min(h));
+        let (x1, y1) = (x1.min(w), y1.min(h));
+        if x1 <= x0 || y1 <= y0 {
+            return Some(Vec::new());
         }
+        let (rw, rh) = (x1 - x0, y1 - y0);
+        let row = (rw * 4).div_ceil(256) * 256;
         self.write_globals(w as f32 / h as f32);
         let mk = |format, usage| {
             self.device.create_texture(&wgpu::TextureDescriptor {
@@ -710,7 +744,7 @@ impl Viewer {
         );
         let out = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("pick out"),
-            size: 256,
+            size: (row * rh) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -745,32 +779,42 @@ impl Viewer {
             wgpu::TexelCopyTextureInfo {
                 texture: &ids,
                 mip_level: 0,
-                origin: wgpu::Origin3d { x, y, z: 0 },
+                origin: wgpu::Origin3d { x: x0, y: y0, z: 0 },
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyBufferInfo {
                 buffer: &out,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(256),
-                    rows_per_image: Some(1),
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(rh),
                 },
             },
             wgpu::Extent3d {
-                width: 1,
-                height: 1,
+                width: rw,
+                height: rh,
                 depth_or_array_layers: 1,
             },
         );
         self.queue.submit([enc.finish()]);
         out.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         self.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
-        let v = {
+        let ids = {
             let data = out.slice(..).get_mapped_range().ok()?;
-            u32::from_le_bytes([data[0], data[1], data[2], data[3]])
+            let mut seen = std::collections::HashSet::new();
+            for r in 0..rh as usize {
+                let line = &data[r * row as usize..r * row as usize + rw as usize * 4];
+                for px in line.chunks_exact(4) {
+                    let v = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
+                    if v != 0 {
+                        seen.insert(v - 1);
+                    }
+                }
+            }
+            seen.into_iter().collect::<Vec<u32>>()
         };
         out.unmap();
-        v.checked_sub(1)
+        Some(ids)
     }
 
     /// Draws the 3D view into `ui` and handles camera input. Returns a pick event on click.
@@ -786,7 +830,61 @@ impl Viewer {
 
         // Camera input.
         let delta = resp.drag_delta();
-        if resp.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift) {
+        let mut event = None;
+        let mut preview = None;
+        let boxing = self.box_mode
+            && (resp.dragged_by(egui::PointerButton::Primary)
+                || resp.drag_stopped_by(egui::PointerButton::Primary))
+            && !ui.input(|i| i.modifiers.shift);
+        if boxing {
+            if resp.drag_started_by(egui::PointerButton::Primary) || self.drag_from.is_none() {
+                // Where the button went down, not where the drag was first noticed.
+                self.drag_from = ui
+                    .input(|i| i.pointer.press_origin())
+                    .or_else(|| resp.interact_pointer_pos());
+                self.drag_mods = ui.input(|i| (i.modifiers.command, i.modifiers.alt));
+            }
+            let now = ui.input(|i| i.pointer.interact_pos());
+            if let (Some(a), Some(b)) = (self.drag_from, now) {
+                let r = egui::Rect::from_two_pos(a, b);
+                let window = b.x >= a.x;
+                // Window (left to right): solid blue. Crossing (right to left): green.
+                let (fill, stroke) = if window {
+                    (egui::Color32::from_rgba_unmultiplied(60, 140, 255, 40), egui::Color32::from_rgb(60, 140, 255))
+                } else {
+                    (egui::Color32::from_rgba_unmultiplied(60, 200, 100, 40), egui::Color32::from_rgb(60, 200, 100))
+                };
+                if resp.drag_stopped_by(egui::PointerButton::Primary) {
+                    self.drag_from = None;
+                    let (now_add, now_remove) = ui.input(|i| (i.modifiers.command, i.modifiers.alt));
+                    let (mods_add, mods_remove) = (now_add || self.drag_mods.0, now_remove || self.drag_mods.1);
+                    let px = |p: egui::Pos2| {
+                        (
+                            ((p.x - rect.min.x) * ppp).max(0.0) as u32,
+                            ((p.y - rect.min.y) * ppp).max(0.0) as u32,
+                        )
+                    };
+                    let (x0, y0) = px(r.min);
+                    let (x1, y1) = px(r.max);
+                    let touched = if window {
+                        Vec::new()
+                    } else {
+                        self.pick_region(x0, y0, x1 + 1, y1 + 1).unwrap_or_default()
+                    };
+                    let nx = |x: f32| (x - rect.min.x) / rect.width() * 2.0 - 1.0;
+                    let ny = |y: f32| 1.0 - (y - rect.min.y) / rect.height() * 2.0;
+                    event = Some(ViewEvent::Boxed {
+                        rect: [nx(r.min.x), ny(r.max.y), nx(r.max.x), ny(r.min.y)],
+                        window,
+                        touched,
+                        add: mods_add,
+                        remove: mods_remove,
+                    });
+                } else {
+                    preview = Some((r, fill, stroke));
+                }
+            }
+        } else if resp.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift) {
             self.camera.yaw -= delta.x * 0.008;
             self.camera.pitch = (self.camera.pitch + delta.y * 0.008).clamp(-1.55, 1.55);
             self.dirty = true;
@@ -808,7 +906,6 @@ impl Viewer {
                 self.dirty = true;
             }
         }
-        let mut event = None;
         if resp.clicked() {
             if let Some(pos) = resp.interact_pointer_pos() {
                 let x = ((pos.x - rect.min.x) * ppp) as u32;
@@ -834,6 +931,10 @@ impl Viewer {
                     egui::Color32::WHITE,
                 );
             }
+        }
+        if let Some((r, fill, stroke)) = preview {
+            ui.painter().rect(r, 0.0, fill, egui::Stroke::new(1.5, stroke), egui::StrokeKind::Inside);
+            ui.ctx().request_repaint();
         }
         event
     }

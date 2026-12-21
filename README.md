@@ -38,6 +38,17 @@ Open a file with **Open…**, by dropping it on the window, or by passing it on 
   type), and an editor for text attributes (Tag, Name, Description, ObjectType, …) that applies
   to every selected element.
 - **Select by GlobalId…:** paste GlobalIds copied from BIMvision or Trimble Connect.
+- **Box select (B):** turn it on in the 3D toolbar, then drag a box. Dragging to the right selects
+  elements fully inside the box (hidden ones behind included); dragging to the left also selects
+  visible elements the box touches. Hold Ctrl to add to the selection, Alt to remove.
+- **Find by data… (Ctrl+F):** combine conditions on Class, Name, Tag, ObjectType, Description,
+  GlobalId or any property, then **Select**, **Add to selection**, **Remove from selection** or
+  **Show only these** (filters the table and 3D view). Properties are written `Pset.Property`
+  (`Pset_WallCommon.FireRating`), `*.Property` or just `Property` for any property set; the **…**
+  button lists the properties in the model. Text comparisons ignore case; `>` and `<` compare
+  numbers; a type's property values count for its instances.
+- **Right-click a value** in the Properties panel to select (or show only) every element with the
+  same value, a different value, or that has the property at all.
 
 Deleting and editing only change the list of pending changes; the bottom bar shows how many
 records will be removed. Nothing is written until **Save as…**, which always writes a new file.
@@ -54,6 +65,8 @@ records will be removed. Nothing is written until **Save as…**, which always w
 | H | Hide selected in 3D |
 | I | Isolate selected in 3D |
 | Shift+H | Show all in 3D |
+| B | Box select on/off |
+| Ctrl+F | Find by data |
 
 ## Command-line tool
 
@@ -64,6 +77,12 @@ ifc-rustify-cli tree model.ifc
 
 # Delete all furniture (subtypes included) and save a new file
 ifc-rustify-cli delete model.ifc model_no_furniture.ifc --class IfcFurnishingElement
+
+# Find elements by data (all conditions must match)
+ifc-rustify-cli find model.ifc "Class = IfcBeam" "Pset_BeamCommon.Span > 6000" --list
+
+# Delete elements matching conditions
+ifc-rustify-cli delete model.ifc out.ifc --where "Pset_Status.Phase = Demolish"
 
 # Delete specific elements by GlobalId
 ifc-rustify-cli delete model.ifc out.ifc --guid 2O2Fr$t4X7Zf8NOew3FLOH --guid 1hOSvn6df7F8_7GcBWlRGQ
@@ -86,6 +105,11 @@ DELETE 2O2Fr$t4X7Zf8NOew3FLOH
 TAG    3cUkl32yn9qRSPvBJVyWX5 NEW-TAG-123
 SET    3cUkl32yn9qRSPvBJVyWX5 Name Kitchen table
 ```
+
+Conditions are `Field Op Value`. Fields: `Class` (subtypes included), `Name`, `Tag`, `ObjectType`,
+`Description`, `GlobalId`, `LongName`, `PredefinedType`, or a property (`Pset.Property`,
+`*.Property`, `Property`). Operators: `=`, `!=`, `~` (contains), `!~`, `^=` (starts with), `>`,
+`>=`, `<`, `<=`, `exists`, `missing`.
 
 Before writing, the tool shows how many records will be removed and asks for confirmation.
 Add `-y` to skip the question.
@@ -143,7 +167,8 @@ cargo test --release
 
 **Phase 3: more geometry and polish**
 - [ ] Boolean cuts (openings, clipping), advanced B-reps (NURBS), IfcSectionedSolid, more curve types
-- [ ] Box select, bulk property editing
+- [x] Box select, find and filter by class, attributes and property values
+- [ ] Bulk property editing
 - [ ] Rendering performance work for huge models
 
 ## Development helpers

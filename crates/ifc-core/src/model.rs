@@ -640,7 +640,7 @@ impl Model {
         out
     }
 
-    fn property_value_text(&self, idx: u32, p: &[Value]) -> String {
+    pub(crate) fn property_value_text(&self, idx: u32, p: &[Value]) -> String {
         let pick = |names: &[&str]| -> Option<String> {
             for n in names {
                 if let Some(v) = self.attr_index(idx, n).and_then(|i| p.get(i)) {

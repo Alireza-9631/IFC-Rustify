@@ -33,9 +33,24 @@ enum Cmd {
         /// GlobalId to delete. Repeatable.
         #[arg(long = "guid")]
         guids: Vec<String>,
+        /// Delete elements matching all these conditions, e.g. "Pset_X.Status = Demolish".
+        /// Repeatable (all must match). See `find --help`.
+        #[arg(long = "where")]
+        conds: Vec<String>,
         /// Don't ask for confirmation.
         #[arg(short, long)]
         yes: bool,
+    },
+    /// List elements matching conditions (all must match). Examples:
+    ///   "Class = IfcBeam"   "Name ~ HEA"   "Tag exists"
+    ///   "Pset_WallCommon.FireRating = EI60"   "*.Length >= 6000"
+    /// Operators: = != ~ (contains) !~ ^= (starts with) > >= < <= exists missing
+    Find {
+        file: PathBuf,
+        conditions: Vec<String>,
+        /// Print every matching element (GlobalId, class, name, tag).
+        #[arg(long)]
+        list: bool,
     },
     /// Apply a changes file and save a new file. Lines:
     ///   DELETE <GlobalId>
@@ -85,6 +100,21 @@ fn open(path: &Path) -> Result<Model, String> {
         m.schema.name
     );
     Ok(m)
+}
+
+fn find(m: &Model, conds: &[String]) -> Result<Vec<bool>, String> {
+    let c: Vec<ifc_core::query::Cond> = conds
+        .iter()
+        .map(|s| ifc_core::query::Cond::parse(s))
+        .collect::<Result<_, _>>()?;
+    let t = Instant::now();
+    let hits = ifc_core::query::matches(m, &c, &|_| {});
+    eprintln!(
+        "Searched {} in {:.1}s",
+        c.iter().map(|c| c.text()).collect::<Vec<_>>().join(" AND "),
+        t.elapsed().as_secs_f32()
+    );
+    Ok(hits)
 }
 
 fn confirm(question: &str) -> bool {
@@ -146,6 +176,7 @@ fn run(cli: Cli) -> Result<(), String> {
             output,
             classes,
             guids,
+            conds,
             yes,
         } => {
             let m = open(&input)?;
@@ -168,9 +199,39 @@ fn run(cli: Cli) -> Result<(), String> {
                     None => eprintln!("Warning: GlobalId {g} not found"),
                 }
             }
+            if !conds.is_empty() {
+                let hits = find(&m, &conds)?;
+                targets.extend(
+                    hits.iter()
+                        .enumerate()
+                        .filter(|(_, &h)| h)
+                        .map(|(i, _)| m.products[i].rec),
+                );
+            }
             targets.sort_unstable();
             targets.dedup();
             finish(&m, vec![Edit::Delete(targets)], &output, yes)?;
+        }
+        Cmd::Find {
+            file,
+            conditions,
+            list,
+        } => {
+            let m = open(&file)?;
+            let hits = find(&m, &conditions)?;
+            let mut counts = std::collections::BTreeMap::<String, usize>::new();
+            for (i, _) in hits.iter().enumerate().filter(|(_, &h)| h) {
+                let p = &m.products[i];
+                *counts.entry(m.class_name(p.class).to_string()).or_default() += 1;
+                if list {
+                    println!("{}\t{}\t{}\t{}", p.guid, m.class_name(p.class), p.name, p.tag);
+                }
+            }
+            let total: usize = counts.values().sum();
+            eprintln!("{total} matching element(s):");
+            for (c, n) in counts {
+                eprintln!("{n:>10}  {c}");
+            }
         }
         Cmd::Edit {
             input,

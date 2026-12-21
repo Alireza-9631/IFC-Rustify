@@ -1,0 +1,579 @@
+//! Selecting elements by their data: class, attributes (Name, Tag, ...) and property values.
+//!
+//! A condition is written `Field Op Value`, for example:
+//! - `Class = IfcBeam` (subtypes included)
+//! - `Name ~ HEA` (contains), `Tag = W01`, `ObjectType != Steel`
+//! - `Pset_BeamCommon.LoadBearing = TRUE`, `Profile = HEA200` (any property set),
+//!   `*.Weight > 100`, `Qto_BeamBaseQuantities.Length >= 6000`
+//! - `Pset_X.Fire rating exists`, `Material missing`
+//!
+//! Text comparisons ignore case. `>`, `<`, `>=`, `<=` compare numbers. An instance's own
+//! property set value wins over its type's.
+
+use crate::model::{flags, Model};
+use crate::step::Value;
+use rayon::prelude::*;
+use rustc_hash::FxHashMap;
+
+/// Attributes matched by name (anything else is a property name).
+pub const ATTRIBUTES: &[&str] = &[
+    "Class",
+    "Name",
+    "Tag",
+    "ObjectType",
+    "Description",
+    "GlobalId",
+    "LongName",
+    "PredefinedType",
+];
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Field {
+    Class,
+    Attr(String),
+    /// Property `name` in property sets named `pset` (None: any property set).
+    Prop { pset: Option<String>, name: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Op {
+    Equals,
+    NotEquals,
+    Contains,
+    NotContains,
+    StartsWith,
+    Greater,
+    GreaterEq,
+    Less,
+    LessEq,
+    Exists,
+    Missing,
+}
+
+impl Op {
+    pub const ALL: [Op; 11] = [
+        Op::Equals,
+        Op::NotEquals,
+        Op::Contains,
+        Op::NotContains,
+        Op::StartsWith,
+        Op::Greater,
+        Op::GreaterEq,
+        Op::Less,
+        Op::LessEq,
+        Op::Exists,
+        Op::Missing,
+    ];
+
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Op::Equals => "=",
+            Op::NotEquals => "!=",
+            Op::Contains => "~",
+            Op::NotContains => "!~",
+            Op::StartsWith => "^=",
+            Op::Greater => ">",
+            Op::GreaterEq => ">=",
+            Op::Less => "<",
+            Op::LessEq => "<=",
+            Op::Exists => "exists",
+            Op::Missing => "missing",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Op::Equals => "equals",
+            Op::NotEquals => "not equal to",
+            Op::Contains => "contains",
+            Op::NotContains => "does not contain",
+            Op::StartsWith => "starts with",
+            Op::Greater => ">",
+            Op::GreaterEq => ">=",
+            Op::Less => "<",
+            Op::LessEq => "<=",
+            Op::Exists => "has a value",
+            Op::Missing => "has no value",
+        }
+    }
+
+    pub fn takes_value(self) -> bool {
+        !matches!(self, Op::Exists | Op::Missing)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cond {
+    pub field: Field,
+    pub op: Op,
+    pub value: String,
+}
+
+impl Field {
+    /// `Class`, an attribute name, `Pset.Property`, `*.Property` or a bare property name.
+    pub fn parse(s: &str) -> Field {
+        let s = s.trim();
+        if s.eq_ignore_ascii_case("class") {
+            return Field::Class;
+        }
+        if let Some(a) = ATTRIBUTES.iter().find(|a| a.eq_ignore_ascii_case(s)) {
+            return Field::Attr(a.to_string());
+        }
+        match s.split_once('.') {
+            Some((p, n)) if !p.trim().is_empty() && !n.trim().is_empty() => Field::Prop {
+                pset: (p.trim() != "*").then(|| p.trim().to_string()),
+                name: n.trim().to_string(),
+            },
+            _ => Field::Prop {
+                pset: None,
+                name: s.to_string(),
+            },
+        }
+    }
+
+    pub fn text(&self) -> String {
+        match self {
+            Field::Class => "Class".into(),
+            Field::Attr(a) => a.clone(),
+            Field::Prop { pset: Some(p), name } => format!("{p}.{name}"),
+            Field::Prop { pset: None, name } => name.clone(),
+        }
+    }
+}
+
+impl Cond {
+    /// Parses `Field Op Value`, e.g. `Pset_WallCommon.FireRating = EI60` or `Tag exists`.
+    pub fn parse(s: &str) -> Result<Cond, String> {
+        let s = s.trim();
+        let lower = s.to_ascii_lowercase();
+        for (word, op) in [(" exists", Op::Exists), (" missing", Op::Missing)] {
+            if lower.ends_with(word) {
+                let f = &s[..s.len() - word.len()];
+                return Ok(Cond {
+                    field: Field::parse(f),
+                    op,
+                    value: String::new(),
+                });
+            }
+        }
+        // Longest symbols first so ">=" is not read as ">".
+        let ops = [
+            ("!=", Op::NotEquals),
+            ("!~", Op::NotContains),
+            ("^=", Op::StartsWith),
+            (">=", Op::GreaterEq),
+            ("<=", Op::LessEq),
+            ("=", Op::Equals),
+            ("~", Op::Contains),
+            (">", Op::Greater),
+            ("<", Op::Less),
+        ];
+        let mut best: Option<(usize, &str, Op)> = None;
+        for (sym, op) in ops {
+            if let Some(i) = s.find(sym) {
+                if best.is_none_or(|(b, bs, _)| i < b || (i == b && sym.len() > bs.len())) {
+                    best = Some((i, sym, op));
+                }
+            }
+        }
+        let Some((i, sym, op)) = best else {
+            return Err(format!(
+                "no operator in \"{s}\" (use = != ~ !~ ^= > >= < <= exists missing)"
+            ));
+        };
+        let field = s[..i].trim();
+        if field.is_empty() {
+            return Err(format!("no field before \"{sym}\" in \"{s}\""));
+        }
+        Ok(Cond {
+            field: Field::parse(field),
+            op,
+            value: unquote(s[i + sym.len()..].trim()).to_string(),
+        })
+    }
+
+    pub fn text(&self) -> String {
+        if self.op.takes_value() {
+            format!("{} {} {}", self.field.text(), self.op.symbol(), self.value)
+        } else {
+            format!("{} {}", self.field.text(), self.op.symbol())
+        }
+    }
+
+    /// Does a value (the field is present) satisfy the condition?
+    fn test(&self, text: &str) -> bool {
+        let v = self.value.trim();
+        let t = text.trim();
+        let num = || Some((parse_num(t)?, parse_num(v)?));
+        match self.op {
+            Op::Exists => !t.is_empty(),
+            Op::Missing => t.is_empty(),
+            Op::Equals => match num() {
+                Some((a, b)) => (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0),
+                None => {
+                    t.to_lowercase() == v.to_lowercase()
+                        || (bool_word(t).is_some() && bool_word(t) == bool_word(v))
+                }
+            },
+            Op::NotEquals => {
+                !Cond {
+                    op: Op::Equals,
+                    ..self.clone()
+                }
+                .test(text)
+            }
+            Op::Contains => t.to_lowercase().contains(&v.to_lowercase()),
+            Op::NotContains => !t.to_lowercase().contains(&v.to_lowercase()),
+            Op::StartsWith => t.to_lowercase().starts_with(&v.to_lowercase()),
+            Op::Greater => num().is_some_and(|(a, b)| a > b),
+            Op::GreaterEq => num().is_some_and(|(a, b)| a >= b),
+            Op::Less => num().is_some_and(|(a, b)| a < b),
+            Op::LessEq => num().is_some_and(|(a, b)| a <= b),
+        }
+    }
+}
+
+/// IFC booleans and logicals are written .T. / .F. / .U.; accept yes/no words too.
+fn bool_word(s: &str) -> Option<u8> {
+    match s.trim().trim_matches('.').to_ascii_lowercase().as_str() {
+        "t" | "true" | "yes" | "y" | "1" => Some(1),
+        "f" | "false" | "no" | "n" | "0" => Some(0),
+        "u" | "unknown" => Some(2),
+        _ => None,
+    }
+}
+
+fn unquote(s: &str) -> &str {
+    for q in ['"', '\''] {
+        if s.len() >= 2 && s.starts_with(q) && s.ends_with(q) {
+            return &s[1..s.len() - 1];
+        }
+    }
+    s
+}
+
+/// A number at the start of `s` ("6000", "6000.", "1.5E3", "12 mm").
+fn parse_num(s: &str) -> Option<f64> {
+    let s = s.trim();
+    let end = s
+        .char_indices()
+        .take_while(|&(i, c)| {
+            c.is_ascii_digit() || c == '.' || ((c == '-' || c == '+') && i == 0) || c == 'e' || c == 'E'
+        })
+        .map(|(i, c)| i + c.len_utf8())
+        .last()?;
+    let n = &s[..end];
+    n.parse::<f64>()
+        .ok()
+        .or_else(|| n.trim_end_matches(['e', 'E', '.']).parse().ok())
+}
+
+/// Which products (by index in `m.products`) satisfy all conditions. `progress` gets 0..1.
+pub fn matches(m: &Model, conds: &[Cond], progress: &(dyn Fn(f32) + Sync)) -> Vec<bool> {
+    let mut out = vec![true; m.products.len()];
+    for (k, c) in conds.iter().enumerate() {
+        let step = |f: f32| progress((k as f32 + f) / conds.len() as f32);
+        let r = eval(m, c, &step);
+        for (o, r) in out.iter_mut().zip(r) {
+            *o &= r;
+        }
+    }
+    progress(1.0);
+    out
+}
+
+fn eval(m: &Model, c: &Cond, progress: &(dyn Fn(f32) + Sync)) -> Vec<bool> {
+    match &c.field {
+        Field::Class => m
+            .products
+            .par_iter()
+            .map(|p| {
+                let name = m.class_name(p.class);
+                match c.op {
+                    // Subtypes included: "IfcBuildingElement" matches walls, beams, ...
+                    Op::Equals => m.is_a(p.rec, c.value.trim()),
+                    Op::NotEquals => !m.is_a(p.rec, c.value.trim()),
+                    _ => c.test(name),
+                }
+            })
+            .collect(),
+        Field::Attr(a) => m
+            .products
+            .par_iter()
+            .map(|p| {
+                let text = match a.as_str() {
+                    "Name" => p.name.to_string(),
+                    "Tag" => p.tag.to_string(),
+                    "GlobalId" => p.guid.to_string(),
+                    _ => m.attr(p.rec, a).map(|v| v.display()).unwrap_or_default(),
+                };
+                c.test(&text)
+            })
+            .collect(),
+        Field::Prop { pset, name } => eval_prop(m, c, pset.as_deref(), name, progress),
+    }
+}
+
+/// Per record: 0 = property not there, 1 = there and matches, 2 = there, no match.
+fn eval_prop(
+    m: &Model,
+    c: &Cond,
+    pset: Option<&str>,
+    name: &str,
+    progress: &(dyn Fn(f32) + Sync),
+) -> Vec<bool> {
+    let n = m.len();
+    let ty = |i: usize| m.type_name(i as u32);
+
+    // 1. Property sets and quantity sets that hold the property.
+    let set_status: FxHashMap<u32, u8> = (0..n)
+        .into_par_iter()
+        .filter(|&i| matches!(ty(i), "IFCPROPERTYSET" | "IFCELEMENTQUANTITY"))
+        .filter_map(|i| {
+            let s = set_status(m, i as u32, c, pset, name);
+            (s != 0).then_some((i as u32, s))
+        })
+        .collect();
+    progress(0.4);
+
+    // 2. Elements: own property sets, then their type's.
+    let mut own = vec![0u8; n];
+    let mut from_type = vec![0u8; n];
+    let merge = |slot: &mut u8, s: u8| {
+        // A match anywhere wins over a non-match.
+        if *slot != 1 {
+            *slot = s;
+        }
+    };
+    let sets_of = |v: &Value| -> u8 {
+        let mut st = 0u8;
+        let mut visit = |id: u64| {
+            if let Some(&s) = m.idx_of(id).and_then(|i| set_status.get(&i)) {
+                if st != 1 {
+                    st = s;
+                }
+            }
+        };
+        match v {
+            Value::List(l) => l.iter().filter_map(|x| x.as_ref_id()).for_each(&mut visit),
+            v => v.as_ref_id().into_iter().for_each(&mut visit),
+        }
+        st
+    };
+    let related = |r: u32| -> Vec<u32> {
+        match m.attr(r, "RelatedObjects") {
+            Some(Value::List(l)) => l
+                .iter()
+                .filter_map(|x| x.as_ref_id())
+                .filter_map(|id| m.idx_of(id))
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    let own_hits: Vec<(u32, u8)> = (0..n)
+        .into_par_iter()
+        .filter(|&i| ty(i) == "IFCRELDEFINESBYPROPERTIES")
+        .flat_map_iter(|i| {
+            let r = i as u32;
+            let s = m
+                .attr(r, "RelatingPropertyDefinition")
+                .map(|v| sets_of(&v))
+                .unwrap_or(0);
+            let objs = if s != 0 { related(r) } else { Vec::new() };
+            objs.into_iter().map(move |o| (o, s))
+        })
+        .collect();
+    for (o, s) in own_hits {
+        merge(&mut own[o as usize], s);
+    }
+    progress(0.7);
+    // Type objects: their HasPropertySets.
+    let type_status: FxHashMap<u32, u8> = m
+        .products
+        .par_iter()
+        .filter(|p| m.flags(p.rec) & flags::TYPE_OBJECT != 0)
+        .filter_map(|p| {
+            let s = m.attr(p.rec, "HasPropertySets").map(|v| sets_of(&v)).unwrap_or(0);
+            (s != 0).then_some((p.rec, s))
+        })
+        .collect();
+    for (&t, &s) in &type_status {
+        merge(&mut own[t as usize], s);
+    }
+    let type_hits: Vec<(u32, u8)> = (0..n)
+        .into_par_iter()
+        .filter(|&i| ty(i) == "IFCRELDEFINESBYTYPE")
+        .flat_map_iter(|i| {
+            let r = i as u32;
+            let s = m
+                .attr(r, "RelatingType")
+                .and_then(|v| v.as_ref_id())
+                .and_then(|id| m.idx_of(id))
+                .and_then(|t| type_status.get(&t).copied())
+                .unwrap_or(0);
+            let objs = if s != 0 { related(r) } else { Vec::new() };
+            objs.into_iter().map(move |o| (o, s))
+        })
+        .collect();
+    for (o, s) in type_hits {
+        merge(&mut from_type[o as usize], s);
+    }
+    progress(0.95);
+
+    m.products
+        .iter()
+        .map(|p| {
+            let i = p.rec as usize;
+            let s = if own[i] != 0 { own[i] } else { from_type[i] };
+            match c.op {
+                Op::Missing => s == 0,
+                Op::Exists => s == 1,
+                _ => s == 1,
+            }
+        })
+        .collect()
+}
+
+/// Status of one property set for the condition (see [`eval_prop`]).
+fn set_status(m: &Model, d: u32, c: &Cond, pset: Option<&str>, name: &str) -> u8 {
+    let Ok(p) = m.params(d) else { return 0 };
+    if let Some(ps) = pset {
+        let set_name = m
+            .attr_index(d, "Name")
+            .and_then(|i| p.get(i))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        if !set_name.eq_ignore_ascii_case(ps) {
+            return 0;
+        }
+    }
+    let list = m
+        .attr_index(d, "HasProperties")
+        .or_else(|| m.attr_index(d, "Quantities"))
+        .and_then(|i| p.get(i))
+        .and_then(|v| v.as_list().map(|l| l.to_vec()))
+        .unwrap_or_default();
+    let mut status = 0u8;
+    for v in list {
+        let Some(pi) = v.as_ref_id().and_then(|id| m.idx_of(id)) else {
+            continue;
+        };
+        if !first_string_is(m, pi, name) {
+            continue;
+        }
+        let Ok(pp) = m.params(pi) else { continue };
+        let text = m.property_value_text(pi, &pp);
+        let ok = match c.op {
+            // A property with an empty value counts as missing.
+            Op::Exists | Op::Missing => !text.trim().is_empty(),
+            _ => c.test(&text),
+        };
+        if ok {
+            return 1;
+        }
+        status = 2;
+    }
+    status
+}
+
+/// Quick check of a property's Name (its first attribute) without parsing the record.
+fn first_string_is(m: &Model, idx: u32, name: &str) -> bool {
+    let raw = m.params_bytes(idx);
+    let Some(start) = raw.iter().position(|&b| b == b'\'') else {
+        return false;
+    };
+    // Find the closing quote ('' is an escaped quote).
+    let mut i = start + 1;
+    while i < raw.len() {
+        if raw[i] == b'\'' {
+            if raw.get(i + 1) == Some(&b'\'') {
+                i += 2;
+                continue;
+            }
+            break;
+        }
+        i += 1;
+    }
+    let s = &raw[start + 1..i.min(raw.len())];
+    if s.contains(&b'\\') || !s.is_ascii() || !name.is_ascii() {
+        // Encoded characters: decode properly.
+        return crate::step::decode_string(s).eq_ignore_ascii_case(name);
+    }
+    s.eq_ignore_ascii_case(name.as_bytes())
+}
+
+/// Names of the properties used in the model, as `Pset.Property`, for suggestions.
+/// Looks at up to `limit` property sets.
+pub fn property_names(m: &Model, limit: usize) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut sets = 0;
+    for i in 0..m.len() as u32 {
+        if !matches!(m.type_name(i), "IFCPROPERTYSET" | "IFCELEMENTQUANTITY") {
+            continue;
+        }
+        sets += 1;
+        if sets > limit {
+            break;
+        }
+        let Ok(p) = m.params(i) else { continue };
+        let set_name = m
+            .attr_index(i, "Name")
+            .and_then(|k| p.get(k))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        let list = m
+            .attr_index(i, "HasProperties")
+            .or_else(|| m.attr_index(i, "Quantities"))
+            .and_then(|k| p.get(k))
+            .and_then(|v| v.as_list().map(|l| l.to_vec()))
+            .unwrap_or_default();
+        for v in list {
+            if let Some(pi) = v.as_ref_id().and_then(|id| m.idx_of(id)) {
+                if let Ok(pp) = m.params(pi) {
+                    if let Some(n) = pp.first().and_then(|v| v.as_str()) {
+                        seen.insert(format!("{set_name}.{n}"));
+                    }
+                }
+            }
+        }
+    }
+    seen.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_conditions() {
+        let c = Cond::parse("Pset_WallCommon.FireRating = EI 60").unwrap();
+        assert_eq!(
+            c.field,
+            Field::Prop {
+                pset: Some("Pset_WallCommon".into()),
+                name: "FireRating".into()
+            }
+        );
+        assert_eq!(c.op, Op::Equals);
+        assert_eq!(c.value, "EI 60");
+        assert_eq!(Cond::parse("tag exists").unwrap().op, Op::Exists);
+        assert_eq!(Cond::parse("tag exists").unwrap().field, Field::Attr("Tag".into()));
+        assert_eq!(Cond::parse("*.Length >= 6000").unwrap().op, Op::GreaterEq);
+        assert_eq!(Cond::parse("Name != 'a=b'").unwrap().value, "a=b");
+        assert_eq!(Cond::parse("class = IfcBeam").unwrap().field, Field::Class);
+        assert!(Cond::parse("Name").is_err());
+    }
+
+    #[test]
+    fn numbers_and_text() {
+        let c = |s: &str| Cond::parse(s).unwrap();
+        assert!(c("x > 5").test("6000."));
+        assert!(c("x = 6000").test("6000."));
+        assert!(c("x < 7").test("6.5 m"));
+        assert!(!c("x > 5").test("abc"));
+        assert!(c("x = abc").test("ABC"));
+        assert!(c("x ~ hea").test("HEA200"));
+        assert!(c("x ^= hea").test("HEA200"));
+        assert!(c("x != hea").test("HEB"));
+    }
+}
