@@ -91,6 +91,10 @@ struct App {
     guid_dialog: bool,
     guid_text: String,
     about: bool,
+    /// Dialogs are opened at the end of the frame, attached to the main window.
+    want_save: bool,
+    want_open: bool,
+    error: Option<String>,
 
     // 3D view.
     viewer: Option<Viewer>,
@@ -139,6 +143,9 @@ impl App {
             guid_dialog: false,
             guid_text: String::new(),
             about: false,
+            want_save: false,
+            want_open: false,
+            error: None,
             viewer: None,
             model_gen: 0,
             geom_progress: None,
@@ -449,7 +456,7 @@ impl App {
         }
     }
 
-    fn save(&mut self) {
+    fn save(&mut self, frame: &eframe::Frame) {
         let Some(m) = self.model.clone() else { return };
         if self.busy.is_some() {
             return;
@@ -460,14 +467,20 @@ impl App {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "model".into());
         let mut dialog = rfd::FileDialog::new()
+            .set_parent(frame)
+            .set_title("Save edited IFC as")
             .add_filter("IFC", &["ifc"])
             .set_file_name(format!("{stem}_edited.ifc"));
         if let Some(dir) = m.path.parent() {
             dialog = dialog.set_directory(dir);
         }
-        let Some(path) = dialog.save_file() else {
+        let Some(mut path) = dialog.save_file() else {
+            self.status = "Save cancelled.".into();
             return;
         };
+        if path.extension().is_none() {
+            path.set_extension("ifc");
+        }
         let plan = self
             .plan
             .as_ref()
@@ -571,7 +584,10 @@ impl App {
                     self.busy = None;
                     self.status = match res {
                         Ok(s) => s,
-                        Err(e) => format!("Save failed: {e}"),
+                        Err(e) => {
+                            self.error = Some(format!("Save failed:\n{e}"));
+                            format!("Save failed: {e}")
+                        }
                     };
                 }
             }
@@ -813,13 +829,13 @@ impl App {
             }
             if ui
                 .add_enabled(
-                    has_model && idle && !self.edits.is_empty(),
+                    has_model && idle,
                     egui::Button::new("Save as…"),
                 )
                 .on_hover_text("Ctrl+S")
                 .clicked()
             {
-                self.save();
+                self.want_save = true;
             }
             if ui
                 .add_enabled(!self.edits.is_empty(), egui::Button::new("Undo"))
@@ -873,7 +889,12 @@ impl App {
     }
 
     fn pick_and_open(&mut self) {
+        self.want_open = true;
+    }
+
+    fn open_dialog(&mut self, frame: &eframe::Frame) {
         if let Some(p) = rfd::FileDialog::new()
+            .set_parent(frame)
             .add_filter("IFC", &["ifc", "IFC"])
             .pick_file()
         {
@@ -1362,8 +1383,8 @@ impl App {
         if all {
             self.select_all();
         }
-        if save && !self.edits.is_empty() {
-            self.save();
+        if save && self.model.is_some() {
+            self.want_save = true;
         }
         if open && self.busy.is_none() {
             self.pick_and_open();
@@ -1376,7 +1397,7 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll();
         self.shortcuts(&ctx);
@@ -1423,6 +1444,24 @@ impl eframe::App for App {
             }
         });
         self.sync_3d();
+        if let Some(e) = self.error.clone() {
+            let mut open = true;
+            egui::Window::new("Error").collapsible(false).open(&mut open).show(&ctx, |ui| {
+                ui.label(e);
+                if ui.button("OK").clicked() {
+                    self.error = None;
+                }
+            });
+            if !open {
+                self.error = None;
+            }
+        }
+        if std::mem::take(&mut self.want_save) {
+            self.save(frame);
+        }
+        if std::mem::take(&mut self.want_open) && self.busy.is_none() {
+            self.open_dialog(frame);
+        }
         self.dialogs(&ctx);
     }
 }
