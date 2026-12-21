@@ -19,7 +19,7 @@ Every push builds Windows executables: open the repository's **Actions** tab, pi
 green **build** run, and download **IFC-Rustify-windows** from its artifacts. It contains:
 
 - `IFC-Rustify.exe`, the desktop app
-- `ifc-rustify.exe`, the command-line tool
+- `ifc-rustify-cli.exe`, the command-line tool
 
 ## Desktop app
 
@@ -59,23 +59,23 @@ records will be removed. Nothing is written until **Save as…**, which always w
 
 ```bash
 # What's in the file
-ifc-rustify info model.ifc
-ifc-rustify tree model.ifc
+ifc-rustify-cli info model.ifc
+ifc-rustify-cli tree model.ifc
 
 # Delete all furniture (subtypes included) and save a new file
-ifc-rustify delete model.ifc model_no_furniture.ifc --class IfcFurnishingElement
+ifc-rustify-cli delete model.ifc model_no_furniture.ifc --class IfcFurnishingElement
 
 # Delete specific elements by GlobalId
-ifc-rustify delete model.ifc out.ifc --guid 2O2Fr$t4X7Zf8NOew3FLOH --guid 1hOSvn6df7F8_7GcBWlRGQ
+ifc-rustify-cli delete model.ifc out.ifc --guid 2O2Fr$t4X7Zf8NOew3FLOH --guid 1hOSvn6df7F8_7GcBWlRGQ
 
 # Apply a list of changes
-ifc-rustify edit model.ifc out.ifc --changes changes.txt
+ifc-rustify-cli edit model.ifc out.ifc --changes changes.txt
 
 # Check that no reference points to a missing entity
-ifc-rustify check out.ifc
+ifc-rustify-cli check out.ifc
 
 # Build the 3D geometry and print statistics (and element bounds)
-ifc-rustify geom model.ifc --bounds-csv bounds.csv
+ifc-rustify-cli geom model.ifc --bounds-csv bounds.csv
 ```
 
 `changes.txt` holds one change per line. Copy GlobalIds from any viewer, such as BIMvision or
@@ -115,7 +115,7 @@ On a 2 GB test file (1 million elements, 11.5 million triangles) the geometry is
 after the file opens.
 
 Not supported yet: openings are not cut (walls show without holes), and clipped elements show
-uncut; advanced B-reps with curved (NURBS) surfaces are skipped. `ifc-rustify geom` lists any shape
+uncut; advanced B-reps with curved (NURBS) surfaces are skipped. `ifc-rustify-cli geom` lists any shape
 types in your file that aren't supported yet.
 
 ## Building from source
