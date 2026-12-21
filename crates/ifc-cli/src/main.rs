@@ -8,7 +8,7 @@ use std::time::Instant;
 
 #[derive(Parser)]
 #[command(
-    name = "ifc-rustify",
+    name = "ifc-rustify-cli",
     version,
     about = "Fast tools for very large IFC files"
 )]
