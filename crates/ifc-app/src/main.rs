@@ -19,6 +19,33 @@ fn log_path() -> PathBuf {
     std::env::temp_dir().join("IFC-Rustify.log")
 }
 
+/// Marker file: present when the user chose the light 3D background.
+fn light_background_path() -> Option<PathBuf> {
+    let dir = if cfg!(windows) {
+        PathBuf::from(std::env::var_os("APPDATA")?)
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?
+    };
+    Some(dir.join("IFC-Rustify").join("light-background"))
+}
+
+fn save_light_background(on: bool) {
+    let Some(path) = light_background_path() else {
+        return;
+    };
+    let res = if on {
+        std::fs::create_dir_all(path.parent().unwrap_or(&path))
+            .and_then(|_| std::fs::write(&path, ""))
+    } else {
+        std::fs::remove_file(&path)
+    };
+    if let Err(e) = res {
+        log(&format!("could not save the background choice: {e}"));
+    }
+}
+
 fn log(msg: &str) {
     use std::io::Write;
     let t = std::time::SystemTime::now()
@@ -76,6 +103,9 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             let mut app = App::new(cc.egui_ctx.clone());
             app.viewer = cc.wgpu_render_state.as_ref().map(Viewer::new);
+            if let Some(v) = &mut app.viewer {
+                v.set_light_background(light_background_path().is_some_and(|p| p.exists()));
+            }
             if let Some(p) = start_file {
                 app.open_file(p);
             }
@@ -546,6 +576,17 @@ impl App {
                 .changed()
             {
                 self.touch_3d();
+            }
+            if let Some(v) = self.viewer.as_mut() {
+                let mut light = v.light_background();
+                if ui
+                    .checkbox(&mut light, "Light background")
+                    .on_hover_text("White background in the 3D view (off: dark)")
+                    .changed()
+                {
+                    v.set_light_background(light);
+                    save_light_background(light);
+                }
             }
             if let Some(f) = self.geom_progress {
                 ui.add(

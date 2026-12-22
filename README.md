@@ -28,7 +28,8 @@ Open a file with **Open…**, by dropping it on the window, or by passing it on 
 - **Left panel:** the spatial structure (click a storey to show only its elements) and the
   classes in the model (tick classes to filter, for example `IfcFurniture`).
 - **3D view:** the model in its colours from the file (styles of the shapes, or of their
-  materials); elements without one, or all of them with "File colours" off, are coloured by class. Drag to orbit, right-drag (or Shift+drag) to pan,
+  materials); elements without one, or all of them with "File colours" off, are coloured by class.
+  "Light background" switches the 3D view between white and dark, and is remembered. Drag to orbit, right-drag (or Shift+drag) to pan,
   scroll to zoom, click to select (Ctrl+click adds to the selection). **Fit**, **Hide**,
   **Isolate** and **Show all** work on the selection. With **Filters apply to 3D** ticked, the 3D
   view shows only what the table lists, so clicking a storey in the tree shows just that storey.

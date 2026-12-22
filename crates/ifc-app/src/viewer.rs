@@ -332,6 +332,7 @@ pub struct Viewer {
     dirty: bool,
     /// Left drag draws a selection box instead of orbiting.
     pub box_mode: bool,
+    light_background: bool,
     drag_from: Option<egui::Pos2>,
     /// Ctrl / Alt held when the box drag started.
     drag_mods: (bool, bool),
@@ -483,6 +484,7 @@ impl Viewer {
             camera: Camera::default(),
             dirty: true,
             box_mode: false,
+            light_background: false,
             drag_from: None,
             drag_mods: (false, false),
         }
@@ -496,6 +498,16 @@ impl Viewer {
         self.camera.fit(scene.bounds);
         self.scene = Some(scene);
         self.dirty = true;
+    }
+
+    /// White background instead of dark grey.
+    pub fn set_light_background(&mut self, on: bool) {
+        self.light_background = on;
+        self.dirty = true;
+    }
+
+    pub fn light_background(&self) -> bool {
+        self.light_background
     }
 
     pub fn clear(&mut self) {
@@ -669,11 +681,15 @@ impl Viewer {
                     depth_slice: None,
                     resolve_target: Some(&t.resolve_view),
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.17,
-                            g: 0.18,
-                            b: 0.20,
-                            a: 1.0,
+                        load: wgpu::LoadOp::Clear(if self.light_background {
+                            wgpu::Color::WHITE
+                        } else {
+                            wgpu::Color {
+                                r: 0.17,
+                                g: 0.18,
+                                b: 0.20,
+                                a: 1.0,
+                            }
                         }),
                         store: wgpu::StoreOp::Discard,
                     },
