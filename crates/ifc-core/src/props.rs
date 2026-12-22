@@ -553,6 +553,19 @@ pub fn pending_property_sets(m: &Model, rec: u32, edits: &[Edit]) -> Vec<Propert
     after(m, rec, type_rec, m.property_sets(rec), &puts, &has)
 }
 
+/// Like [`pending_property_sets`], for an element whose sets are known.
+pub(crate) fn sets_after(
+    m: &Model,
+    rec: u32,
+    type_rec: Option<u32>,
+    sets: Vec<PropertySet>,
+    edits: &[Edit],
+) -> Vec<PropertySet> {
+    let puts: Vec<Put> = edits.iter().filter_map(put).collect();
+    let has = |k: usize, r: u32| puts[k].targets.contains(&r);
+    after(m, rec, type_rec, sets, &puts, &has)
+}
+
 /// `sets` after the edits. `has`: is a record a target of an edit?
 fn after(
     m: &Model,

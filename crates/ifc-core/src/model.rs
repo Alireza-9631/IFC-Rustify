@@ -401,7 +401,12 @@ impl Model {
     }
 
     /// For each relationship record of `class`, yields (relating, related) record pairs.
-    fn relation_pairs(&self, class: &str, relating: &str, related: &str) -> Vec<(u32, u32)> {
+    pub(crate) fn relation_pairs(
+        &self,
+        class: &str,
+        relating: &str,
+        related: &str,
+    ) -> Vec<(u32, u32)> {
         let recs = self.records_of_type(class);
         recs.par_iter()
             .flat_map_iter(|&r| {
@@ -603,44 +608,50 @@ impl Model {
                 );
             }
         }
-        for (d, from_type) in defs {
-            let Ok(p) = self.params(d) else { continue };
-            let name = self
-                .attr_index(d, "Name")
-                .and_then(|i| p.get(i))
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            let list = self
-                .attr_index(d, "HasProperties")
-                .or_else(|| self.attr_index(d, "Quantities"))
-                .and_then(|i| p.get(i))
-                .and_then(|v| v.as_list().map(|l| l.to_vec()))
-                .unwrap_or_default();
-            let mut props = Vec::new();
-            for v in list {
-                let Some(pi) = v.as_ref_id().and_then(|id| self.idx_of(id)) else {
-                    continue;
-                };
-                let Ok(pp) = self.params(pi) else { continue };
-                let pname = pp.first().and_then(|v| v.as_str()).unwrap_or_default();
-                let val = self.property_value_text(pi, &pp);
-                props.push(Prop {
-                    rec: pi,
-                    name: pname,
-                    value: val,
-                    edited: false,
-                    new: None,
-                });
-            }
-            out.push(PropertySet {
-                rec: d,
-                name,
-                class: self.class_name(self.recs[d as usize].ty).to_string(),
-                from_type,
-                props,
+        out.extend(
+            defs.into_iter()
+                .filter_map(|(d, from_type)| self.property_set(d, from_type)),
+        );
+        out
+    }
+
+    /// One property set or quantity set.
+    pub(crate) fn property_set(&self, d: u32, from_type: bool) -> Option<PropertySet> {
+        let p = self.params(d).ok()?;
+        let name = self
+            .attr_index(d, "Name")
+            .and_then(|i| p.get(i))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        let list = self
+            .attr_index(d, "HasProperties")
+            .or_else(|| self.attr_index(d, "Quantities"))
+            .and_then(|i| p.get(i))
+            .and_then(|v| v.as_list().map(|l| l.to_vec()))
+            .unwrap_or_default();
+        let mut props = Vec::new();
+        for v in list {
+            let Some(pi) = v.as_ref_id().and_then(|id| self.idx_of(id)) else {
+                continue;
+            };
+            let Ok(pp) = self.params(pi) else { continue };
+            let pname = pp.first().and_then(|v| v.as_str()).unwrap_or_default();
+            let val = self.property_value_text(pi, &pp);
+            props.push(Prop {
+                rec: pi,
+                name: pname,
+                value: val,
+                edited: false,
+                new: None,
             });
         }
-        out
+        Some(PropertySet {
+            rec: d,
+            name,
+            class: self.class_name(self.recs[d as usize].ty).to_string(),
+            from_type,
+            props,
+        })
     }
 
     pub(crate) fn property_value_text(&self, idx: u32, p: &[Value]) -> String {

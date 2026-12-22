@@ -1,6 +1,8 @@
 //! ifc-core: open very large IFC files quickly, inspect them, edit them and save the result.
 
+pub mod clash;
 pub mod color;
+pub mod compare;
 pub mod csg;
 pub mod edit;
 pub mod geometry;
@@ -14,6 +16,7 @@ pub mod query;
 pub mod schema;
 pub mod section;
 pub mod sheet;
+pub mod split;
 pub mod step;
 pub mod table;
 pub mod templates;

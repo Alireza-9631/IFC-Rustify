@@ -1428,6 +1428,16 @@ impl Viewer {
         self.dirty = true;
     }
 
+    pub fn camera(&self) -> Camera {
+        self.camera
+    }
+
+    pub fn set_camera(&mut self, c: Camera) {
+        self.camera = c;
+        self.turning = None;
+        self.dirty = true;
+    }
+
     pub fn parallel(&self) -> bool {
         self.camera.parallel
     }

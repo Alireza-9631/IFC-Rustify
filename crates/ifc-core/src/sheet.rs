@@ -201,14 +201,96 @@ fn write_totals(
     Ok(())
 }
 
-fn write_csv(m: &Model, t: &Table, path: &Path) -> Result<(), String> {
-    fn quoted(s: &str) -> Cow<'_, str> {
-        if s.contains([',', ';', '\t', '"', '\n', '\r']) {
-            Cow::Owned(format!("\"{}\"", s.replace('"', "\"\"")))
-        } else {
-            Cow::Borrowed(s)
-        }
+/// A cell of a simple list.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Item {
+    Text(String),
+    Number(f64),
+}
+
+impl From<String> for Item {
+    fn from(s: String) -> Item {
+        Item::Text(s)
     }
+}
+
+impl From<&str> for Item {
+    fn from(s: &str) -> Item {
+        Item::Text(s.into())
+    }
+}
+
+/// Writes a simple list: as CSV if the name ends in .csv, else for Excel.
+pub fn save_list(path: &Path, titles: &[&str], rows: &[Vec<Item>]) -> Result<(), String> {
+    let failed = |e: &dyn std::fmt::Display| format!("cannot write {}: {e}", path.display());
+    if is_csv(path) {
+        let mut out = String::from("\u{feff}");
+        let titles: Vec<_> = titles.iter().map(|t| quoted(t)).collect();
+        out += &(titles.join(",") + "\r\n");
+        for r in rows {
+            let cells: Vec<Cow<str>> = r
+                .iter()
+                .map(|c| match c {
+                    Item::Text(s) => quoted(s),
+                    Item::Number(n) => Cow::Owned(exact(*n).to_string()),
+                })
+                .collect();
+            out += &(cells.join(",") + "\r\n");
+        }
+        return std::fs::write(path, out).map_err(|e| failed(&e));
+    }
+    if rows.len() >= EXCEL_ROWS {
+        return Err(failed(&format!(
+            "an Excel sheet holds {} rows at most. Save it as CSV",
+            EXCEL_ROWS - 1
+        )));
+    }
+    let run = || -> Result<(), rust_xlsxwriter::XlsxError> {
+        let mut book = Workbook::new();
+        let s = book.add_worksheet();
+        let bold = Format::new()
+            .set_bold()
+            .set_border_bottom(FormatBorder::Thin);
+        let mut width: Vec<usize> = titles.iter().map(|t| t.chars().count()).collect();
+        for (k, t) in titles.iter().enumerate() {
+            s.write_string_with_format(0, k as u16, *t, &bold)?;
+        }
+        for (r, row) in (1..).zip(rows) {
+            for (k, c) in row.iter().enumerate() {
+                match c {
+                    Item::Text(t) => {
+                        let t: String = t.chars().take(EXCEL_TEXT).collect();
+                        width[k] = width[k].max(t.chars().count());
+                        s.write_string(r, k as u16, t)?;
+                    }
+                    Item::Number(n) if n.is_finite() => {
+                        s.write_number(r, k as u16, exact(*n))?;
+                    }
+                    Item::Number(_) => {}
+                }
+            }
+        }
+        for (k, w) in width.iter().enumerate() {
+            s.set_column_width(k as u16, (*w as f64 + 3.0).clamp(9.0, 60.0))?;
+        }
+        let last = (rows.len() as u32, titles.len() as u16 - 1);
+        s.set_freeze_panes(1, 0)?;
+        s.autofilter(0, 0, last.0, last.1)?;
+        s.ignore_error_range(0, 0, last.0, last.1, IgnoreError::NumberStoredAsText)?;
+        book.save(path)
+    };
+    run().map_err(|e| failed(&e))
+}
+
+fn quoted(s: &str) -> Cow<'_, str> {
+    if s.contains([',', ';', '\t', '"', '\n', '\r']) {
+        Cow::Owned(format!("\"{}\"", s.replace('"', "\"\"")))
+    } else {
+        Cow::Borrowed(s)
+    }
+}
+
+fn write_csv(m: &Model, t: &Table, path: &Path) -> Result<(), String> {
     let run = || -> std::io::Result<()> {
         let mut w = std::io::BufWriter::new(std::fs::File::create(path)?);
         // (The mark tells Excel that this is UTF-8.)

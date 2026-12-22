@@ -16,7 +16,9 @@ mod cull;
 mod lists;
 mod post;
 mod smooth;
+mod tools;
 mod viewer;
+mod views;
 use viewer::{GpuScene, ViewEvent, Viewer};
 
 /// Diagnostic log in the temp folder (%TEMP%\\IFC-Rustify.log on Windows).
@@ -154,6 +156,18 @@ enum Msg {
     Sheet(u64, PathBuf, Result<ifc_core::sheet::Sheet, String>),
     /// What it changes: file, state of its edits, whether empty cells count.
     Changes(u64, u64, bool, ifc_core::sheet::Changes),
+    /// Elements sorted for splitting: file, state of its edits, and by what.
+    Parts(u64, u64, String, Vec<ifc_core::split::Part>),
+    Split(Result<Vec<ifc_core::split::Saved>, String>),
+    /// Two files, and what is different.
+    Versions([u64; 2], Result<ifc_core::compare::Comparison, String>),
+    /// The files that were checked. None: stopped.
+    Clashes(
+        Vec<u64>,
+        Result<Option<Vec<ifc_core::clash::Clash>>, String>,
+    ),
+    /// File, field, and the colours of its values per product.
+    Colors(u64, String, Vec<u32>),
 }
 
 /// A file to merge: its changes, what they do if that is known, and where it is.
@@ -458,6 +472,15 @@ fn value_color(k: usize) -> u32 {
     ifc_core::color::pack([r, g, b], 0.0)
 }
 
+/// Colours of the values, per product.
+fn value_colors(v: &ifc_core::query::Values) -> Vec<u32> {
+    let color = |&v: &u32| match v {
+        ifc_core::query::NO_VALUE => NO_VALUE_COLOR,
+        v => value_color(v as usize),
+    };
+    v.of.iter().map(color).collect()
+}
+
 const NO_VALUE_COLOR: u32 = 0x8c8c8c;
 
 /// The window that colours the selected elements.
@@ -531,6 +554,9 @@ struct Doc {
     new_colors: HashMap<u32, u32>,
     /// Colours by the values of this field, per product.
     value_colors: Option<(String, Vec<u32>)>,
+    /// Colours of results (a comparison, clashes), per product: NO_COLOR for elements that are
+    /// only shown faintly, [`tools::HIDE`] for those that are not shown.
+    marks: Option<Arc<Vec<u32>>>,
     /// The values listed in the Find window.
     values: Option<ValueList>,
     state_sig: (u64, u64),
@@ -610,13 +636,24 @@ impl Doc {
                         .isolate_3d
                         .as_ref()
                         .is_some_and(|iso| !iso.contains(&(i as u32)));
+                let mark = self.marks.as_ref().and_then(|c| c.get(i).copied());
+                let hide = match mark {
+                    Some(tools::HIDE) => true,
+                    Some(ifc_core::geometry::NO_COLOR) | None => hide,
+                    Some(c) => {
+                        s = c;
+                        hidden(&self.user_deleted, plan, p.rec)
+                    }
+                };
                 if hide {
                     s |= viewer::HIDDEN;
                 }
                 if self.selected.contains(&(i as u32)) {
                     // A selected element is always solid.
                     s = s & (viewer::FADED - 1) | viewer::SELECTED;
-                } else if look.fade {
+                } else if mark == Some(ifc_core::geometry::NO_COLOR)
+                    || (look.fade && mark.is_none())
+                {
                     s = s & (viewer::FADED - 1) | viewer::FADED;
                 }
                 s
@@ -624,6 +661,16 @@ impl Doc {
             .collect();
         v.set_state(self.key, &state);
         self.state_3d = state;
+    }
+
+    /// Is an element hidden by the user or, if they count, by the filters of the table?
+    fn kept_from_view(&self, product: u32, filters: bool) -> bool {
+        self.hidden_3d.contains(&product)
+            || self
+                .isolate_3d
+                .as_ref()
+                .is_some_and(|l| !l.contains(&product))
+            || (filters && self.filtered.binary_search(&product).is_err())
     }
 
     fn name(&self) -> String {
@@ -675,7 +722,11 @@ struct App {
     last_color: ColorDialog,
     want_picture: bool,
     error: Option<String>,
-    saved: Option<(PathBuf, u64, Vec<String>)>,
+    /// Path, size, notes and a title.
+    saved: Option<(PathBuf, u64, Vec<String>, &'static str)>,
+
+    tools: tools::Tools,
+    views: views::Views,
 
     // Table.
     layout: lists::Layout,
@@ -739,6 +790,8 @@ impl App {
             want_picture: false,
             error: None,
             saved: None,
+            tools: Default::default(),
+            views: Default::default(),
             layout: lists::Layout::load(),
             import: None,
             find_open: false,
@@ -775,6 +828,7 @@ impl App {
         }
         self.sections = Sections::default();
         self.close_dialogs();
+        self.tools = Default::default();
         self.load(path, false);
     }
 
@@ -1309,6 +1363,8 @@ impl App {
                     v.set_parallel(parallel);
                 }
             }
+            ui.toggle_value(&mut self.views.open, "Views…")
+                .on_hover_text("Save this view, or go back to a saved one (V)");
             if ui
                 .button("Picture…")
                 .on_hover_text("Save this 3D view as a picture in high resolution (Ctrl+P)")
@@ -1563,6 +1619,9 @@ impl App {
                                 last.focus = None;
                                 self.close_dialogs();
                             }
+                            if self.others.is_empty() {
+                                self.load_views(&path);
+                            }
                             self.doc.class_colors = (0..m.type_names.len())
                                 .map(|t| viewer::class_color(m.class_name(t as u16)))
                                 .collect();
@@ -1618,6 +1677,18 @@ impl App {
                 Msg::Changes(key, generation, clear, c) => {
                     self.changes_ready(key, generation, clear, c)
                 }
+                Msg::Parts(key, generation, by, parts) => {
+                    self.parts_ready(key, generation, by, parts)
+                }
+                Msg::Split(res) => self.split_ready(res),
+                Msg::Versions(files, res) => self.versions_ready(files, res),
+                Msg::Clashes(files, res) => self.clashes_ready(files, res),
+                Msg::Colors(key, field, colors) => {
+                    if let Some(d) = self.doc_mut(key) {
+                        d.value_colors = Some((field, colors));
+                        d.state_sig = (u64::MAX, 0);
+                    }
+                }
                 Msg::GeomProgress(gen, f) => {
                     if let Some(d) = self.doc_mut(gen) {
                         d.geom_progress = Some(f);
@@ -1664,7 +1735,8 @@ impl App {
                     self.status = match res {
                         Ok((path, size, notes)) => {
                             let s = format!("{} Saved {}.", notes[0], path.display());
-                            self.saved = Some((path, size, notes));
+                            self.saved =
+                                Some((path, size, notes, "The merged model was saved to:"));
                             s
                         }
                         Err(e) => {
@@ -1677,7 +1749,9 @@ impl App {
                     self.busy = None;
                     self.status = match res {
                         Ok((path, size, s)) => {
-                            self.saved = Some((path, size, Vec::new()));
+                            self.copy_views(&path);
+                            let title = "The edited model was saved to:";
+                            self.saved = Some((path, size, Vec::new(), title));
                             s
                         }
                         Err(e) => {
@@ -2036,14 +2110,7 @@ impl App {
                 .on_hover_text(hint)
                 .changed()
             {
-                self.doc.value_colors = on.then(|| {
-                    let color = |&v: &u32| match v {
-                        ifc_core::query::NO_VALUE => NO_VALUE_COLOR,
-                        v => value_color(v as usize),
-                    };
-                    let colors = list.data.of.iter().map(color).collect();
-                    (list.field.clone(), colors)
-                });
+                self.doc.value_colors = on.then(|| (list.field.clone(), value_colors(&list.data)));
                 self.doc.state_sig = (u64::MAX, 0);
             }
         });
@@ -3102,6 +3169,7 @@ impl App {
             {
                 self.open_values(None);
             }
+            ui.add_enabled_ui(has_model, |ui| self.tools_menu(ui));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("About").clicked() {
                     self.about = true;
@@ -3974,6 +4042,9 @@ impl App {
             self.fade_others = !self.fade_others;
             self.touch_3d();
         }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::V)) {
+            self.views.open = !self.views.open && self.doc.model.is_some();
+        }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::P)) {
             self.open_picture();
         }
@@ -4139,7 +4210,7 @@ impl eframe::App for App {
                 self.error = None;
             }
         }
-        if let Some((path, size, notes)) = self.saved.clone() {
+        if let Some((path, size, notes, title)) = self.saved.clone() {
             let mut open = true;
             let mut close = false;
             egui::Window::new("Saved")
@@ -4147,11 +4218,7 @@ impl eframe::App for App {
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .open(&mut open)
                 .show(&ctx, |ui| {
-                    ui.label(if notes.is_empty() {
-                        "The edited model was saved to:"
-                    } else {
-                        "The merged model was saved to:"
-                    });
+                    ui.label(title);
                     ui.monospace(path.display().to_string());
                     ui.label(format!("Size: {:.1} MB", size as f64 / 1e6));
                     for n in &notes {
@@ -4203,6 +4270,9 @@ impl eframe::App for App {
         if std::mem::take(&mut self.layout.want_import) && self.busy.is_none() {
             self.pick_import(frame);
         }
+        self.tools_dialogs(frame);
+        self.tools_windows(&ctx);
+        self.views_window(&ctx);
         self.dialogs(&ctx);
         self.layout_window(&ctx);
         self.import_window(&ctx);

@@ -582,6 +582,29 @@ impl Index {
         }
     }
 
+    /// Every triangle of an element, in the coordinates of the geometry.
+    pub fn triangles(&self, g: &Geometry, product: u32, f: &mut dyn FnMut([DVec3; 3])) {
+        let point = |p: [f32; 3]| glam::Vec3::from(p).as_dvec3();
+        for i in Index::of(&self.inline, product) {
+            let mesh = &g.inline[i].1;
+            for t in mesh.indices.chunks_exact(3) {
+                f([0, 1, 2].map(|k| point(mesh.positions[t[k] as usize])));
+            }
+        }
+        for i in Index::of(&self.instances, product) {
+            let x = &g.instances[i];
+            let mesh = &g.shared[x.shared as usize];
+            let rows = x.rows.map(|r| r.map(|v| v as f64));
+            let place = |p: [f32; 3]| {
+                let p = point(p);
+                DVec3::from(rows.map(|r| r[0] * p.x + r[1] * p.y + r[2] * p.z + r[3]))
+            };
+            for t in mesh.indices.chunks_exact(3) {
+                f([0, 1, 2].map(|k| place(mesh.positions[t[k] as usize])));
+            }
+        }
+    }
+
     fn of(all: &[(u32, u32)], product: u32) -> impl Iterator<Item = usize> + '_ {
         let from = all.partition_point(|x| x.0 < product);
         let these = all[from..].iter().take_while(move |x| x.0 == product);

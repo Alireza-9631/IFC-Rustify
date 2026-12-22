@@ -81,6 +81,21 @@ Open a file with **Open…**, by dropping it on the window, or by passing it on 
   and properties. Rows are matched by their `GlobalId` column, so they can be sorted or removed. A
   new column titled `Set.Property` adds that property. You see what changes before it is applied, and
   one Undo takes it all back.
+- **Tools > Split into files…** saves the selected elements as an IFC of their own, or a file for
+  each storey, class, material or value of any property. Every file has the project, building and
+  storeys around its elements, their types, materials and properties, and your unsaved changes.
+  The open file stays as it is, and files that are there already are not replaced.
+- **Tools > Compare two versions…** shows what was added (green), removed (red) and changed (yellow)
+  between two open files, and faintly what stayed the same. Elements are recognised by their
+  GlobalId, else by shape and place. Click one to see it, with its old and new values; **Export…**
+  saves the list for Excel. Positions given with *Position…* and colours are not compared.
+- **Tools > Clash check…** finds elements that run into each other: all, or for example the selected
+  ones against a class or another open file. Elements that only touch are never a clash, and parts
+  of the same assembly are left out unless you ask for them. Click a clash to see the two in red and
+  green; **Export…** saves the list with depths and places.
+- **Views… (V)** keeps the camera, sections, colours, hidden and selected elements under a name, to
+  go back to with a click. They are kept next to the model in `name.views.json`: pass it on with the
+  model to share them.
 - **Measure (M):** measures between points, lines and surfaces. What a click would take lights up
   under the cursor, with its name and its length, diameter or area; after the first click the distance is
   shown there too. **Automatic** takes the nearest corner, else a line, else the whole surface.
@@ -144,6 +159,7 @@ records will be removed. Nothing is written until **Save as…**, which always w
 | B | Box select on/off |
 | X | Section on/off |
 | M | Measure on/off |
+| V | Saved views |
 | T | Fade everything but the selection on/off |
 | P | Parallel projection on/off |
 | Q | Best shading on/off |
@@ -192,6 +208,14 @@ ifc-rustify-cli table model.ifc weights.xlsx --column "3D weight" --group Materi
 
 # Take over the changes made in an exported table
 ifc-rustify-cli import model.ifc changed.ifc table.xlsx
+
+# Save some elements as their own file, or a file for each storey into a folder
+ifc-rustify-cli split model.ifc beams.ifc --where "Class = IfcBeam"
+ifc-rustify-cli split model.ifc storeys --by Storey
+
+# What changed between two versions; which elements run into each other by more than 2 mm
+ifc-rustify-cli compare old.ifc new.ifc changes.xlsx
+ifc-rustify-cli clash steel.ifc pipes.ifc --tolerance 2 -o clashes.xlsx
 
 # Merge files; the second one is moved 10 m along X and turned 90 degrees about Z
 ifc-rustify-cli merge merged.ifc steel.ifc pipes.ifc --place "2 10 0 0 0 0 90"
@@ -291,6 +315,7 @@ cargo test --release
 - [x] View cube, parallel projection, better shading, pictures in high resolution
 - [x] Colouring elements, lists of values, several files together
 - [x] Merging files into one
+- [x] Splitting files; comparing versions; clash check; saved views
 - [x] Faster drawing of huge models: what is off screen, cut away, hidden or smaller than a pixel
   is not drawn
 

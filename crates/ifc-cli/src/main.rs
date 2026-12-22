@@ -156,6 +156,52 @@ enum Cmd {
         #[arg(short, long)]
         yes: bool,
     },
+    /// Save some elements as a file of their own, or split the file into several.
+    Split {
+        input: PathBuf,
+        /// The new file; with --by: the folder for the new files.
+        output: PathBuf,
+        /// Only elements matching all these conditions. Repeatable. See `find --help`.
+        #[arg(long = "where", conflicts_with = "by", required_unless_present = "by")]
+        conds: Vec<String>,
+        /// A file for each value of this: Storey, Class, Material, Pset.Property, ...
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Show what changed between two versions of a model.
+    Compare {
+        old: PathBuf,
+        new: PathBuf,
+        /// Save the list, as .xlsx or .csv.
+        output: Option<PathBuf>,
+        /// Compare only the shapes, not names and properties.
+        #[arg(long)]
+        shapes: bool,
+        /// Smaller movements don't count, in millimetres.
+        #[arg(long, default_value_t = 1.0)]
+        moved: f64,
+    },
+    /// Find elements that run into each other.
+    Clash {
+        /// One file, or two to check against each other.
+        #[arg(required = true, num_args = 1..=2)]
+        files: Vec<PathBuf>,
+        /// Save the list, as .xlsx or .csv.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Elements less than this inside each other don't count, in millimetres.
+        #[arg(long, default_value_t = 1.0)]
+        tolerance: f64,
+        /// Elements of the first file to check, matching all these conditions. Repeatable.
+        #[arg(long = "where")]
+        conds: Vec<String>,
+        /// What to check them against. Repeatable.
+        #[arg(long = "against")]
+        against: Vec<String>,
+        /// Also check the parts of the same assembly against each other.
+        #[arg(long)]
+        assemblies: bool,
+    },
     /// Merge files into one, in the units of the first.
     Merge {
         output: PathBuf,
@@ -578,6 +624,172 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
                 let s = start.elapsed().as_secs_f32();
                 eprintln!("Saved {} in {s:.1}s", path.display());
+            }
+        }
+        Cmd::Split {
+            input,
+            output,
+            conds,
+            by,
+        } => {
+            use ifc_core::{query::Field, split};
+            let m = open(&input)?;
+            let start = Instant::now();
+            let saved = if let Some(by) = by {
+                std::fs::create_dir_all(&output)
+                    .map_err(|e| format!("cannot create {}: {e}", output.display()))?;
+                let parts = split::by_value(&m, &Field::parse(&by), &[], &|_| false);
+                let stem = input.file_stem().unwrap_or_default().to_string_lossy();
+                split::save_parts(&m, &[], &parts, &output, &stem, &|_| {})?
+            } else {
+                let hits = find(&m, &conds)?;
+                let chosen: Vec<u32> = (0..m.products.len() as u32)
+                    .filter(|&p| hits[p as usize])
+                    .collect();
+                if chosen.is_empty() {
+                    return Err("no element matches".into());
+                }
+                vec![split::save(&m, &[], &chosen, &output, &mut |_| {})?]
+            };
+            for s in &saved {
+                println!("{:>10.1} MB  {}", s.size as f64 / 1e6, s.path.display());
+                for w in &s.warnings {
+                    eprintln!("Note: {w}");
+                }
+            }
+            eprintln!(
+                "{} file(s) in {:.1}s",
+                saved.len(),
+                start.elapsed().as_secs_f32()
+            );
+        }
+        Cmd::Compare {
+            old,
+            new,
+            output,
+            shapes,
+            moved,
+        } => {
+            use ifc_core::{compare, geometry};
+            let (a, b) = (open(&old)?, open(&new)?);
+            let (ga, gb) = (geometry::build(&a, &|_| {}), geometry::build(&b, &|_| {}));
+            let version = |model, geometry| compare::Version {
+                model,
+                geometry,
+                edits: &[],
+                gone: &|_| false,
+            };
+            let start = Instant::now();
+            let options = compare::Options {
+                values: !shapes,
+                moved: moved / 1000.0,
+            };
+            let c = compare::compare(&version(&a, &ga), &version(&b, &gb), options, &|_| {});
+            eprintln!("  Compared in {:.1}s", start.elapsed().as_secs_f32());
+            for (k, name) in [
+                (compare::Kind::Added, "added"),
+                (compare::Kind::Removed, "removed"),
+                (compare::Kind::Changed, "changed"),
+            ] {
+                println!("{:>8}  {name}", c.count(k));
+            }
+            println!("{:>8}  the same", c.same);
+            if c.renamed > 0 {
+                println!("{:>8}  recognised by shape and place", c.renamed);
+            }
+            if let Some(path) = output {
+                compare::save(&c, &a, &b, &path)?;
+                eprintln!("Saved {}", path.display());
+            } else {
+                for d in c.differences.iter().take(40) {
+                    let (m, p) = match (d.new, d.old) {
+                        (Some(p), _) => (&b, p),
+                        (_, Some(p)) => (&a, p),
+                        _ => continue,
+                    };
+                    let p = &m.products[p as usize];
+                    println!("{}  {}  {}", p.guid, p.name, d.text());
+                }
+            }
+        }
+        Cmd::Clash {
+            files,
+            output,
+            tolerance,
+            conds,
+            against,
+            assemblies,
+        } => {
+            use ifc_core::{clash, geometry, measure, position, quantity, split};
+            let models = files
+                .iter()
+                .map(|f| open(f))
+                .collect::<Result<Vec<_>, _>>()?;
+            let shapes: Vec<_> = models.iter().map(|m| geometry::build(m, &|_| {})).collect();
+            let indices: Vec<_> = shapes.iter().map(measure::Index::new).collect();
+            let space = position::Space {
+                unit: 1.0,
+                origin: [0, 1, 2].map(|k| shapes[0].origin[k] * shapes[0].unit),
+            };
+            let parts: Vec<clash::File> = shapes
+                .iter()
+                .zip(&indices)
+                .map(|(geometry, index)| clash::File {
+                    geometry,
+                    index,
+                    place: position::Position::default().matrix(
+                        space,
+                        geometry.unit,
+                        geometry.origin,
+                    ),
+                })
+                .collect();
+            let choose = |f: usize, conds: &[String]| -> Result<Vec<clash::Elem>, String> {
+                let m = &models[f];
+                let hits = match conds {
+                    [] => vec![true; m.products.len()],
+                    c => find(m, c)?,
+                };
+                Ok((0..m.products.len() as u32)
+                    .filter(|&p| hits[p as usize] && quantity::is_element(m, p))
+                    .filter(|&p| {
+                        !m.type_name(m.products[p as usize].rec)
+                            .starts_with("IFCSPACE")
+                    })
+                    .map(|p| (f as u32, p))
+                    .collect())
+            };
+            let a = choose(0, &conds)?;
+            let b = choose(files.len() - 1, &against)?;
+            let whole: Vec<_> = models.iter().map(split::assemblies).collect();
+            let of = |e: clash::Elem| match whole[e.0 as usize][e.1 as usize] {
+                NONE => e,
+                w => (e.0, w),
+            };
+            let skip = |x: clash::Elem, y: clash::Elem| !assemblies && of(x) == of(y);
+            let start = Instant::now();
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let found = clash::find(&parts, &a, &b, &skip, tolerance / 1000.0, &|_| {}, &stop)
+                .unwrap_or_default();
+            eprintln!("  Checked in {:.1}s", start.elapsed().as_secs_f32());
+            println!("{} clash(es)", found.len());
+            let models: Vec<&Model> = models.iter().collect();
+            if let Some(path) = output {
+                clash::save(&found, &models, space.origin, &path)?;
+                eprintln!("Saved {}", path.display());
+            } else {
+                for c in found.iter().take(40) {
+                    let name = |e: clash::Elem| {
+                        let p = &models[e.0 as usize].products[e.1 as usize];
+                        format!("{} {}", p.guid, p.name)
+                    };
+                    println!(
+                        "{:>8.1} mm  {}  |  {}",
+                        c.depth * 1000.0,
+                        name(c.a),
+                        name(c.b)
+                    );
+                }
             }
         }
         Cmd::Import {
