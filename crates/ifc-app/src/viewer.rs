@@ -409,6 +409,64 @@ pub enum ViewEvent {
     },
 }
 
+/// A point on the surface of an element, in the coordinates of the geometry.
+#[derive(Clone, Copy, Debug)]
+pub struct Hit {
+    pub point: [f64; 3],
+    /// The direction the surface faces, towards the viewer.
+    pub normal: [f64; 3],
+}
+
+/// A measured distance.
+#[derive(Clone, Copy, Debug)]
+pub struct Measure {
+    pub a: Hit,
+    pub b: Hit,
+}
+
+impl Measure {
+    pub fn delta(&self) -> [f64; 3] {
+        [0, 1, 2].map(|k| self.b.point[k] - self.a.point[k])
+    }
+
+    pub fn distance(&self) -> f64 {
+        dot(self.delta(), self.delta()).sqrt()
+    }
+
+    /// The gap between the two surfaces, if they are parallel and not the same one.
+    pub fn gap(&self) -> Option<f64> {
+        let gap = dot(self.delta(), self.a.normal).abs();
+        (dot(self.a.normal, self.b.normal).abs() > 0.99999 && gap > self.distance() * 1e-4)
+            .then_some(gap)
+    }
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// A length in millimetres (and metres when it is long).
+pub fn length_text(metres: f64) -> String {
+    let tenths = (metres.abs() * 10_000.0).round() as u64;
+    let whole = (tenths / 10).to_string();
+    let mut mm = String::new();
+    for (i, c) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i) % 3 == 0 {
+            mm.push(',');
+        }
+        mm.push(c);
+    }
+    if tenths % 10 != 0 {
+        mm.push_str(&format!(".{}", tenths % 10));
+    }
+    let sign = if metres < 0.0 && tenths > 0 { "-" } else { "" };
+    if tenths >= 100_000 {
+        format!("{sign}{mm} mm ({sign}{:.2} m)", metres.abs())
+    } else {
+        format!("{sign}{mm} mm")
+    }
+}
+
 /// A section plane: what is above `normal · p = pos` is cut away.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Plane {
@@ -431,6 +489,11 @@ struct Slot {
 }
 
 pub struct Viewer {
+    /// Measured distances, drawn over the model while `measuring`.
+    pub measures: Vec<Measure>,
+    /// First point of the next one.
+    pub measure_from: Option<Hit>,
+    pub measuring: bool,
     slots: [Slot; MAX_PLANES],
     /// Counts scenes, to drop cuts of an earlier one.
     scene_no: u64,
@@ -601,6 +664,9 @@ impl Viewer {
         });
         let (cut_tx, cut_rx) = mpsc::channel();
         Viewer {
+            measures: Vec::new(),
+            measure_from: None,
+            measuring: false,
             slots: Default::default(),
             scene_no: 0,
             cut_tx,
@@ -724,34 +790,222 @@ impl Viewer {
         self.dirty = true;
     }
 
-    /// The point of a product's visible surface at a position on the screen (normalised device
-    /// coordinates), and the direction the surface faces there.
-    pub fn surface_at(&self, product: u32, at: [f32; 2]) -> Option<([f64; 3], [f64; 3])> {
+    /// The point of a product's visible surface (cut surfaces included) at a position on the
+    /// screen in normalised device coordinates.
+    pub fn surface_at(&self, product: u32, at: [f32; 2]) -> Option<Hit> {
+        let (point, normal) = self.surface(product, at)?;
+        Some(Hit { point, normal })
+    }
+
+    /// The point to measure from for a click: the nearest corner or edge of the elements visible
+    /// within `reach` pixels, else the surface under the click.
+    pub fn measure_point(&self, at: [f32; 2], reach: f32) -> Option<Hit> {
+        let [w, h] = self.targets.as_ref()?.size.map(|x| x as f32);
+        let (cx, cy) = ((at[0] + 1.0) * 0.5 * w, (1.0 - at[1]) * 0.5 * h);
+        let lo = |c: f32| (c - reach).max(0.0) as u32;
+        let (x0, y0) = (lo(cx), lo(cy));
+        let (x1, y1) = (
+            ((cx + reach + 1.0).min(w)) as u32,
+            ((cy + reach + 1.0).min(h)) as u32,
+        );
+        let pixels = self.pick_pixels(x0, y0, x1, y1)?;
+        // Each visible element, with its pixel nearest to the click.
+        let mut near: std::collections::HashMap<u32, (f32, [f32; 2])> = Default::default();
+        for (i, &id) in pixels.iter().enumerate().filter(|(_, &id)| id != 0) {
+            let (x, y) = (i as u32 % (x1 - x0) + x0, i as u32 / (x1 - x0) + y0);
+            let p = [x as f32 + 0.5, y as f32 + 0.5];
+            let d = (p[0] - cx).hypot(p[1] - cy);
+            if d <= reach && near.get(&id).is_none_or(|n| d < n.0) {
+                near.insert(id, (d, p));
+            }
+        }
+        let mut near: Vec<_> = near.into_iter().collect();
+        near.sort_by(|a, b| a.1 .0.total_cmp(&b.1 .0).then(a.0.cmp(&b.0)));
+        let vp = self.view_proj()?;
+        let project = |p: [f64; 3]| {
+            let q = vp * Vec3::from(p.map(|x| x as f32)).extend(1.0);
+            (q.w > 1e-4).then(|| {
+                let x = (q.x / q.w + 1.0) * 0.5 * w;
+                let y = (1.0 - q.y / q.w) * 0.5 * h;
+                ([x as f64, y as f64], q.w as f64)
+            })
+        };
+        let ndc = |p: [f32; 2]| [p[0] / w * 2.0 - 1.0, 1.0 - p[1] / h * 2.0];
+        let mut found = Vec::new();
+        for &(id, (_, p)) in near.iter().take(16) {
+            let edges = self.edges(id - 1);
+            let cursor = [cx as f64, cy as f64];
+            for s in section::snaps(&edges, cursor, reach as f64, project) {
+                // Corners win from the edges that meet there.
+                let bonus = if s.corner { reach as f64 * 0.5 } else { 0.0 };
+                found.push((s.distance - bonus, id, p, s.point));
+            }
+        }
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, id, pixel, point) in found.into_iter().take(40) {
+            let Some(([x, y], depth)) = project(point) else {
+                continue;
+            };
+            // Hidden behind another element?
+            let (px, py) = (x as i64 - x0 as i64, y as i64 - y0 as i64);
+            let (cols, rows) = ((x1 - x0) as i64, (y1 - y0) as i64);
+            let visible = (py - 2..=py + 2).any(|j| {
+                (px - 2..=px + 2).any(|i| {
+                    (0..cols).contains(&i)
+                        && (0..rows).contains(&j)
+                        && pixels[(j * cols + i) as usize] == id
+                })
+            });
+            if !visible {
+                continue;
+            }
+            // Behind the element itself? Two pixels of room for rounding.
+            let room = depth * 4.0 * (self.camera.fov as f64 * 0.5).tan() / h as f64;
+            let front = self.surface(id - 1, ndc([x as f32, y as f32]));
+            let front = front.and_then(|f| project(f.0));
+            if front.is_some_and(|(_, d)| d < depth - room) {
+                continue;
+            }
+            let Some((_, normal)) = self.surface(id - 1, ndc(pixel)) else {
+                continue;
+            };
+            return Some(Hit { point, normal });
+        }
+        // No corner or edge: the surface nearest to the click.
+        near.iter()
+            .find_map(|&(id, (_, p))| self.surface_at(id - 1, ndc(p)))
+    }
+
+    /// Is a point on the visible side of all section planes?
+    fn shown(&self, p: [f64; 3]) -> bool {
+        let slack = self.scene.as_ref().map_or(0.0, |s| slack(s.bounds));
+        let mut planes = self.slots.iter().filter_map(|s| s.plane);
+        planes.all(|c| dot(c.normal, p) <= c.pos + slack * 2.0)
+    }
+
+    /// Edges of a product that are not cut away, with the outlines of its cut surfaces.
+    fn edges(&self, product: u32) -> Vec<[[f64; 3]; 2]> {
+        let Some(scene) = &self.scene else {
+            return Vec::new();
+        };
+        let mut out = section::edges(&scene.geometry, product);
+        for c in self.slots.iter().filter_map(|s| s.plane) {
+            // Shorten edges that go through the plane.
+            out.retain_mut(|e| {
+                let d = e.map(|p| dot(c.normal, p) - c.pos);
+                let at = [0, 1, 2].map(|k| e[0][k] + (e[1][k] - e[0][k]) * d[0] / (d[0] - d[1]));
+                let room = slack(scene.bounds);
+                match d.map(|d| d <= room) {
+                    [false, false] => return false,
+                    [true, false] => e[1] = at,
+                    [false, true] => e[0] = at,
+                    _ => {}
+                }
+                true
+            });
+        }
+        for c in self.slots.iter().filter_map(|s| s.plane) {
+            if let Some(cut) = section::cut_one(&scene.geometry, product, c.normal, c.pos) {
+                let new = section::cut_edges(&cut);
+                out.extend(
+                    new.into_iter()
+                        .filter(|e| self.shown(e[0]) && self.shown(e[1])),
+                );
+            }
+        }
+        out
+    }
+
+    /// See [`Self::surface_at`]: the point, and the direction it faces.
+    fn surface(&self, product: u32, at: [f32; 2]) -> Option<([f64; 3], [f64; 3])> {
         let (scene, t) = (self.scene.as_ref()?, self.targets.as_ref()?);
+        let g = &scene.geometry;
         let eye = self.camera.eye();
         let (right, up) = self.camera.basis();
         let h = (self.camera.fov * 0.5).tan();
         let w = h * t.size[0] as f32 / t.size[1] as f32;
         let fwd = (self.camera.target - eye).normalize();
         let dir = (fwd + right * (at[0] * w) + up * (at[1] * h)).normalize();
-        let from = eye.as_dvec3().to_array();
-        section::raycast(
-            &scene.geometry,
-            product,
-            from,
-            dir.as_dvec3().to_array(),
-            |p| {
-                self.slots.iter().filter_map(|s| s.plane).all(|c| {
-                    c.normal.iter().zip(p).map(|(a, b)| a * b).sum::<f64>()
-                        <= c.pos + slack(scene.bounds)
-                })
-            },
-        )
+        let (from, dir) = (eye.as_dvec3().to_array(), dir.as_dvec3().to_array());
+        let depth = |p: [f64; 3]| dot(dir, p) - dot(dir, from);
+        let room = slack(scene.bounds) * 2.0;
+        let mut hit = section::raycast(g, product, from, dir, |p| self.shown(p));
+        for c in self.slots.iter().filter_map(|s| s.plane) {
+            let p = section::cut_one(g, product, c.normal, c.pos)
+                .and_then(|cut| section::hit_cut(&cut, c.normal, from, dir))
+                .filter(|p| self.shown(*p));
+            if let Some(p) = p {
+                if hit.is_none_or(|(q, _)| depth(p) <= depth(q) + room) {
+                    hit = Some((p, c.normal));
+                }
+            }
+        }
+        hit
+    }
+
+    fn draw_measures(&self, ui: &egui::Ui, rect: egui::Rect) {
+        let (Some(vp), Some(unit)) = (
+            self.view_proj(),
+            self.scene.as_ref().map(|s| s.geometry.unit),
+        ) else {
+            return;
+        };
+        let painter = ui.painter().with_clip_rect(rect);
+        let clip = |p: [f64; 3]| vp * Vec3::from(p.map(|x| x as f32)).extend(1.0);
+        let screen = |q: Vec4| {
+            egui::pos2(
+                rect.min.x + (q.x / q.w + 1.0) * 0.5 * rect.width(),
+                rect.min.y + (1.0 - q.y / q.w) * 0.5 * rect.height(),
+            )
+        };
+        let near = (self.camera.dist * 0.002).max(1e-4);
+        let line = egui::Color32::from_rgb(255, 70, 160);
+        let dot = |p: egui::Pos2| {
+            painter.circle(p, 4.0, line, egui::Stroke::new(1.5, egui::Color32::WHITE));
+        };
+        for m in &self.measures {
+            let (mut a, mut b) = (clip(m.a.point), clip(m.b.point));
+            let seen = [a.w > near, b.w > near];
+            if seen == [false, false] {
+                continue;
+            }
+            // Shorten a line that runs behind the eye.
+            let cut = a + (b - a) * ((near - a.w) / (b.w - a.w));
+            if !seen[0] {
+                a = cut;
+            } else if !seen[1] {
+                b = cut;
+            }
+            let (p, q) = (screen(a), screen(b));
+            painter.line_segment([p, q], egui::Stroke::new(4.0, egui::Color32::WHITE));
+            painter.line_segment([p, q], egui::Stroke::new(2.0, line));
+            for (x, s) in [(p, seen[0]), (q, seen[1])] {
+                if s {
+                    dot(x);
+                }
+            }
+            let text = painter.layout_no_wrap(
+                length_text(m.distance() * unit),
+                egui::FontId::proportional(14.0),
+                egui::Color32::BLACK,
+            );
+            let at = egui::Align2::CENTER_CENTER.anchor_size(p + (q - p) * 0.5, text.size());
+            painter.rect_filled(at.expand(3.0), 3.0, egui::Color32::from_white_alpha(230));
+            painter.galley(at.min, text, egui::Color32::BLACK);
+        }
+        if let Some(h) = &self.measure_from {
+            let a = clip(h.point);
+            if a.w > near {
+                dot(screen(a));
+            }
+        }
     }
 
     pub fn clear(&mut self) {
         self.scene = None;
         self.scene_no += 1;
+        self.measures.clear();
+        self.measure_from = None;
         self.slots = Default::default();
         self.state_buf = None;
         self.bind_group = None;
@@ -1008,6 +1262,17 @@ impl Viewer {
     /// Renders element ids and returns the distinct products visible in pixels
     /// x0..x1, y0..y1.
     fn pick_region(&self, x0: u32, y0: u32, x1: u32, y1: u32) -> Option<Vec<u32>> {
+        let mut seen = std::collections::HashSet::new();
+        for v in self.pick_pixels(x0, y0, x1, y1)? {
+            if v != 0 {
+                seen.insert(v - 1);
+            }
+        }
+        Some(seen.into_iter().collect())
+    }
+
+    /// The same per pixel, row by row: 0 for the background, else product + 1.
+    fn pick_pixels(&self, x0: u32, y0: u32, x1: u32, y1: u32) -> Option<Vec<u32>> {
         let t = self.targets.as_ref()?;
         let (w, h) = (t.size[0], t.size[1]);
         let (x0, y0) = (x0.min(w), y0.min(h));
@@ -1107,17 +1372,14 @@ impl Viewer {
         self.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
         let ids = {
             let data = out.slice(..).get_mapped_range().ok()?;
-            let mut seen = std::collections::HashSet::new();
+            let mut out = Vec::with_capacity((rw * rh) as usize);
             for r in 0..rh as usize {
                 let line = &data[r * row as usize..r * row as usize + rw as usize * 4];
                 for px in line.chunks_exact(4) {
-                    let v = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
-                    if v != 0 {
-                        seen.insert(v - 1);
-                    }
+                    out.push(u32::from_le_bytes([px[0], px[1], px[2], px[3]]));
                 }
             }
-            seen.into_iter().collect::<Vec<u32>>()
+            out
         };
         out.unmap();
         Some(ids)
@@ -1252,6 +1514,9 @@ impl Viewer {
                 );
             }
         }
+        if self.measuring {
+            self.draw_measures(ui, rect);
+        }
         if let Some((r, fill, stroke)) = preview {
             ui.painter().rect(
                 r,
@@ -1367,6 +1632,23 @@ pub fn class_color(class: &str) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lengths_and_gaps() {
+        assert_eq!(length_text(0.0125), "12.5 mm");
+        assert_eq!(length_text(-1.2), "-1,200 mm");
+        assert_eq!(length_text(12.3456), "12,345.6 mm (12.35 m)");
+        assert_eq!(length_text(-0.000001), "0 mm");
+        let hit = |point, z| Hit {
+            point,
+            normal: [0.0, 0.0, z],
+        };
+        let m = Measure {
+            a: hit([0.0; 3], 1.0),
+            b: hit([3.0, 0.0, 4.0], -1.0),
+        };
+        assert_eq!((m.distance(), m.gap()), (5.0, Some(4.0)));
+    }
 
     #[test]
     fn shader_is_valid() {

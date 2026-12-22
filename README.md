@@ -40,6 +40,10 @@ Open a file with **Open…**, by dropping it on the window, or by passing it on 
   the coordinates of the file; **Flip** shows the other side, **Look** turns the view straight
   at the cut and **To selection** moves the planes through the selected elements. Cut surfaces are filled in the element's colour, with an outline, and can be clicked
   to select it. Sections change only the view, never the file.
+- **Measure (M):** click two points. A click near a corner or an edge of the element uses that
+  corner or edge, also on cut surfaces. The distance is drawn in the view; above it are the
+  differences in X, Y and height, and between two parallel faces the shortest distance. Esc
+  cancels a started measurement.
 - **Table (below the 3D view):** every element, with Class, Name, Tag, Container and GlobalId. Search by name, tag,
   GlobalId or class. Click to select; Ctrl+click and Shift+click select several.
 - **Right panel:** the selected element's attributes and property sets (including those from its
@@ -80,6 +84,7 @@ records will be removed. Nothing is written until **Save as…**, which always w
 | Shift+H | Show all in 3D |
 | B | Box select on/off |
 | X | Section on/off |
+| M | Measure on/off |
 | Ctrl+F | Find by data |
 
 ## Command-line tool
@@ -196,6 +201,7 @@ cargo test --release
 - [x] Box select, find and filter by class, attributes and property values
 - [x] Bulk property editing
 - [x] Section planes with filled cut surfaces
+- [x] Measuring distances
 - [ ] Rendering performance work for huge models
 
 ## Development helpers

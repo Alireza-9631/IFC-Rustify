@@ -621,6 +621,41 @@ impl App {
         self.touch_3d();
     }
 
+    /// The last measurement in detail.
+    fn measure_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(v) = self.viewer.as_mut().filter(|v| v.measuring) else {
+            return;
+        };
+        let Some(unit) = v.scene.as_ref().map(|s| s.geometry.unit) else {
+            return;
+        };
+        ui.horizontal_wrapped(|ui| {
+            let Some(m) = v.measures.last() else {
+                ui.weak("Nothing measured yet.");
+                return;
+            };
+            let text = |x: f64| viewer::length_text(x * unit);
+            let [x, y, z] = m.delta().map(text);
+            ui.strong(format!("Distance {}", text(m.distance())));
+            ui.separator();
+            ui.label(format!("X {x}  ·  Y {y}  ·  Height {z}"));
+            if let Some(g) = m.gap() {
+                ui.separator();
+                ui.label(format!("Between the faces {}", text(g)))
+                    .on_hover_text(
+                        "The two faces are parallel: the shortest distance between them",
+                    );
+            }
+            ui.separator();
+            if ui.button("Remove last").clicked() {
+                v.measures.pop();
+            }
+            if ui.button("Remove all").clicked() {
+                v.measures.clear();
+            }
+        });
+    }
+
     /// When sections are switched on: planes the user has not moved go to the selection.
     fn section_start(&mut self) {
         if let (true, Some(b)) = (self.sections.on, self.selection_bounds()) {
@@ -804,8 +839,24 @@ impl App {
                 self.sections.pick_face = false;
                 self.section_start();
             }
+            if let Some(v) = self.viewer.as_mut() {
+                if ui
+                    .toggle_value(&mut v.measuring, "Measure")
+                    .on_hover_text("Click two points to measure between them (M)")
+                    .changed()
+                {
+                    v.measure_from = None;
+                }
+            }
+            let measuring = self.viewer.as_ref().filter(|v| v.measuring);
             let hint = if self.sections.pick_face {
                 "Click a face to cut along it"
+            } else if let Some(v) = measuring {
+                if v.measure_from.is_some() {
+                    "Click the second point · Esc: cancel"
+                } else {
+                    "Click the first point (corners and edges attract)"
+                }
             } else if self.viewer.as_ref().is_some_and(|v| v.box_mode) {
                 "Drag right: fully inside · Drag left: touching · Ctrl: add · Alt: remove · Right-drag: pan"
             } else {
@@ -818,6 +869,7 @@ impl App {
         if self.sections.on {
             self.section_bar(ui);
         }
+        self.measure_bar(ui);
         let Some(v) = self.viewer.as_mut() else {
             return;
         };
@@ -833,14 +885,26 @@ impl App {
             (self.sections.pick_face, &event)
         {
             let hit = product.and_then(|p| v.surface_at(p, *at));
-            if let (Some((p, n)), Some(b)) = (hit, v.scene.as_ref().map(|s| s.bounds)) {
-                let mut s = SectionPlane::new("Face", n, b);
-                s.pos = n.iter().zip(p).map(|(a, b)| a * b).sum();
+            if let (Some(h), Some(b)) = (hit, v.scene.as_ref().map(|s| s.bounds)) {
+                let mut s = SectionPlane::new("Face", h.normal, b);
+                s.pos = h.normal.iter().zip(h.point).map(|(a, b)| a * b).sum();
                 s.on = true;
                 s.placed = true;
                 *self.sections.planes.last_mut().unwrap() = s;
                 self.sections.pick_face = false;
                 self.status = "Drag the Face slider to cut into the element.".into();
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
+        if let (true, Some(ViewEvent::Picked { at, .. })) = (v.measuring, &event) {
+            // Corners and edges within 12 points on the screen attract the click.
+            let reach = 12.0 * ui.ctx().pixels_per_point();
+            if let Some(h) = v.measure_point(*at, reach) {
+                match v.measure_from.take() {
+                    None => v.measure_from = Some(h),
+                    Some(a) => v.measures.push(viewer::Measure { a, b: h }),
+                }
                 ui.ctx().request_repaint();
             }
             return;
@@ -2406,6 +2470,12 @@ impl App {
             self.sections.pick_face = false;
             self.section_start();
         }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::M)) {
+            if let Some(v) = self.viewer.as_mut() {
+                v.measuring = !v.measuring;
+                v.measure_from = None;
+            }
+        }
         let (find, boxm) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::COMMAND, Key::F),
@@ -2457,7 +2527,12 @@ impl App {
         if open && self.busy.is_none() {
             self.pick_and_open();
         }
-        if esc {
+        // Esc first cancels a started measurement or face choice.
+        let started = self.viewer.as_mut().and_then(|v| v.measure_from.take());
+        let picking = esc && std::mem::take(&mut self.sections.pick_face);
+        if let (false, Some(v)) = (esc, self.viewer.as_mut()) {
+            v.measure_from = started;
+        } else if started.is_none() && !picking {
             self.selected.clear();
             self.focus = None;
         }

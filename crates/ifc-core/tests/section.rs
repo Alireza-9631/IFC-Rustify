@@ -1,6 +1,6 @@
 //! Cutting the geometry with a plane.
 use ifc_core::geometry::{build, Geometry, Instance, MeshF};
-use ifc_core::section::{cut, raycast};
+use ifc_core::section::{cut, cut_edges, cut_one, edges, hit_cut, raycast, snaps};
 use ifc_core::Model;
 
 /// Box from `lo` to `hi`, facing outwards (or inwards).
@@ -234,4 +234,43 @@ fn cut_areas_on_a_real_file() {
     );
     println!("{} elements cut in {:?}", c.len(), t.elapsed());
     check_volumes(&m, g, 40, 2);
+}
+
+#[test]
+fn points_snap_to_corners_and_edges() {
+    let mut m = MeshF::default();
+    cube(&mut m, [0.; 3], [4., 3., 2.], true);
+    let g = model(vec![m]);
+    let e = edges(&g, 0);
+    assert_eq!(e.len(), 12, "no diagonals");
+    // Seen from straight above, 10 pixels per unit; then with perspective, from a height of 12.
+    let flat = |p: [f64; 3]| Some(([p[0] * 10.0, p[1] * 10.0], 1.0));
+    let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-3);
+    let s = snaps(&e, [39.0, 29.0], 5.0, flat);
+    let corners: Vec<_> = s.iter().filter(|s| s.corner).collect();
+    assert_eq!(corners.len(), 2, "top and bottom");
+    assert!(corners.iter().any(|s| near(s.point, [4., 3., 2.])));
+    let s = snaps(&e, [20.0, 29.0], 5.0, flat);
+    assert!(s.len() == 2 && s.iter().all(|s| !s.corner));
+    assert!(s
+        .iter()
+        .any(|s| near(s.point, [2., 3., 2.]) && s.distance == 1.0));
+    assert!(snaps(&e, [20.0, 15.0], 5.0, flat).is_empty());
+    let eye = |p: [f64; 3]| {
+        let w = 12.0 - p[2];
+        Some(([p[0] / w * 100.0, p[1] / w * 100.0], w))
+    };
+    // The upright edge at (4, 3) runs from 33.3 to 40 on the screen; its middle is at 36.36.
+    let x = 4.0 / 11.0 * 100.0;
+    let s = snaps(&e, [x, x * 0.75], 0.5, eye);
+    assert!(s.len() == 1 && near(s[0].point, [4., 3., 1.]), "{s:?}");
+    // On a cut surface; where the triangles of a side meet is not a corner.
+    let z = [0.0, 0.0, 1.0];
+    let c = cut_one(&g, 0, z, 1.0).unwrap();
+    let hit = |x| hit_cut(&c, z, [x, 1.0, 9.0], [0.0, 0.0, -1.0]);
+    assert!(near(hit(1.0).unwrap(), [1., 1., 1.]) && hit(5.0).is_none());
+    let e = cut_edges(&c);
+    assert!(e.len() > 4, "sides are cut in two triangles");
+    let corner = |x| snaps(&e, x, 3.0, flat).iter().any(|s| s.corner);
+    assert!(corner([0.5, 0.5]) && !corner([20.0, 0.5]));
 }

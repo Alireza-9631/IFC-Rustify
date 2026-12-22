@@ -116,16 +116,29 @@ fn triangles(g: &Geometry, part: Part, mut f: impl FnMut([DVec3; 3])) {
 
 /// Cuts all elements with the plane `normal · p = pos` (`normal` has length 1).
 pub fn cut(g: &Geometry, normal: [f64; 3], pos: f64) -> Vec<Cut> {
+    cut_some(g, normal, pos, |_| true)
+}
+
+/// Cuts one element.
+pub fn cut_one(g: &Geometry, product: u32, normal: [f64; 3], pos: f64) -> Option<Cut> {
+    cut_some(g, normal, pos, |p| p == product).pop()
+}
+
+fn cut_some(
+    g: &Geometry,
+    normal: [f64; 3],
+    pos: f64,
+    wanted: impl Fn(u32) -> bool + Sync,
+) -> Vec<Cut> {
     let n = DVec3::from(normal);
     let (u, v) = axes(n);
     // Closer points are the same point: a little above the rounding of the coordinates.
-    let reach = g.bounds.iter().fold(0f32, |a, b| a.max(b.abs())) as f64;
-    let tol = (reach * 1e-6).max(1e-9);
+    let tol = tolerance(g);
     // Cut a hair lower, so that a face in the plane is entirely above it whatever its rounding.
     let level = pos - 2.0 * tol;
     let products = by_product(g, |p| {
         let b = &g.product_bounds[p as usize];
-        !b[0].is_nan() && side(b, normal, level).is_none()
+        wanted(p) && !b[0].is_nan() && side(b, normal, level).is_none()
     });
     products
         .into_par_iter()
@@ -176,6 +189,12 @@ pub fn cut(g: &Geometry, normal: [f64; 3], pos: f64) -> Vec<Cut> {
             })
         })
         .collect()
+}
+
+/// A little more than the rounding of the coordinates.
+fn tolerance(g: &Geometry) -> f64 {
+    let reach = g.bounds.iter().fold(0f32, |a, b| a.max(b.abs())) as f64;
+    (reach * 1e-6).max(1e-9)
 }
 
 /// Gives nearby points the same number.
@@ -421,4 +440,144 @@ pub fn raycast(
     let n = n.try_normalize()?;
     let n = if n.dot(d) > 0.0 { -n } else { n };
     Some(((o + d * t).to_array(), n.to_array()))
+}
+
+/// Where a ray meets the filled surface of a cut.
+pub fn hit_cut(c: &Cut, normal: [f64; 3], from: [f64; 3], dir: [f64; 3]) -> Option<[f64; 3]> {
+    let (n, o, d) = (DVec3::from(normal), DVec3::from(from), DVec3::from(dir));
+    let at = |i: u32| glam::Vec3::from(c.points[i as usize]).as_dvec3();
+    let t = n.dot(at(*c.triangles.first()?) - o) / n.dot(d);
+    if !t.is_finite() || t <= 0.0 {
+        return None;
+    }
+    let p = o + d * t;
+    let (u, v) = axes(n);
+    let flat = |q: DVec3| DVec2::new(u.dot(q), v.dot(q));
+    c.triangles
+        .chunks_exact(3)
+        .any(|t| inside(flat(p), &[flat(at(t[0])), flat(at(t[1])), flat(at(t[2]))]))
+        .then(|| p.to_array())
+}
+
+type Edge = [[f64; 3]; 2];
+
+/// The visible edges of an element: where its surface bends by more than 25 degrees, or ends.
+/// The lines between the facets of a round surface are left out.
+pub fn edges(g: &Geometry, product: u32) -> Vec<Edge> {
+    let tol = tolerance(g) * 4.0;
+    let key = |p: DVec3| (p / tol).round().as_i64vec3().to_array();
+    let mut ids: FxHashMap<[i64; 3], u32> = FxHashMap::default();
+    let mut points: Vec<DVec3> = Vec::new();
+    // Per edge: the direction the first triangle faces, and whether the edge is smooth.
+    let mut seen: FxHashMap<(u32, u32), (DVec3, bool)> = FxHashMap::default();
+    for (_, parts) in by_product(g, |p| p == product) {
+        for part in parts {
+            triangles(g, part, |t| {
+                let Some(n) = (t[1] - t[0]).cross(t[2] - t[0]).try_normalize() else {
+                    return;
+                };
+                let k = t.map(|p| {
+                    *ids.entry(key(p)).or_insert_with(|| {
+                        points.push(p);
+                        points.len() as u32 - 1
+                    })
+                });
+                for (a, b) in [(k[0], k[1]), (k[1], k[2]), (k[2], k[0])] {
+                    if a != b {
+                        seen.entry((a.min(b), a.max(b)))
+                            .and_modify(|e| e.1 = e.0.dot(n) > 0.906)
+                            .or_insert((n, false));
+                    }
+                }
+            });
+        }
+    }
+    let mut out: Vec<(u32, u32)> = seen
+        .into_iter()
+        .filter(|(_, (_, smooth))| !smooth)
+        .map(|(e, _)| e)
+        .collect();
+    out.sort_unstable();
+    out.into_iter()
+        .map(|(a, b)| [a, b].map(|i| points[i as usize].to_array()))
+        .collect()
+}
+
+/// The outline of a cut as edges.
+pub fn cut_edges(c: &Cut) -> Vec<Edge> {
+    c.lines
+        .iter()
+        .map(|l| l.map(|i| c.points[i as usize].map(|x| x as f64)))
+        .collect()
+}
+
+/// A place on an edge near the cursor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Snap {
+    pub point: [f64; 3],
+    pub corner: bool,
+    /// Distance to the cursor on the screen.
+    pub distance: f64,
+}
+
+/// Corners within `reach` of `cursor` on the screen, and the nearest places on the edges there.
+/// `project` gives the screen position of a point and its depth (None if behind the eye).
+pub fn snaps(
+    edges: &[Edge],
+    cursor: [f64; 2],
+    reach: f64,
+    project: impl Fn([f64; 3]) -> Option<([f64; 2], f64)>,
+) -> Vec<Snap> {
+    let c = DVec2::from(cursor);
+    let mut out = Vec::new();
+    // Ends of edges near the cursor, with the direction the edge leaves in.
+    let mut ends: Vec<(DVec3, DVec3, f64)> = Vec::new();
+    for e in edges {
+        let (Some((a, wa)), Some((b, wb))) = (project(e[0]), project(e[1])) else {
+            continue;
+        };
+        let (a, b) = (DVec2::from(a), DVec2::from(b));
+        let ab = b - a;
+        let s = if ab.length_squared() > 0.0 {
+            ((c - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let distance = (a + ab * s).distance(c);
+        if distance > reach {
+            continue;
+        }
+        let [p, q] = e.map(DVec3::from);
+        let Some(dir) = (q - p).try_normalize() else {
+            continue;
+        };
+        for (end, dir, at) in [(p, dir, a), (q, -dir, b)] {
+            if at.distance(c) <= reach {
+                ends.push((end, dir, at.distance(c)));
+            }
+        }
+        // The halfway point on the screen is not halfway in space.
+        let t = (s / wb) / ((1.0 - s) / wa + s / wb);
+        out.push(Snap {
+            point: (p + (q - p) * t).to_array(),
+            corner: false,
+            distance,
+        });
+    }
+    // An edge can be drawn in pieces: a point where it goes straight on is not a corner.
+    ends.sort_by(|a, b| {
+        a.0.to_array()
+            .partial_cmp(&b.0.to_array())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    for at in ends.chunk_by(|a, b| a.0 == b.0) {
+        if at.len() == 1 || at.iter().any(|x| x.1.dot(at[0].1).abs() < 0.9986) {
+            out.push(Snap {
+                point: at[0].0.to_array(),
+                corner: true,
+                distance: at[0].2,
+            });
+        }
+    }
+    out
 }

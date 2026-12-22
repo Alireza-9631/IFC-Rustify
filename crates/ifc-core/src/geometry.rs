@@ -45,6 +45,8 @@ pub struct Instance {
 #[derive(Default)]
 pub struct Geometry {
     pub origin: [f64; 3],
+    /// Metres per length unit of the coordinates.
+    pub unit: f64,
     /// Meshes of `IfcRepresentationMap`s, in their own coordinates.
     pub shared: Vec<MeshF>,
     /// Product-specific meshes, already in world coordinates (relative to origin).
@@ -273,6 +275,7 @@ pub fn build(m: &Model, progress: &(dyn Fn(f32) + Sync)) -> Geometry {
 
     let mut g = Geometry {
         origin: origin.to_array(),
+        unit: cx.unit,
         product_bounds: vec![[f32::NAN; 6]; m.products.len()],
         product_colors: vec![NO_COLOR; m.products.len()],
         ..Default::default()
