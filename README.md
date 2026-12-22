@@ -51,6 +51,11 @@ Open a file with **Open…**, by dropping it on the window, or by passing it on 
   numbers; a type's property values count for its instances.
 - **Right-click a value** in the Properties panel to select (or show only) every element with the
   same value, a different value, or that has the property at all.
+- **Double-click a property** (or right-click, **Edit value…**) to change it on every
+  selected element. The value keeps its type (text, number, true/false, …), and selected elements
+  without the property are skipped. Elements that share the property set but are not selected keep
+  their value. A value that comes from the element's type is overridden on the element; the type
+  does not change. Values marked "(edited)" are not saved yet.
 
 Deleting and editing only change the list of pending changes; the bottom bar shows how many
 records will be removed. Nothing is written until **Save as…**, which always writes a new file.
@@ -86,6 +91,9 @@ ifc-rustify-cli find model.ifc "Class = IfcBeam" "Pset_BeamCommon.Span > 6000" -
 # Delete elements matching conditions
 ifc-rustify-cli delete model.ifc out.ifc --where "Pset_Status.Phase = Demolish"
 
+# Set a property on elements (chosen with --class, --guid or --where)
+ifc-rustify-cli set model.ifc out.ifc --prop "Pset_Status.Phase" --value 2 --where "Name ~ HEA"
+
 # Delete specific elements by GlobalId
 ifc-rustify-cli delete model.ifc out.ifc --guid 2O2Fr$t4X7Zf8NOew3FLOH --guid 1hOSvn6df7F8_7GcBWlRGQ
 
@@ -106,6 +114,7 @@ Trimble Connect:
 DELETE 2O2Fr$t4X7Zf8NOew3FLOH
 TAG    3cUkl32yn9qRSPvBJVyWX5 NEW-TAG-123
 SET    3cUkl32yn9qRSPvBJVyWX5 Name Kitchen table
+PROP   3cUkl32yn9qRSPvBJVyWX5 Pset_Status.Phase = 2
 ```
 
 Conditions are `Field Op Value`. Fields: `Class` (subtypes included), `Name`, `Tag`, `ObjectType`,
@@ -124,7 +133,8 @@ Add `-y` to skip the question.
 | Link | All cores scan the records for `#id` references and build an inverse index (who references whom). |
 | Elements | Products and the spatial structure (project, site, building, storey, space) are read in parallel. |
 | Delete | Removes the element, detaches it from relationships, cascades to openings and aggregated parts, then removes data whose reference count drops to zero (materials and type objects are kept). Presentation layers and styles don't keep geometry alive: they are trimmed or removed with it. The project is never deleted, nor is a site, building or storey that still holds an element that stays. Assemblies (IfcElementAssembly, and other elements with parts) follow the selection of their parts: deleting an assembly alone deletes its parts; if some of its parts are selected and others not, only the selected parts go and the assembly stays. |
-| Save | Streams the original file to a new one: untouched records are copied, deleted ones skipped, changed ones rewritten. |
+| Save | Streams the original file to a new one: untouched records are copied, deleted ones skipped, changed ones rewritten, new ones added at the end. |
+| Properties | A property set or property that only the chosen elements use is changed in place. One that others share is copied for the chosen elements, which move to the copy. |
 
 The schema tables in `crates/ifc-core/schema/` are generated from IfcOpenShell's schema
 definitions with `tools/gen_schema.py`. That is a dev-only step; the app has no Python dependency.
@@ -177,7 +187,7 @@ cargo test --release
 - [x] Boolean cuts: openings, differences, half-space clipping, intersections, unions
 - [ ] Advanced B-reps (NURBS), IfcSectionedSolid, more curve types
 - [x] Box select, find and filter by class, attributes and property values
-- [ ] Bulk property editing
+- [x] Bulk property editing
 - [ ] Rendering performance work for huge models
 
 ## Development helpers

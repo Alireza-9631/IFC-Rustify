@@ -238,7 +238,7 @@ impl Cond {
 }
 
 /// IFC booleans and logicals are written .T. / .F. / .U.; accept yes/no words too.
-fn bool_word(s: &str) -> Option<u8> {
+pub(crate) fn bool_word(s: &str) -> Option<u8> {
     match s.trim().trim_matches('.').to_ascii_lowercase().as_str() {
         "t" | "true" | "yes" | "y" | "1" => Some(1),
         "f" | "false" | "no" | "n" | "0" => Some(0),
@@ -362,10 +362,7 @@ fn eval_prop(
                 }
             }
         };
-        match v {
-            Value::List(l) => l.iter().filter_map(|x| x.as_ref_id()).for_each(&mut visit),
-            v => v.as_ref_id().into_iter().for_each(&mut visit),
-        }
+        crate::step::ref_ids(v).into_iter().for_each(&mut visit);
         st
     };
     let related = |r: u32| -> Vec<u32> {
@@ -437,7 +434,8 @@ fn eval_prop(
             let i = p.rec as usize;
             let s = if own[i] != 0 { own[i] } else { from_type[i] };
             match c.op {
-                Op::Missing => s == 0,
+                // Not there, or there without a value.
+                Op::Missing => s != 1,
                 Op::Exists => s == 1,
                 _ => s == 1,
             }

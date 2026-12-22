@@ -52,10 +52,38 @@ enum Cmd {
         #[arg(long)]
         list: bool,
     },
+    /// Set a property on elements and save a new file. Elements that share the property set but
+    /// are not chosen keep their value.
+    Set {
+        input: PathBuf,
+        output: PathBuf,
+        /// Property to set, as Pset.Property, e.g. "Pset_WallCommon.FireRating".
+        #[arg(long)]
+        prop: String,
+        /// New value (it keeps the property's value type).
+        #[arg(long, required_unless_present = "empty", conflicts_with = "empty")]
+        #[arg(allow_hyphen_values = true)]
+        value: Option<String>,
+        /// Remove the value instead.
+        #[arg(long)]
+        empty: bool,
+        /// Class to change, e.g. IfcBeam. Repeatable.
+        #[arg(long = "class")]
+        classes: Vec<String>,
+        /// GlobalId to change. Repeatable.
+        #[arg(long = "guid")]
+        guids: Vec<String>,
+        /// Change elements matching all these conditions. Repeatable. See `find --help`.
+        #[arg(long = "where")]
+        conds: Vec<String>,
+        #[arg(short, long)]
+        yes: bool,
+    },
     /// Apply a changes file and save a new file. Lines:
     ///   DELETE <GlobalId>
     ///   TAG <GlobalId> <new tag>
     ///   SET <GlobalId> <Attribute> <new text>
+    ///   PROP <GlobalId> <Pset.Property> = <new value>
     Edit {
         input: PathBuf,
         output: PathBuf,
@@ -115,6 +143,53 @@ fn find(m: &Model, conds: &[String]) -> Result<Vec<bool>, String> {
         t.elapsed().as_secs_f32()
     );
     Ok(hits)
+}
+
+/// Elements of the given classes, with the given GlobalIds, or matching all the conditions.
+fn select(
+    m: &Model,
+    classes: &[String],
+    guids: &[String],
+    conds: &[String],
+) -> Result<Vec<u32>, String> {
+    let mut targets = Vec::new();
+    for c in classes {
+        let e = m
+            .schema
+            .entity(c)
+            .ok_or_else(|| format!("unknown class {c} in {}", m.schema.name))?;
+        targets.extend(
+            m.products
+                .iter()
+                .filter(|p| m.entity(p.rec).is_some_and(|pe| m.schema.is_a(pe, e)))
+                .map(|p| p.rec),
+        );
+    }
+    for g in guids {
+        match m.product_by_guid(g) {
+            Some(p) => targets.push(m.products[p as usize].rec),
+            None => eprintln!("Warning: GlobalId {g} not found"),
+        }
+    }
+    if !conds.is_empty() {
+        let hits = find(m, conds)?;
+        targets.extend(
+            hits.iter()
+                .enumerate()
+                .filter(|(_, &h)| h)
+                .map(|(i, _)| m.products[i].rec),
+        );
+    }
+    targets.sort_unstable();
+    targets.dedup();
+    Ok(targets)
+}
+
+fn split_prop(s: &str) -> Result<(&str, &str), String> {
+    match s.split_once('.') {
+        Some((p, n)) if !p.trim().is_empty() && !n.trim().is_empty() => Ok((p.trim(), n.trim())),
+        _ => Err(format!("\"{}\" is not Pset.Property", s.trim())),
+    }
 }
 
 fn confirm(question: &str) -> bool {
@@ -180,37 +255,25 @@ fn run(cli: Cli) -> Result<(), String> {
             yes,
         } => {
             let m = open(&input)?;
-            let mut targets = Vec::new();
-            for c in &classes {
-                let e = m
-                    .schema
-                    .entity(c)
-                    .ok_or_else(|| format!("unknown class {c} in {}", m.schema.name))?;
-                targets.extend(
-                    m.products
-                        .iter()
-                        .filter(|p| m.entity(p.rec).is_some_and(|pe| m.schema.is_a(pe, e)))
-                        .map(|p| p.rec),
-                );
-            }
-            for g in &guids {
-                match m.product_by_guid(g) {
-                    Some(p) => targets.push(m.products[p as usize].rec),
-                    None => eprintln!("Warning: GlobalId {g} not found"),
-                }
-            }
-            if !conds.is_empty() {
-                let hits = find(&m, &conds)?;
-                targets.extend(
-                    hits.iter()
-                        .enumerate()
-                        .filter(|(_, &h)| h)
-                        .map(|(i, _)| m.products[i].rec),
-                );
-            }
-            targets.sort_unstable();
-            targets.dedup();
+            let targets = select(&m, &classes, &guids, &conds)?;
             finish(&m, vec![Edit::Delete(targets)], &output, yes)?;
+        }
+        Cmd::Set {
+            input,
+            output,
+            prop,
+            value,
+            empty: _,
+            classes,
+            guids,
+            conds,
+            yes,
+        } => {
+            let (pset, name) = split_prop(&prop)?;
+            let m = open(&input)?;
+            let targets = select(&m, &classes, &guids, &conds)?;
+            let e = Edit::set_prop(&m, targets, pset, name, value.as_deref());
+            finish(&m, vec![e], &output, yes)?;
         }
         Cmd::Find {
             file,
@@ -282,6 +345,15 @@ fn run(cli: Cli) -> Result<(), String> {
                             attr,
                             value: Value::string(val),
                         });
+                    }
+                    "PROP" => {
+                        let parsed = tail.split_once('=').ok_or("no \"=\"".to_string());
+                        match parsed.and_then(|(p, v)| Ok((split_prop(p)?, v.trim()))) {
+                            Ok(((pset, name), v)) => {
+                                edits.push(Edit::set_prop(&m, vec![rec], pset, name, Some(v)))
+                            }
+                            Err(e) => eprintln!("Line {}: {e}, skipped", ln + 1),
+                        }
                     }
                     other => eprintln!("Line {}: unknown command {other}, skipped", ln + 1),
                 }
@@ -401,7 +473,10 @@ fn finish(m: &Model, edits: Vec<Edit>, output: &Path, yes: bool) -> Result<(), S
     for w in &preview.warnings {
         eprintln!("Warning: {w}");
     }
-    eprintln!("{requested} elements to delete, {sets} attribute changes.");
+    let props = preview.props_changed;
+    eprintln!(
+        "{requested} elements to delete, {sets} attribute changes, {props} property changes."
+    );
     eprintln!(
         "Records removed in total (with their geometry, openings, unused property sets): {}",
         preview.deleted_count()
@@ -409,7 +484,7 @@ fn finish(m: &Model, edits: Vec<Edit>, output: &Path, yes: bool) -> Result<(), S
     for (c, n) in preview.deleted_by_class(m).iter().take(12) {
         eprintln!("  {n:>9}  {c}");
     }
-    if requested == 0 && sets == 0 {
+    if requested == 0 && sets == 0 && props == 0 {
         return Err("nothing to change".into());
     }
     if !yes && !confirm(&format!("Write {}?", output.display())) {

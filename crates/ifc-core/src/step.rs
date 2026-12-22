@@ -346,6 +346,17 @@ impl Value {
     }
 }
 
+/// Ids a reference or a list of references points at.
+pub fn ref_ids(v: &Value) -> Vec<u64> {
+    match v {
+        Value::Ref(id) => vec![*id],
+        Value::List(l) => l.iter().filter_map(|x| x.as_ref_id()).collect(),
+        // e.g. IFCPROPERTYSETDEFINITIONSET((#1,#2))
+        Value::Typed(_, v) => ref_ids(v),
+        _ => Vec::new(),
+    }
+}
+
 pub fn write_list(l: &[Value], out: &mut Vec<u8>) {
     out.push(b'(');
     for (i, v) in l.iter().enumerate() {

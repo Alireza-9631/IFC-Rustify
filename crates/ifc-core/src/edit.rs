@@ -1,4 +1,4 @@
-//! Edits (delete, set attribute) and saving.
+//! Edits (delete, set attribute, set property) and saving.
 //!
 //! Saving streams the original file to the output: untouched records are copied byte for byte,
 //! deleted ones are skipped and changed ones are rewritten. Deleting an element also:
@@ -22,12 +22,34 @@ pub enum Edit {
         attr: String,
         value: Value,
     },
+    /// Set a property on these elements (see [`Edit::set_prop`]).
+    SetProp {
+        targets: Vec<u32>,
+        pset: String,
+        name: String,
+        /// New value as typed; None empties the property.
+        value: Option<String>,
+        /// Gives the value type where the property is empty.
+        like: Option<Value>,
+    },
+}
+
+/// A new record.
+#[derive(Debug)]
+pub struct Added {
+    pub id: u64,
+    pub class: String,
+    pub params: Vec<Value>,
 }
 
 #[derive(Default)]
 pub struct SavePlan {
     pub deleted: Vec<bool>,
     pub patched: FxHashMap<u32, Vec<Value>>,
+    /// New records, written after the last one of the file.
+    pub added: Vec<Added>,
+    /// How many property values change, counted per element.
+    pub props_changed: usize,
     pub warnings: Vec<String>,
 }
 
@@ -93,7 +115,9 @@ pub fn plan(m: &Model, edits: &[Edit]) -> Result<SavePlan, String> {
         st.delete(t);
     }
     st.run()?;
-    Ok(st.plan)
+    let mut plan = st.plan;
+    crate::props::apply(m, edits, &mut plan)?;
+    Ok(plan)
 }
 
 /// The records to delete, minus those that must stay: the project, and spatial containers
@@ -580,7 +604,24 @@ pub fn write(
             progress(i as f32 / n.max(1) as f32);
         }
     }
-    out.write_all(&data[prev_end..])?;
+    let rest = &data[prev_end..];
+    let newline: &[u8] = if rest.starts_with(b"\r\n") {
+        b"\r\n"
+    } else {
+        b"\n"
+    };
+    for a in &plan.added {
+        buf.clear();
+        buf.extend_from_slice(newline);
+        buf.push(b'#');
+        buf.extend_from_slice(a.id.to_string().as_bytes());
+        buf.push(b'=');
+        buf.extend_from_slice(a.class.as_bytes());
+        write_list(&a.params, &mut buf);
+        buf.push(b';');
+        out.write_all(&buf)?;
+    }
+    out.write_all(rest)?;
     progress(1.0);
     Ok(())
 }

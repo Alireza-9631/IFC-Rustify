@@ -564,10 +564,7 @@ impl Model {
             match self.type_name(r) {
                 "IFCRELDEFINESBYPROPERTIES" => {
                     if let Some(d) = self.attr(r, "RelatingPropertyDefinition") {
-                        let ids: Vec<u64> = match d {
-                            Value::List(l) => l.iter().filter_map(|v| v.as_ref_id()).collect(),
-                            v => v.as_ref_id().into_iter().collect(),
-                        };
+                        let ids = step::ref_ids(&d);
                         defs.extend(
                             ids.into_iter()
                                 .filter_map(|id| self.idx_of(id))
@@ -627,7 +624,12 @@ impl Model {
                 let Ok(pp) = self.params(pi) else { continue };
                 let pname = pp.first().and_then(|v| v.as_str()).unwrap_or_default();
                 let val = self.property_value_text(pi, &pp);
-                props.push((pname, val));
+                props.push(Prop {
+                    rec: pi,
+                    name: pname,
+                    value: val,
+                    edited: false,
+                });
             }
             out.push(PropertySet {
                 rec: d,
@@ -663,7 +665,10 @@ impl Model {
             "TimeValue",
             "NumberValue",
         ])
-        .unwrap_or_else(|| self.class_name(self.recs[idx as usize].ty).to_string())
+        .unwrap_or_else(|| match self.type_name(idx) {
+            "IFCPROPERTYSINGLEVALUE" => String::new(),
+            _ => self.class_name(self.recs[idx as usize].ty).to_string(),
+        })
     }
 }
 
@@ -673,5 +678,14 @@ pub struct PropertySet {
     pub name: String,
     pub class: String,
     pub from_type: bool,
-    pub props: Vec<(String, String)>,
+    pub props: Vec<Prop>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Prop {
+    pub rec: u32,
+    pub name: String,
+    pub value: String,
+    /// The value comes from an edit that is not saved yet.
+    pub edited: bool,
 }

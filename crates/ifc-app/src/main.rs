@@ -159,6 +159,19 @@ impl FindRow {
 /// Attribute types offered for text editing.
 const TEXT_TYPES: &[&str] = &["IfcLabel", "IfcText", "IfcIdentifier"];
 
+/// The window that edits a property.
+struct PropDialog {
+    pset: String,
+    name: String,
+    /// What the clicked element has: the value as saved (it tells the type) and as shown.
+    old: Value,
+    shown: String,
+    text: String,
+    error: String,
+    /// The text field still needs the keyboard focus.
+    fresh: bool,
+}
+
 struct App {
     ctx: egui::Context,
     tx: mpsc::Sender<Msg>,
@@ -197,6 +210,7 @@ struct App {
     edit_attr: String,
     edit_value: String,
     edit_for: Option<(u32, String)>,
+    prop_dialog: Option<PropDialog>,
     guid_dialog: bool,
     guid_text: String,
     about: bool,
@@ -265,6 +279,7 @@ impl App {
             edit_attr: "Tag".into(),
             edit_value: String::new(),
             edit_for: None,
+            prop_dialog: None,
             guid_dialog: false,
             guid_text: String::new(),
             about: false,
@@ -312,6 +327,7 @@ impl App {
             v.clear();
         }
         self.edits.clear();
+        self.prop_dialog = None;
         self.edits_changed();
         self.selected.clear();
         self.focus = None;
@@ -358,10 +374,12 @@ impl App {
                         );
                     }
                 }
+                Edit::SetProp { .. } => {}
             }
         }
         self.filter_dirty = true;
         self.edit_for = None;
+        self.focus_psets = None;
         let Some(m) = self.model.clone() else { return };
         if self.edits.is_empty() {
             self.plan = None;
@@ -1091,7 +1109,11 @@ impl App {
             .as_ref()
             .map(|(_, ps)| {
                 ps.iter()
-                    .flat_map(|p| p.props.iter().map(move |(n, _)| format!("{}.{n}", p.name)))
+                    .flat_map(|p| {
+                        p.props
+                            .iter()
+                            .map(move |q| format!("{}.{}", p.name, q.name))
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -1336,6 +1358,12 @@ impl App {
                         fmt_n(targets.len())
                     )
                 }
+                Edit::SetProp { targets, name, .. } => {
+                    format!(
+                        "Undid setting {name} on {} element(s).",
+                        fmt_n(targets.len())
+                    )
+                }
             };
             self.edits_changed();
         }
@@ -1409,6 +1437,112 @@ impl App {
             fmt_n(n)
         );
         self.edits_changed();
+    }
+
+    /// Sets the property of the dialog on the selected elements. None makes it empty.
+    fn apply_prop(&mut self, d: &PropDialog, value: Option<&str>) -> Result<(), String> {
+        let Some(m) = self.model.clone() else {
+            return Ok(());
+        };
+        if let Some(v) = value {
+            ifc_core::props::convert(&d.old, None, v)?;
+        }
+        let mut targets: Vec<u32> = self
+            .selected
+            .iter()
+            .map(|&i| m.products[i as usize].rec)
+            .collect();
+        targets.sort_unstable();
+        if targets.is_empty() {
+            return Err("No element is selected.".into());
+        }
+        let n = targets.len();
+        self.edits
+            .push(Edit::set_prop(&m, targets, &d.pset, &d.name, value));
+        self.status = format!(
+            "Set {} on {} selected element(s). Nothing is written until you save.",
+            d.name,
+            fmt_n(n)
+        );
+        self.edits_changed();
+        Ok(())
+    }
+
+    fn prop_window(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.prop_dialog.take() else {
+            return;
+        };
+        let mut open = true;
+        let mut value: Option<Option<String>> = None;
+        egui::Window::new("Edit property")
+            .open(&mut open)
+            .default_pos(ctx.content_rect().center() - egui::vec2(200.0, 100.0))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_width(380.0);
+                ui.strong(&d.name);
+                ui.weak(&d.pset);
+                ui.label(if d.shown.is_empty() {
+                    "Now: (empty)".to_string()
+                } else {
+                    format!("Now: {}", d.shown)
+                });
+                ui.add_space(4.0);
+                let kind = match &d.old {
+                    Value::Typed(t, v) => Some((t.as_str(), &**v)),
+                    _ => None,
+                };
+                if let Some((ty, Value::Enum(_))) = kind {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut d.text, "T".into(), "True");
+                        ui.selectable_value(&mut d.text, "F".into(), "False");
+                        if ty == "IFCLOGICAL" {
+                            ui.selectable_value(&mut d.text, "U".into(), "Unknown");
+                        }
+                    });
+                } else {
+                    let r = ui
+                        .add(egui::TextEdit::singleline(&mut d.text).desired_width(f32::INFINITY));
+                    if std::mem::take(&mut d.fresh) {
+                        r.request_focus();
+                    }
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        value = Some(Some(d.text.clone()));
+                    }
+                }
+                if !d.error.is_empty() {
+                    ui.colored_label(ui.visuals().error_fg_color, &d.error);
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let n = self.selected.len();
+                    if ui
+                        .button(format!("Apply to {} selected", fmt_n(n)))
+                        .on_hover_text("Selected elements without this property are skipped")
+                        .clicked()
+                    {
+                        value = Some(Some(d.text.clone()));
+                    }
+                    if ui
+                        .button("Make empty")
+                        .on_hover_text("Remove the value, keep the property")
+                        .clicked()
+                    {
+                        value = Some(None);
+                    }
+                });
+                ui.weak("Only selected elements change, even if others share this property set.");
+            });
+        if let Some(v) = value {
+            match self.apply_prop(&d, v.as_deref()) {
+                Ok(()) => return,
+                Err(e) => d.error = e,
+            }
+        }
+        if open && !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.prop_dialog = Some(d);
+        }
     }
 
     // ----- UI --------------------------------------------------------------------------------
@@ -1841,6 +1975,7 @@ impl App {
         }
 
         let mut quick: Option<(String, Op, String, FindAction)> = None;
+        let mut edit: Option<PropDialog> = None;
         egui::ScrollArea::vertical()
             .id_salt("props")
             .show(ui, |ui| {
@@ -1899,7 +2034,8 @@ impl App {
                             });
                     });
                 if self.focus_psets.as_ref().map(|(r, _)| *r) != Some(rec) {
-                    self.focus_psets = Some((rec, m.property_sets(rec)));
+                    self.focus_psets =
+                        Some((rec, ifc_core::pending_property_sets(&m, rec, &self.edits)));
                 }
                 if let Some((_, psets)) = &self.focus_psets {
                     for (k, ps) in psets.iter().enumerate() {
@@ -1920,21 +2056,44 @@ impl App {
                                     .num_columns(2)
                                     .striped(true)
                                     .show(ui, |ui| {
-                                        for (n, v) in &ps.props {
+                                        for p in &ps.props {
+                                            let (n, v) = (&p.name, &p.value);
+                                            let old = ifc_core::props::single_value(&m, p.rec);
+                                            let shown = if p.edited {
+                                                format!("{v}  (edited)")
+                                            } else {
+                                                v.clone()
+                                            };
                                             let field = if ps.name.is_empty() {
                                                 n.clone()
                                             } else {
                                                 format!("{}.{n}", ps.name)
                                             };
-                                            let r1 = ui.label(n);
+                                            let r1 = ui.add(
+                                                egui::Label::new(n)
+                                                    .selectable(false)
+                                                    .sense(egui::Sense::click()),
+                                            );
                                             let r2 = ui.add(
-                                                egui::Label::new(v)
+                                                egui::Label::new(shown)
                                                     .wrap()
                                                     .sense(egui::Sense::click()),
                                             );
                                             let mut chosen = None;
+                                            // (An empty value has nothing to click.)
+                                            let mut start =
+                                                r1.double_clicked() || r2.double_clicked();
                                             for r in [r1, r2] {
                                                 r.context_menu(|ui| {
+                                                    if old.is_some()
+                                                        && ui.button("Edit value…").clicked()
+                                                    {
+                                                        start = true;
+                                                        ui.close();
+                                                    }
+                                                    if old.is_some() {
+                                                        ui.separator();
+                                                    }
                                                     if let Some(a) = find_menu(ui, &field, v) {
                                                         chosen = Some(a);
                                                     }
@@ -1943,6 +2102,17 @@ impl App {
                                             if let Some(a) = chosen {
                                                 quick = Some((field.clone(), a.0, v.clone(), a.1));
                                             }
+                                            if let (true, Some(old)) = (start, old) {
+                                                edit = Some(PropDialog {
+                                                    pset: ps.name.clone(),
+                                                    name: n.clone(),
+                                                    old,
+                                                    shown: v.clone(),
+                                                    text: v.clone(),
+                                                    error: String::new(),
+                                                    fresh: true,
+                                                });
+                                            }
                                             ui.end_row();
                                         }
                                     });
@@ -1950,13 +2120,20 @@ impl App {
                     }
                 }
             });
-        ui.weak("Right-click a value to find elements with the same value.");
+        ui.weak("Double-click a property to edit it; right-click to find the same value.");
+        if !self.edits.is_empty() {
+            ui.weak("Searches use the values in the file, not unsaved changes.");
+        }
+        if edit.is_some() {
+            self.prop_dialog = edit;
+        }
         if let Some((field, op, value, action)) = quick {
             self.quick_find(&field, op, &value, action);
         }
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
+        self.prop_window(ctx);
         if self.guid_dialog {
             let mut open = true;
             let mut go = false;
