@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 
+mod smooth;
 mod viewer;
 use viewer::{GpuScene, ViewEvent, Viewer};
 

@@ -69,7 +69,7 @@ pub struct Geometry {
 pub const NO_COLOR: u32 = u32::MAX;
 
 /// Largest gap between a true circle and its polygon, in metres.
-const CIRCLE_TOLERANCE_M: f64 = 0.001;
+const CIRCLE_TOLERANCE_M: f64 = 0.0003;
 
 /// Sides for a full circle of radius `r` (model units, `unit` metres each): small circles
 /// get few sides, large pipes enough to look round.
@@ -80,7 +80,7 @@ fn circle_segments(r: f64, unit: f64) -> usize {
         return 16;
     }
     let half_angle = (1.0 - tol / r).clamp(-1.0, 1.0).acos();
-    ((std::f64::consts::PI / half_angle).ceil() as usize).clamp(16, 96)
+    ((std::f64::consts::PI / half_angle).ceil() as usize).clamp(16, 180)
 }
 
 /// Products that never get geometry.

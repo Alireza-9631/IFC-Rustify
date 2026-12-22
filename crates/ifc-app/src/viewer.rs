@@ -1,11 +1,13 @@
 //! 3D viewer: uploads IFC geometry to the GPU, renders it into a texture shown by egui, and
 //! picks elements by rendering element ids.
 
+use crate::smooth::smooth;
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 use glam::{Mat4, Vec3, Vec4};
 use ifc_core::geometry::Geometry;
 use ifc_core::section;
+use rayon::prelude::*;
 use std::sync::{mpsc, Arc};
 use wgpu::util::DeviceExt;
 
@@ -39,6 +41,14 @@ const MAX_CUT_VERTICES: usize = 2 << 20;
 struct Vertex {
     p: [f32; 3],
     id: u32,
+    dir: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct SharedVertex {
+    p: [f32; 3],
+    dir: u32,
 }
 
 #[repr(C)]
@@ -78,7 +88,25 @@ struct VOut {
     @invariant @builtin(position) pos: vec4<f32>,
     @location(0) world: vec3<f32>,
     @location(1) @interpolate(flat) id: u32,
+    // Direction of a round surface; zero on flat ones.
+    @location(2) normal: vec3<f32>,
 };
+
+// See `pack` in smooth.rs.
+fn direction(d: u32) -> vec3<f32> {
+    if (d == 0x80008000u) { return vec3<f32>(0.0); }
+    let q = unpack2x16snorm(d);
+    let z = 1.0 - abs(q.x) - abs(q.y);
+    let t = max(-z, 0.0);
+    return normalize(vec3<f32>(q.x - select(-t, t, q.x >= 0.0), q.y - select(-t, t, q.y >= 0.0), z));
+}
+
+// Directions turn along with a copy, also a mirrored or stretched one.
+fn turned(n: vec3<f32>, r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>) -> vec3<f32> {
+    if (dot(n, n) < 0.5) { return n; }
+    return normalize(vec3<f32>(dot(cross(r1.xyz, r2.xyz), n), dot(cross(r2.xyz, r0.xyz), n),
+                               dot(cross(r0.xyz, r1.xyz), n)));
+}
 
 // The elements a pipeline draws.
 const ALL = 0u;
@@ -109,31 +137,43 @@ fn placed(p: vec3<f32>, r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>) -> vec3<f32
     return vec3<f32>(dot(r0, q), dot(r1, q), dot(r2, q));
 }
 
-@vertex fn vs_inline(@location(0) p: vec3<f32>, @location(1) id: u32) -> VOut {
-    return finish(p, id, OPAQUE);
+@vertex fn vs_inline(@location(0) p: vec3<f32>, @location(1) id: u32, @location(5) d: u32) -> VOut {
+    var o = finish(p, id, OPAQUE);
+    o.normal = direction(d);
+    return o;
 }
 
 @vertex fn vs_inst(@location(0) p: vec3<f32>, @location(1) r0: vec4<f32>, @location(2) r1: vec4<f32>,
-                   @location(3) r2: vec4<f32>, @location(4) id: u32) -> VOut {
-    return finish(placed(p, r0, r1, r2), id, OPAQUE);
+                   @location(3) r2: vec4<f32>, @location(4) id: u32, @location(5) d: u32) -> VOut {
+    var o = finish(placed(p, r0, r1, r2), id, OPAQUE);
+    o.normal = turned(direction(d), r0, r1, r2);
+    return o;
 }
 
-@vertex fn vs_inline_clear(@location(0) p: vec3<f32>, @location(1) id: u32) -> VOut {
-    return finish(p, id, CLEAR);
+@vertex fn vs_inline_clear(@location(0) p: vec3<f32>, @location(1) id: u32, @location(5) d: u32) -> VOut {
+    var o = finish(p, id, CLEAR);
+    o.normal = direction(d);
+    return o;
 }
 
 @vertex fn vs_inst_clear(@location(0) p: vec3<f32>, @location(1) r0: vec4<f32>, @location(2) r1: vec4<f32>,
-                   @location(3) r2: vec4<f32>, @location(4) id: u32) -> VOut {
-    return finish(placed(p, r0, r1, r2), id, CLEAR);
+                   @location(3) r2: vec4<f32>, @location(4) id: u32, @location(5) d: u32) -> VOut {
+    var o = finish(placed(p, r0, r1, r2), id, CLEAR);
+    o.normal = turned(direction(d), r0, r1, r2);
+    return o;
 }
 
-@vertex fn vs_inline_id(@location(0) p: vec3<f32>, @location(1) id: u32) -> VOut {
-    return finish(p, id, IDS);
+@vertex fn vs_inline_id(@location(0) p: vec3<f32>, @location(1) id: u32, @location(5) d: u32) -> VOut {
+    var o = finish(p, id, IDS);
+    o.normal = direction(d);
+    return o;
 }
 
 @vertex fn vs_inst_id(@location(0) p: vec3<f32>, @location(1) r0: vec4<f32>, @location(2) r1: vec4<f32>,
-                   @location(3) r2: vec4<f32>, @location(4) id: u32) -> VOut {
-    return finish(placed(p, r0, r1, r2), id, IDS);
+                   @location(3) r2: vec4<f32>, @location(4) id: u32, @location(5) d: u32) -> VOut {
+    var o = finish(placed(p, r0, r1, r2), id, IDS);
+    o.normal = turned(direction(d), r0, r1, r2);
+    return o;
 }
 
 // How much of an element's colour covers what is behind it. 1: faded; else 1/64ths of transparency.
@@ -158,7 +198,12 @@ fn cover(s: u32) -> f32 {
 }
 
 fn shade(i: VOut) -> vec4<f32> {
-    let n = normalize(cross(dpdx(i.world), dpdy(i.world)));
+    var n = normalize(cross(dpdx(i.world), dpdy(i.world)));
+    if (dot(i.normal, i.normal) > 0.1) {
+        // Never facing away from the side of the triangle that is seen.
+        let r = normalize(i.normal);
+        n = select(-r, r, dot(r, n) >= 0.0);
+    }
     let v = normalize(g.eye.xyz - i.world);
     let s = state[i.id];
     var c = vec3<f32>(f32(s & 255u), f32((s >> 8u) & 255u), f32((s >> 16u) & 255u)) / 255.0;
@@ -316,24 +361,30 @@ impl GpuScene {
             verts.clear();
             idx.clear();
         };
-        for (pi, mesh) in &g.inline {
-            if verts.len() + mesh.positions.len() > MAX_CHUNK_VERTICES {
-                flush(&mut verts, &mut idx, &mut inline);
+        // Points within a tenth of a millimetre are the same.
+        let grid = (1e-4 / g.unit.max(1e-9)) as f32;
+        for some in g.inline.chunks(8192) {
+            let round: Vec<_> = some.par_iter().map(|(_, m)| smooth(m, grid)).collect();
+            for ((pi, _), (v, i)) in some.iter().zip(round) {
+                if verts.len() + v.len() > MAX_CHUNK_VERTICES {
+                    flush(&mut verts, &mut idx, &mut inline);
+                }
+                let base = verts.len() as u32;
+                verts.extend(v.into_iter().map(|(p, dir)| Vertex { p, id: *pi, dir }));
+                idx.extend(i.into_iter().map(|i| base + i));
             }
-            let base = verts.len() as u32;
-            verts.extend(mesh.positions.iter().map(|p| Vertex { p: *p, id: *pi }));
-            idx.extend(mesh.indices.iter().map(|i| base + i));
         }
         flush(&mut verts, &mut idx, &mut inline);
 
         // Shared meshes in one buffer pair.
-        let mut sv: Vec<[f32; 3]> = Vec::new();
+        let mut sv: Vec<SharedVertex> = Vec::new();
         let mut si: Vec<u32> = Vec::new();
         let mut shared = Vec::with_capacity(g.shared.len());
-        for m in &g.shared {
-            shared.push((si.len() as u32, m.indices.len() as u32, sv.len() as i32));
-            sv.extend_from_slice(&m.positions);
-            si.extend_from_slice(&m.indices);
+        let round: Vec<_> = g.shared.par_iter().map(|m| smooth(m, grid)).collect();
+        for (v, i) in round {
+            shared.push((si.len() as u32, i.len() as u32, sv.len() as i32));
+            sv.extend(v.into_iter().map(|(p, dir)| SharedVertex { p, dir }));
+            si.extend(i);
         }
         let (shared_vb, shared_ib) = if si.is_empty() {
             (None, None)
@@ -689,14 +740,14 @@ impl Viewer {
             immediate_size: 0,
         });
         let inline_layout = wgpu::VertexBufferLayout {
-            array_stride: 16,
+            array_stride: 20,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32],
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 5 => Uint32],
         };
         let shared_layout = wgpu::VertexBufferLayout {
-            array_stride: 12,
+            array_stride: 16,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 5 => Uint32],
         };
         let inst_layout = wgpu::VertexBufferLayout {
             array_stride: 64,
