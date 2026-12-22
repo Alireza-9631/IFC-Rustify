@@ -7,6 +7,7 @@ pub mod model;
 pub mod props;
 pub mod query;
 pub mod schema;
+pub mod section;
 pub mod step;
 
 pub use edit::{plan, save_as, Edit, SavePlan};

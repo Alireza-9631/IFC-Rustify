@@ -5,7 +5,8 @@ use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 use glam::{Mat4, Vec3, Vec4};
 use ifc_core::geometry::Geometry;
-use std::sync::Arc;
+use ifc_core::section;
+use std::sync::{mpsc, Arc};
 use wgpu::util::DeviceExt;
 
 const MSAA: u32 = 4;
@@ -16,6 +17,10 @@ const MAX_CHUNK_INSTANCES: usize = 1 << 20;
 
 pub const HIDDEN: u32 = 1 << 24;
 pub const SELECTED: u32 = 1 << 25;
+
+/// Section planes that can be on at the same time.
+pub const MAX_PLANES: usize = 4;
+const MAX_CUT_VERTICES: usize = 2 << 20;
 
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
@@ -38,10 +43,22 @@ struct Globals {
     view_proj: [[f32; 4]; 4],
     eye: [f32; 4],
     sel: [f32; 4],
+    /// Section planes: what is above `xyz · p = w` is cut away.
+    planes: [[f32; 4]; MAX_PLANES],
+}
+
+/// A point of a cut surface or its outline.
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct CutVertex {
+    p: [f32; 3],
+    id: u32,
+    /// Bits 0-7: drawing order (small surfaces over large ones); bits 8-: plane.
+    tag: u32,
 }
 
 const SHADER: &str = r#"
-struct Globals { view_proj: mat4x4<f32>, eye: vec4<f32>, sel: vec4<f32> };
+struct Globals { view_proj: mat4x4<f32>, eye: vec4<f32>, sel: vec4<f32>, planes: array<vec4<f32>, 4> };
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var<storage, read> state: array<u32>;
 
@@ -73,7 +90,7 @@ fn finish(w: vec3<f32>, id: u32) -> VOut {
     return finish(vec3<f32>(dot(r0, q), dot(r1, q), dot(r2, q)), id);
 }
 
-@fragment fn fs_color(i: VOut) -> @location(0) vec4<f32> {
+fn shade(i: VOut) -> vec4<f32> {
     let n = normalize(cross(dpdx(i.world), dpdy(i.world)));
     let v = normalize(g.eye.xyz - i.world);
     let s = state[i.id];
@@ -88,8 +105,81 @@ fn finish(w: vec3<f32>, id: u32) -> VOut {
     return vec4<f32>(c, 1.0);
 }
 
+@fragment fn fs_color(i: VOut) -> @location(0) vec4<f32> {
+    return shade(i);
+}
+
 @fragment fn fs_id(i: VOut) -> @location(0) u32 {
     return i.id + 1u;
+}
+
+// Is the point cut away by a section plane other than `own`?
+fn cut_away(w: vec3<f32>, own: u32) -> bool {
+    for (var k = 0u; k < 4u; k++) {
+        if (k != own && dot(g.planes[k].xyz, w) > g.planes[k].w) {
+            return true;
+        }
+    }
+    return false;
+}
+
+@fragment fn fs_color_cut(i: VOut) -> @location(0) vec4<f32> {
+    let c = shade(i);
+    if (cut_away(i.world, 9u)) { discard; }
+    return c;
+}
+
+@fragment fn fs_id_cut(i: VOut) -> @location(0) u32 {
+    if (cut_away(i.world, 9u)) { discard; }
+    return i.id + 1u;
+}
+
+// Cut surfaces and their outlines.
+struct COut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) @interpolate(flat) id: u32,
+    @location(2) @interpolate(flat) plane: u32,
+};
+
+fn on_plane(p: vec3<f32>, id: u32, tag: u32, lift: f32) -> COut {
+    let v = finish(p, id);
+    var o: COut;
+    o.pos = v.pos;
+    // Surfaces in the same plane overlap where bodies do: the smaller one is drawn in front.
+    o.pos.z = o.pos.z * (1.0 + f32(tag & 255u) * 3e-6 + lift);
+    o.world = p;
+    o.id = id;
+    o.plane = tag >> 8u;
+    return o;
+}
+
+@vertex fn vs_cap(@location(0) p: vec3<f32>, @location(1) id: u32, @location(2) tag: u32) -> COut {
+    return on_plane(p, id, tag, 0.0);
+}
+
+@vertex fn vs_line(@location(0) p: vec3<f32>, @location(1) id: u32, @location(2) tag: u32) -> COut {
+    return on_plane(p, id, tag, 2e-4);
+}
+
+@fragment fn fs_cap(i: COut) -> @location(0) vec4<f32> {
+    if (cut_away(i.world, i.plane)) { discard; }
+    let s = state[i.id];
+    var c = vec3<f32>(f32(s & 255u), f32((s >> 8u) & 255u), f32((s >> 16u) & 255u)) / 255.0;
+    if ((s & 0x2000000u) != 0u) {
+        c = mix(c, g.sel.rgb, 0.7);
+    }
+    return vec4<f32>(c, 1.0);
+}
+
+@fragment fn fs_cap_id(i: COut) -> @location(0) u32 {
+    if (cut_away(i.world, i.plane)) { discard; }
+    return i.id + 1u;
+}
+
+@fragment fn fs_line(i: COut) -> @location(0) vec4<f32> {
+    if (cut_away(i.world, i.plane)) { discard; }
+    return vec4<f32>(0.05, 0.05, 0.06, 1.0);
 }
 "#;
 
@@ -103,6 +193,8 @@ pub struct GpuScene {
     instance_bufs: Vec<wgpu::Buffer>,
     /// (instance buffer, shared mesh, first instance, count)
     instance_draws: Vec<(u32, u32, u32, u32)>,
+    /// Kept in memory for cutting and for finding points.
+    pub geometry: Arc<Geometry>,
     pub product_bounds: Vec<[f32; 6]>,
     pub bounds: [f32; 6],
     pub triangles: usize,
@@ -219,12 +311,13 @@ impl GpuScene {
             shared,
             instance_bufs,
             instance_draws,
-            product_bounds: g.product_bounds,
+            product_bounds: g.product_bounds.clone(),
             bounds: g.bounds,
             triangles: g.triangles,
             products_with_geometry: g.products_with_geometry,
-            unsupported: g.unsupported,
+            unsupported: g.unsupported.clone(),
             seconds: g.seconds,
+            geometry: Arc::new(g),
         }
     }
 }
@@ -301,6 +394,8 @@ pub enum ViewEvent {
     Picked {
         product: Option<u32>,
         add: bool,
+        /// Where, in normalised device coordinates.
+        at: [f32; 2],
     },
     /// A box drawn in box-select mode. `rect` is in normalised device coordinates
     /// (x0, y0, x1, y1 with x0 < x1, y0 < y1). `window`: dragged left to right, select only what
@@ -314,7 +409,40 @@ pub enum ViewEvent {
     },
 }
 
+/// A section plane: what is above `normal · p = pos` is cut away.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Plane {
+    pub normal: [f64; 3],
+    pub pos: f64,
+}
+
+/// The cut surfaces of one plane on the GPU: (triangles, corners, lines, line ends).
+struct CutBuffers {
+    plane: Plane,
+    parts: Vec<(wgpu::Buffer, u32, wgpu::Buffer, u32)>,
+}
+
+#[derive(Default)]
+struct Slot {
+    plane: Option<Plane>,
+    /// The plane being computed.
+    pending: Option<Plane>,
+    cut: Option<CutBuffers>,
+}
+
 pub struct Viewer {
+    slots: [Slot; MAX_PLANES],
+    /// Counts scenes, to drop cuts of an earlier one.
+    scene_no: u64,
+    cut_tx: mpsc::Sender<(u64, usize, CutBuffers)>,
+    cut_rx: mpsc::Receiver<(u64, usize, CutBuffers)>,
+    color_inline_cut: wgpu::RenderPipeline,
+    color_inst_cut: wgpu::RenderPipeline,
+    id_inline_cut: wgpu::RenderPipeline,
+    id_inst_cut: wgpu::RenderPipeline,
+    cap: wgpu::RenderPipeline,
+    cap_id: wgpu::RenderPipeline,
+    cap_line: wgpu::RenderPipeline,
     device: wgpu::Device,
     queue: wgpu::Queue,
     renderer: Arc<egui::mutex::RwLock<egui_wgpu::Renderer>>,
@@ -394,7 +522,8 @@ impl Viewer {
                     buffers: &[Option<wgpu::VertexBufferLayout>],
                     fs: &str,
                     format: wgpu::TextureFormat,
-                    samples: u32| {
+                    samples: u32,
+                    topology: wgpu::PrimitiveTopology| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(fs),
                 layout: Some(&layout),
@@ -405,6 +534,7 @@ impl Viewer {
                     buffers,
                 },
                 primitive: wgpu::PrimitiveState {
+                    topology,
                     cull_mode: None,
                     ..Default::default()
                 },
@@ -433,33 +563,35 @@ impl Viewer {
                 cache: None,
             })
         };
-        let color_inline = make(
-            "vs_inline",
-            &[Some(inline_layout.clone())],
-            "fs_color",
+        let id_format = wgpu::TextureFormat::R32Uint;
+        let tri = wgpu::PrimitiveTopology::TriangleList;
+        let inline = [Some(inline_layout)];
+        let inst = [Some(shared_layout), Some(inst_layout)];
+        let cut = [Some(wgpu::VertexBufferLayout {
+            array_stride: 20,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Uint32],
+        })];
+        let color = |vs, buffers, fs| make(vs, buffers, fs, COLOR_FORMAT, MSAA, tri);
+        let ids = |vs, buffers, fs| make(vs, buffers, fs, id_format, 1, tri);
+        let color_inline = color("vs_inline", &inline, "fs_color");
+        let color_inst = color("vs_inst", &inst, "fs_color");
+        let id_inline = ids("vs_inline", &inline, "fs_id");
+        let id_inst = ids("vs_inst", &inst, "fs_id");
+        // Separate ones for sections: discarding fragments slows the GPU down.
+        let color_inline_cut = color("vs_inline", &inline, "fs_color_cut");
+        let color_inst_cut = color("vs_inst", &inst, "fs_color_cut");
+        let id_inline_cut = ids("vs_inline", &inline, "fs_id_cut");
+        let id_inst_cut = ids("vs_inst", &inst, "fs_id_cut");
+        let cap = color("vs_cap", &cut, "fs_cap");
+        let cap_id = ids("vs_cap", &cut, "fs_cap_id");
+        let cap_line = make(
+            "vs_line",
+            &cut,
+            "fs_line",
             COLOR_FORMAT,
             MSAA,
-        );
-        let color_inst = make(
-            "vs_inst",
-            &[Some(shared_layout.clone()), Some(inst_layout.clone())],
-            "fs_color",
-            COLOR_FORMAT,
-            MSAA,
-        );
-        let id_inline = make(
-            "vs_inline",
-            &[Some(inline_layout)],
-            "fs_id",
-            wgpu::TextureFormat::R32Uint,
-            1,
-        );
-        let id_inst = make(
-            "vs_inst",
-            &[Some(shared_layout), Some(inst_layout)],
-            "fs_id",
-            wgpu::TextureFormat::R32Uint,
-            1,
+            wgpu::PrimitiveTopology::LineList,
         );
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals"),
@@ -467,7 +599,19 @@ impl Viewer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let (cut_tx, cut_rx) = mpsc::channel();
         Viewer {
+            slots: Default::default(),
+            scene_no: 0,
+            cut_tx,
+            cut_rx,
+            color_inline_cut,
+            color_inst_cut,
+            id_inline_cut,
+            id_inst_cut,
+            cap,
+            cap_id,
+            cap_line,
             device,
             queue: rs.queue.clone(),
             renderer: rs.renderer.clone(),
@@ -497,6 +641,8 @@ impl Viewer {
     pub fn set_scene(&mut self, scene: GpuScene) {
         self.camera.fit(scene.bounds);
         self.scene = Some(scene);
+        self.scene_no += 1;
+        self.slots = Default::default();
         self.dirty = true;
     }
 
@@ -510,8 +656,103 @@ impl Viewer {
         self.light_background
     }
 
+    /// Sets the section planes (None: off).
+    pub fn set_planes(&mut self, planes: [Option<Plane>; MAX_PLANES]) {
+        for (s, p) in self.slots.iter_mut().zip(planes) {
+            if s.plane != p {
+                s.plane = p;
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn sectioned(&self) -> bool {
+        self.slots.iter().any(|s| s.plane.is_some())
+    }
+
+    /// Tells whether a box is entirely cut away.
+    pub fn cut_away(&self) -> impl Fn(&[f32; 6]) -> bool + Sync {
+        let planes: Vec<Plane> = self.slots.iter().filter_map(|s| s.plane).collect();
+        move |b| {
+            planes
+                .iter()
+                .any(|p| section::side(b, p.normal, p.pos) == Some(true))
+        }
+    }
+
+    /// Takes finished cut surfaces, and starts computing those that are missing. Each plane has
+    /// one computation at a time; while a plane moves, the newest position is next.
+    fn update_cuts(&mut self, ctx: &egui::Context) {
+        while let Ok((no, k, cut)) = self.cut_rx.try_recv() {
+            if no == self.scene_no {
+                self.slots[k].pending = None;
+                self.slots[k].cut = Some(cut);
+                self.dirty = true;
+            }
+        }
+        let Some(scene) = &self.scene else { return };
+        for (k, s) in self.slots.iter_mut().enumerate() {
+            let Some(plane) = s.plane else {
+                s.cut = None;
+                continue;
+            };
+            if s.pending.is_some() || s.cut.as_ref().is_some_and(|c| c.plane == plane) {
+                continue;
+            }
+            s.pending = Some(plane);
+            let (g, device) = (scene.geometry.clone(), self.device.clone());
+            let (tx, ctx, no) = (self.cut_tx.clone(), ctx.clone(), self.scene_no);
+            std::thread::spawn(move || {
+                let cuts = section::cut(&g, plane.normal, plane.pos);
+                tx.send((no, k, CutBuffers::new(&device, plane, k, &cuts)))
+                    .ok();
+                ctx.request_repaint();
+            });
+        }
+    }
+
+    /// Looks straight at a section plane.
+    pub fn look_along(&mut self, normal: [f64; 3]) {
+        let n = normal.map(|x| x as f32);
+        self.camera.pitch = n[2].clamp(-1.0, 1.0).asin().clamp(-1.55, 1.55);
+        self.camera.yaw = if n[2].abs() > 0.99 {
+            // From above or below, with +Y up.
+            -std::f32::consts::FRAC_PI_2
+        } else {
+            n[1].atan2(n[0])
+        };
+        self.dirty = true;
+    }
+
+    /// The point of a product's visible surface at a position on the screen (normalised device
+    /// coordinates), and the direction the surface faces there.
+    pub fn surface_at(&self, product: u32, at: [f32; 2]) -> Option<([f64; 3], [f64; 3])> {
+        let (scene, t) = (self.scene.as_ref()?, self.targets.as_ref()?);
+        let eye = self.camera.eye();
+        let (right, up) = self.camera.basis();
+        let h = (self.camera.fov * 0.5).tan();
+        let w = h * t.size[0] as f32 / t.size[1] as f32;
+        let fwd = (self.camera.target - eye).normalize();
+        let dir = (fwd + right * (at[0] * w) + up * (at[1] * h)).normalize();
+        let from = eye.as_dvec3().to_array();
+        section::raycast(
+            &scene.geometry,
+            product,
+            from,
+            dir.as_dvec3().to_array(),
+            |p| {
+                self.slots.iter().filter_map(|s| s.plane).all(|c| {
+                    c.normal.iter().zip(p).map(|(a, b)| a * b).sum::<f64>()
+                        <= c.pos + slack(scene.bounds)
+                })
+            },
+        )
+    }
+
     pub fn clear(&mut self) {
         self.scene = None;
+        self.scene_no += 1;
+        self.slots = Default::default();
         self.state_buf = None;
         self.bind_group = None;
         self.dirty = true;
@@ -628,10 +869,21 @@ impl Viewer {
     }
 
     fn write_globals(&self, aspect: f32) {
+        // A plane that cuts nothing: 0 > 1 is never true.
+        let mut planes = [[0.0, 0.0, 0.0, 1.0]; MAX_PLANES];
+        let slack = self.scene.as_ref().map_or(0.0, |s| slack(s.bounds));
+        for (g, s) in planes.iter_mut().zip(&self.slots) {
+            if let Some(p) = s.plane {
+                let n = p.normal.map(|x| x as f32);
+                // Faces exactly in the plane stay.
+                *g = [n[0], n[1], n[2], (p.pos + slack) as f32];
+            }
+        }
         let g = Globals {
             view_proj: self.camera.view_proj(aspect).to_cols_array_2d(),
             eye: self.camera.eye().extend(1.0).to_array(),
             sel: [0.15, 0.55, 1.0, 1.0],
+            planes,
         };
         self.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
@@ -665,6 +917,30 @@ impl Viewer {
                 }
                 let (fi, ic, bv) = scene.shared[s as usize];
                 pass.draw_indexed(fi..fi + ic, bv, first..first + count);
+            }
+        }
+    }
+
+    /// Draws the cut surfaces, or their outlines. Those of an earlier plane position are left out.
+    fn draw_cuts<'p>(
+        &'p self,
+        pass: &mut wgpu::RenderPass<'p>,
+        pipeline: &'p wgpu::RenderPipeline,
+        lines: bool,
+    ) {
+        let Some(bg) = &self.bind_group else { return };
+        pass.set_bind_group(0, bg, &[]);
+        pass.set_pipeline(pipeline);
+        for s in &self.slots {
+            let Some(c) = s.cut.as_ref().filter(|c| Some(c.plane) == s.plane) else {
+                continue;
+            };
+            for (tb, tn, lb, ln) in &c.parts {
+                let (b, n) = if lines { (lb, *ln) } else { (tb, *tn) };
+                if n > 0 {
+                    pass.set_vertex_buffer(0, b.slice(..));
+                    pass.draw(0..n, 0..1);
+                }
             }
         }
     }
@@ -706,7 +982,13 @@ impl Viewer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            self.draw(&mut pass, &self.color_inline, &self.color_inst);
+            if self.sectioned() {
+                self.draw(&mut pass, &self.color_inline_cut, &self.color_inst_cut);
+                self.draw_cuts(&mut pass, &self.cap, false);
+                self.draw_cuts(&mut pass, &self.cap_line, true);
+            } else {
+                self.draw(&mut pass, &self.color_inline, &self.color_inst);
+            }
         }
         self.queue.submit([enc.finish()]);
         let _ = &t.resolve;
@@ -792,7 +1074,12 @@ impl Viewer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            self.draw(&mut pass, &self.id_inline, &self.id_inst);
+            if self.sectioned() {
+                self.draw(&mut pass, &self.id_inline_cut, &self.id_inst_cut);
+                self.draw_cuts(&mut pass, &self.cap_id, false);
+            } else {
+                self.draw(&mut pass, &self.id_inline, &self.id_inst);
+            }
         }
         enc.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
@@ -942,10 +1229,15 @@ impl Viewer {
                 event = Some(ViewEvent::Picked {
                     product: self.pick(x, y),
                     add,
+                    at: [
+                        (pos.x - rect.min.x) / rect.width() * 2.0 - 1.0,
+                        1.0 - (pos.y - rect.min.y) / rect.height() * 2.0,
+                    ],
                 });
             }
         }
 
+        self.update_cuts(ui.ctx());
         if self.dirty && self.bind_group.is_some() {
             self.render();
             self.dirty = false;
@@ -971,6 +1263,49 @@ impl Viewer {
             ui.ctx().request_repaint();
         }
         event
+    }
+}
+
+/// Rounding room for coordinates of this size.
+fn slack(b: [f32; 6]) -> f64 {
+    b.iter().fold(0f32, |a, x| a.max(x.abs())) as f64 * 1e-6
+}
+
+impl CutBuffers {
+    fn new(device: &wgpu::Device, plane: Plane, slot: usize, cuts: &[section::Cut]) -> Self {
+        let mut parts = Vec::new();
+        let (mut tris, mut lines): (Vec<CutVertex>, Vec<CutVertex>) = Default::default();
+        let mut flush = |tris: &mut Vec<CutVertex>, lines: &mut Vec<CutVertex>| {
+            if tris.is_empty() && lines.is_empty() {
+                return;
+            }
+            let mk = |v: &[CutVertex]| {
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("cut"),
+                    contents: bytemuck::cast_slice(v),
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
+            };
+            parts.push((mk(tris), tris.len() as u32, mk(lines), lines.len() as u32));
+            tris.clear();
+            lines.clear();
+        };
+        let largest = cuts.iter().fold(0.0, |a, c| c.area.max(a));
+        for c in cuts {
+            if tris.len().max(lines.len()) > MAX_CUT_VERTICES {
+                flush(&mut tris, &mut lines);
+            }
+            let order = (largest / c.area.max(1e-30)).log2().clamp(0.0, 60.0) as u32;
+            let v = |i: u32| CutVertex {
+                p: c.points[i as usize],
+                id: c.product,
+                tag: order | (slot as u32) << 8,
+            };
+            tris.extend(c.triangles.iter().map(|&i| v(i)));
+            lines.extend(c.lines.iter().flatten().map(|&i| v(i)));
+        }
+        flush(&mut tris, &mut lines);
+        CutBuffers { plane, parts }
     }
 }
 
@@ -1027,4 +1362,19 @@ pub fn class_color(class: &str) -> u32 {
         }
     };
     rgb.0 as u32 | (rgb.1 as u32) << 8 | (rgb.2 as u32) << 16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shader_is_valid() {
+        use wgpu::naga;
+        let m = naga::front::wgsl::parse_str(SHADER).unwrap_or_else(|e| panic!("{e:?}"));
+        naga::valid::Validator::new(Default::default(), Default::default())
+            .validate(&m)
+            .unwrap();
+        assert_eq!(std::mem::size_of::<Globals>(), 96 + 16 * MAX_PLANES);
+    }
 }

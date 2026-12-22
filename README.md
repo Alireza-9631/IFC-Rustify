@@ -34,6 +34,12 @@ Open a file with **Open…**, by dropping it on the window, or by passing it on 
   **Isolate** and **Show all** work on the selection. With **Filters apply to 3D** ticked, the 3D
   view shows only what the table lists, so clicking a storey in the tree shows just that storey.
   Spaces are hidden unless **Spaces** is ticked.
+- **Section (X):** cuts the model open. **Height** cuts at a level like a floor plan, **X** and **Y**
+  cut vertically, and **Face** cuts parallel to a face you click (for buildings that are not
+  aligned with X and Y). They can be combined. Move a plane with its slider, or type a position in
+  the coordinates of the file; **Flip** shows the other side, **Look** turns the view straight
+  at the cut and **To selection** moves the planes through the selected elements. Cut surfaces are filled in the element's colour, with an outline, and can be clicked
+  to select it. Sections change only the view, never the file.
 - **Table (below the 3D view):** every element, with Class, Name, Tag, Container and GlobalId. Search by name, tag,
   GlobalId or class. Click to select; Ctrl+click and Shift+click select several.
 - **Right panel:** the selected element's attributes and property sets (including those from its
@@ -73,6 +79,7 @@ records will be removed. Nothing is written until **Save as…**, which always w
 | I | Isolate selected in 3D |
 | Shift+H | Show all in 3D |
 | B | Box select on/off |
+| X | Section on/off |
 | Ctrl+F | Find by data |
 
 ## Command-line tool
@@ -188,6 +195,7 @@ cargo test --release
 - [ ] Advanced B-reps (NURBS), IfcSectionedSolid, more curve types
 - [x] Box select, find and filter by class, attributes and property values
 - [x] Bulk property editing
+- [x] Section planes with filled cut surfaces
 - [ ] Rendering performance work for huge models
 
 ## Development helpers
