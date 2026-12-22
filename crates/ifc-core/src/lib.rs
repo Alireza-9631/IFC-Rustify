@@ -1,5 +1,6 @@
 //! ifc-core: open very large IFC files quickly, inspect them, edit them and save the result.
 
+pub mod color;
 pub mod csg;
 pub mod edit;
 pub mod geometry;

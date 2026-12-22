@@ -1,19 +1,18 @@
 //! 3D viewer: uploads IFC geometry to the GPU, renders it into a texture shown by egui, and
 //! picks elements by rendering element ids.
 
+use crate::post::{self, Post, COLOR_FORMAT, DEPTH_FORMAT, MSAA};
 use crate::smooth::smooth;
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
-use glam::{Mat4, Vec3, Vec4};
+use glam::{DMat3, DMat4, DVec3, Mat4, Vec3, Vec4};
 use ifc_core::geometry::Geometry;
 use ifc_core::section;
 use rayon::prelude::*;
+use std::f32::consts::FRAC_PI_2;
 use std::sync::{mpsc, Arc};
 use wgpu::util::DeviceExt;
 
-const MSAA: u32 = 4;
-const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const MAX_CHUNK_VERTICES: usize = 4 << 20;
 const MAX_CHUNK_INSTANCES: usize = 1 << 20;
 
@@ -33,7 +32,7 @@ pub fn transparency(t: u32) -> u32 {
 }
 
 /// Section planes that can be on at the same time.
-pub const MAX_PLANES: usize = 4;
+pub const MAX_PLANES: usize = 10;
 const MAX_CUT_VERTICES: usize = 2 << 20;
 
 #[repr(C)]
@@ -65,6 +64,12 @@ struct Globals {
     view_proj: [[f32; 4]; 4],
     eye: [f32; 4],
     sel: [f32; 4],
+    /// Direction of the light. w: 1 for the better shading.
+    sun: [f32; 4],
+    /// w: see `nearer` in the shader.
+    up: [f32; 4],
+    /// Number of the file's first element among those of all files.
+    base: [u32; 4],
     /// Section planes: what is above `xyz · p = w` is cut away.
     planes: [[f32; 4]; MAX_PLANES],
 }
@@ -80,7 +85,8 @@ struct CutVertex {
 }
 
 const SHADER: &str = r#"
-struct Globals { view_proj: mat4x4<f32>, eye: vec4<f32>, sel: vec4<f32>, planes: array<vec4<f32>, 4> };
+struct Globals { view_proj: mat4x4<f32>, eye: vec4<f32>, sel: vec4<f32>,
+                 sun: vec4<f32>, up: vec4<f32>, base: vec4<u32>, planes: array<vec4<f32>, 10> };
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var<storage, read> state: array<u32>;
 
@@ -115,6 +121,12 @@ const CLEAR = 2u;
 // For finding elements: faded ones only count where nothing else is.
 const IDS = 3u;
 
+// Moves a point a little towards the viewer: by a part of its distance or, in a parallel view, of
+// the size of the picture.
+fn nearer(z: f32, part: f32) -> f32 {
+    return z + part * select(g.up.w, z, g.up.w == 0.0);
+}
+
 fn finish(w: vec3<f32>, id: u32, part: u32) -> VOut {
     var o: VOut;
     o.world = w;
@@ -126,6 +138,9 @@ fn finish(w: vec3<f32>, id: u32, part: u32) -> VOut {
         return o;
     }
     o.pos = g.view_proj * vec4<f32>(w, 1.0);
+    // Where elements have a surface in common, always the same one is seen; a selected one first.
+    let first = select(f32(id * 7u % 16u) * 4e-6, 1e-4, (s & 0x2000000u) != 0u);
+    o.pos.z = nearer(o.pos.z, first);
     if (part == IDS && clear == 1u) {
         o.pos.z = o.pos.z * 1e-4;
     }
@@ -188,7 +203,7 @@ fn cover(s: u32) -> f32 {
 }
 
 @fragment fn fs_depth_cut(i: VOut) -> @location(0) vec4<f32> {
-    if (cut_away(i.world, 9u)) { discard; }
+    if (cut_away(i.world, 99u)) { discard; }
     return vec4<f32>(0.0);
 }
 
@@ -204,13 +219,19 @@ fn shade(i: VOut) -> vec4<f32> {
         let r = normalize(i.normal);
         n = select(-r, r, dot(r, n) >= 0.0);
     }
-    let v = normalize(g.eye.xyz - i.world);
+    // Parallel view (w = 0): `eye` is a direction.
+    let v = normalize(g.eye.xyz - i.world * g.eye.w);
     let s = state[i.id];
     var c = vec3<f32>(f32(s & 255u), f32((s >> 8u) & 255u), f32((s >> 16u) & 255u)) / 255.0;
     let nf = select(-n, n, dot(n, v) >= 0.0);
-    let sun = normalize(vec3<f32>(0.35, 0.2, 0.9));
-    let light = 0.38 + 0.42 * abs(dot(n, v)) + 0.22 * max(dot(nf, sun), 0.0);
-    c = c * light;
+    let sun = max(dot(nf, g.sun.xyz), 0.0);
+    if (g.sun.w > 0.5) {
+        let sky = 0.42 + 0.16 * dot(nf, g.up.xyz);
+        let gloss = pow(max(dot(nf, normalize(g.sun.xyz + v)), 0.0), 40.0);
+        c = c * (sky + 0.24 * abs(dot(n, v)) + 0.46 * sun) + 0.10 * gloss;
+    } else {
+        c = c * (0.38 + 0.42 * abs(dot(n, v)) + 0.22 * sun);
+    }
     if ((s & 0x2000000u) != 0u) {
         c = mix(c, g.sel.rgb, 0.7);
     }
@@ -222,12 +243,12 @@ fn shade(i: VOut) -> vec4<f32> {
 }
 
 @fragment fn fs_id(i: VOut) -> @location(0) u32 {
-    return i.id + 1u;
+    return i.id + 1u + g.base.x;
 }
 
 // Is the point cut away by a section plane other than `own`?
 fn cut_away(w: vec3<f32>, own: u32) -> bool {
-    for (var k = 0u; k < 4u; k++) {
+    for (var k = 0u; k < 10u; k++) {
         if (k != own && dot(g.planes[k].xyz, w) > g.planes[k].w) {
             return true;
         }
@@ -237,13 +258,13 @@ fn cut_away(w: vec3<f32>, own: u32) -> bool {
 
 @fragment fn fs_color_cut(i: VOut) -> @location(0) vec4<f32> {
     let c = shade(i);
-    if (cut_away(i.world, 9u)) { discard; }
+    if (cut_away(i.world, 99u)) { discard; }
     return c;
 }
 
 @fragment fn fs_id_cut(i: VOut) -> @location(0) u32 {
-    if (cut_away(i.world, 9u)) { discard; }
-    return i.id + 1u;
+    if (cut_away(i.world, 99u)) { discard; }
+    return i.id + 1u + g.base.x;
 }
 
 // Cut surfaces and their outlines.
@@ -259,7 +280,7 @@ fn on_plane(p: vec3<f32>, id: u32, tag: u32, lift: f32, part: u32) -> COut {
     var o: COut;
     o.pos = v.pos;
     // Surfaces in the same plane overlap where bodies do: the smaller one is drawn in front.
-    o.pos.z = o.pos.z * (1.0 + f32(tag & 255u) * 3e-6 + lift);
+    o.pos.z = nearer(o.pos.z, f32(tag & 255u) * 3e-6 + lift);
     o.world = p;
     o.id = id;
     o.plane = tag >> 8u;
@@ -298,7 +319,7 @@ fn on_plane(p: vec3<f32>, id: u32, tag: u32, lift: f32, part: u32) -> COut {
 
 @fragment fn fs_cap_id(i: COut) -> @location(0) u32 {
     if (cut_away(i.world, i.plane)) { discard; }
-    return i.id + 1u;
+    return i.id + 1u + g.base.x;
 }
 
 @fragment fn fs_line(i: COut) -> @location(0) vec4<f32> {
@@ -459,6 +480,10 @@ pub struct Camera {
     pub yaw: f32,
     pub pitch: f32,
     pub fov: f32,
+    /// Parallel projection instead of perspective.
+    pub parallel: bool,
+    /// Middle and radius of everything there is to see.
+    pub extent: (Vec3, f32),
 }
 
 impl Default for Camera {
@@ -469,27 +494,81 @@ impl Default for Camera {
             yaw: -2.2,
             pitch: 0.55,
             fov: 45f32.to_radians(),
+            parallel: false,
+            extent: (Vec3::ZERO, 10.0),
         }
     }
 }
 
 impl Camera {
     fn eye(&self) -> Vec3 {
+        self.target - self.dist * self.forward()
+    }
+
+    fn forward(&self) -> Vec3 {
         let (cp, sp) = (self.pitch.cos(), self.pitch.sin());
-        self.target + self.dist * Vec3::new(cp * self.yaw.cos(), cp * self.yaw.sin(), sp)
+        -Vec3::new(cp * self.yaw.cos(), cp * self.yaw.sin(), sp)
+    }
+
+    /// Right and up. They also hold when looking straight down.
+    fn basis(&self) -> (Vec3, Vec3) {
+        let right = Vec3::new(-self.yaw.sin(), self.yaw.cos(), 0.0);
+        (right, right.cross(self.forward()))
+    }
+
+    /// Nearest and furthest depth of a parallel view: it also shows what is behind the eye.
+    fn range(&self) -> (f32, f32) {
+        let reach = 1.5 * (self.extent.0.distance(self.target) + self.extent.1).max(1e-3);
+        (self.dist - reach, self.dist + reach)
+    }
+
+    /// Points must be further away than this (perspective only).
+    fn near(&self) -> f32 {
+        if self.parallel {
+            0.0
+        } else {
+            (self.dist * 0.002).max(1e-4)
+        }
+    }
+
+    /// Distance from the eye along the direction of view.
+    fn depth(&self, p: Vec3) -> f32 {
+        (p - self.eye()).dot(self.forward())
+    }
+
+    /// Size at depth 1 (perspective) or anywhere (parallel) of what the view's height shows.
+    fn height_at(&self, depth: f32) -> f32 {
+        2.0 * (self.fov * 0.5).tan() * if self.parallel { self.dist } else { depth }
     }
 
     fn view_proj(&self, aspect: f32) -> Mat4 {
-        // Right-handed, infinite far plane, reversed depth (near = 1, far = 0).
-        let f = 1.0 / (self.fov * 0.5).tan();
-        let near = (self.dist * 0.002).max(1e-4);
-        let proj = Mat4::from_cols(
-            Vec4::new(f / aspect.max(1e-3), 0.0, 0.0, 0.0),
-            Vec4::new(0.0, f, 0.0, 0.0),
-            Vec4::new(0.0, 0.0, 0.0, -1.0),
-            Vec4::new(0.0, 0.0, near, 0.0),
-        );
-        proj * look_at(self.eye(), self.target, Vec3::Z)
+        // Right-handed and reversed depth: near = 1, far = 0.
+        let proj = if self.parallel {
+            let (near, far) = self.range();
+            let f = 2.0 / self.height_at(0.0);
+            Mat4::from_cols(
+                Vec4::new(f / aspect.max(1e-3), 0.0, 0.0, 0.0),
+                Vec4::new(0.0, f, 0.0, 0.0),
+                Vec4::new(0.0, 0.0, 1.0 / (far - near), 0.0),
+                Vec4::new(0.0, 0.0, far / (far - near), 1.0),
+            )
+        } else {
+            // Without a far plane.
+            let f = 1.0 / (self.fov * 0.5).tan();
+            Mat4::from_cols(
+                Vec4::new(f / aspect.max(1e-3), 0.0, 0.0, 0.0),
+                Vec4::new(0.0, f, 0.0, 0.0),
+                Vec4::new(0.0, 0.0, 0.0, -1.0),
+                Vec4::new(0.0, 0.0, self.near(), 0.0),
+            )
+        };
+        let ((s, u), f, eye) = (self.basis(), self.forward(), self.eye());
+        proj * Mat4::from_cols(
+            Vec4::new(s.x, u.x, -f.x, 0.0),
+            Vec4::new(s.y, u.y, -f.y, 0.0),
+            Vec4::new(s.z, u.z, -f.z, 0.0),
+            Vec4::new(-s.dot(eye), -u.dot(eye), f.dot(eye), 1.0),
+        )
     }
 
     pub fn fit(&mut self, b: [f32; 6]) {
@@ -506,10 +585,10 @@ impl Camera {
     /// Moves the point the camera looks at to the depth of `p`. The picture stays the same, but
     /// zooming and panning now go at the pace that suits `p`.
     fn focus_on(&mut self, p: Vec3) {
-        let eye = self.eye();
-        let fwd = (self.target - eye).normalize();
-        let depth = (p - eye).dot(fwd);
-        if depth > 1e-3 {
+        let (eye, fwd, depth) = (self.eye(), self.forward(), self.depth(p));
+        if self.parallel {
+            self.target += fwd * (depth - self.dist);
+        } else if depth > 1e-3 {
             self.target = eye + fwd * depth;
             self.dist = depth;
         }
@@ -519,36 +598,171 @@ impl Camera {
     fn orbit(&mut self, p: Vec3, yaw: f32, pitch: f32) {
         let axes = |c: &Camera| {
             let (right, up) = c.basis();
-            [right, up, (c.target - c.eye()).normalize()]
+            [right, up, c.forward()]
         };
         let seen = axes(self).map(|a| a.dot(p - self.eye()));
         self.yaw += yaw;
-        self.pitch = (self.pitch + pitch).clamp(-1.55, 1.55);
+        self.pitch = (self.pitch + pitch).clamp(-FRAC_PI_2, FRAC_PI_2);
         let [right, up, fwd] = axes(self);
         let eye = p - right * seen[0] - up * seen[1] - fwd * seen[2];
         self.target = eye + fwd * self.dist;
     }
+}
 
-    fn basis(&self) -> (Vec3, Vec3) {
-        let fwd = (self.target - self.eye()).normalize();
-        let right = fwd.cross(Vec3::Z).normalize_or(Vec3::X);
-        (right, right.cross(fwd))
+/// Where a file is placed: moved by `at` (metres) after turning it about X, then Y, then Z
+/// (degrees), all about the zero point of the file.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Position {
+    pub at: [f64; 3],
+    pub turn: [f64; 3],
+}
+
+/// The coordinates everything is shown in: those of the first file.
+#[derive(Clone, Copy, Debug)]
+pub struct Space {
+    /// Metres per unit.
+    pub unit: f64,
+    /// Added to a position to get that in the file.
+    pub origin: [f64; 3],
+}
+
+impl Position {
+    /// From the coordinates of a file's geometry to those of the view.
+    fn matrix(&self, space: Space, unit: f64, origin: [f64; 3]) -> DMat4 {
+        let [x, y, z] = self.turn.map(|d| {
+            // Exact for right angles.
+            let q = d / 90.0;
+            let (s, c) = if q == q.round() {
+                [(0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)][q.rem_euclid(4.0) as usize]
+            } else {
+                d.to_radians().sin_cos()
+            };
+            (s, c)
+        });
+        let rx = DMat3::from_cols(
+            DVec3::X,
+            DVec3::new(0.0, x.1, x.0),
+            DVec3::new(0.0, -x.0, x.1),
+        );
+        let ry = DMat3::from_cols(
+            DVec3::new(y.1, 0.0, -y.0),
+            DVec3::Y,
+            DVec3::new(y.0, 0.0, y.1),
+        );
+        let rz = DMat3::from_cols(
+            DVec3::new(z.1, z.0, 0.0),
+            DVec3::new(-z.0, z.1, 0.0),
+            DVec3::Z,
+        );
+        let scale = unit / space.unit;
+        let m = rz * ry * rx * scale;
+        let t =
+            m * DVec3::from(origin) + DVec3::from(self.at) / space.unit - DVec3::from(space.origin);
+        DMat4::from_cols(
+            m.x_axis.extend(0.0),
+            m.y_axis.extend(0.0),
+            m.z_axis.extend(0.0),
+            t.extend(1.0),
+        )
     }
 }
 
-struct Targets {
-    size: [u32; 2],
-    msaa: wgpu::TextureView,
-    resolve: wgpu::Texture,
-    resolve_view: wgpu::TextureView,
-    depth: wgpu::TextureView,
-    tex_id: egui::TextureId,
+/// An element: the key of its file, and its number in it.
+pub type Elem = (u64, u32);
+
+/// One file in the view.
+pub struct Layer {
+    key: u64,
+    pub scene: GpuScene,
+    pub visible: bool,
+    position: Position,
+    /// From the file's coordinates to those of the view, and back.
+    place: DMat4,
+    back: DMat4,
+    /// Elements in the files before this one.
+    base: u32,
+    globals: wgpu::Buffer,
+    state_buf: Option<wgpu::Buffer>,
+    bind_group: Option<wgpu::BindGroup>,
+    /// Some element is transparent.
+    any_clear: bool,
+    slots: [Slot; MAX_PLANES],
+}
+
+impl Layer {
+    /// Bounds in the coordinates of the view.
+    fn placed(&self, b: [f32; 6]) -> [f32; 6] {
+        if self.place == DMat4::IDENTITY || !b.iter().all(|x| x.is_finite()) {
+            return b;
+        }
+        let mut out = EMPTY;
+        for c in 0..8 {
+            let at = |k: usize| b[if c >> k & 1 == 0 { k } else { k + 3 }] as f64;
+            let p = self.place.transform_point3(DVec3::new(at(0), at(1), at(2)));
+            for (k, x) in p.as_vec3().to_array().into_iter().enumerate() {
+                out[k] = out[k].min(x);
+                out[k + 3] = out[k + 3].max(x);
+            }
+        }
+        out
+    }
+
+    /// A plane of the view in the coordinates of the file.
+    fn plane(&self, p: Plane) -> Plane {
+        if self.place == DMat4::IDENTITY {
+            return p;
+        }
+        let m = DMat3::from_mat4(self.place);
+        let n = DVec3::from(p.normal);
+        let turned = m.transpose() * n;
+        let scale = turned.length();
+        Plane {
+            normal: (turned / scale).to_array(),
+            pos: (p.pos - n.dot(self.place.w_axis.truncate())) / scale,
+        }
+    }
+
+    fn planes(&self) -> impl Iterator<Item = Plane> + '_ {
+        self.slots.iter().filter_map(|s| s.plane)
+    }
+
+    /// Is a point (of the file) on the visible side of all section planes?
+    fn shown(&self, p: [f64; 3]) -> bool {
+        let slack = slack(self.scene.bounds) * 2.0;
+        self.planes().all(|c| dot(c.normal, p) <= c.pos + slack)
+    }
+}
+
+const EMPTY: [f32; 6] = [
+    f32::INFINITY,
+    f32::INFINITY,
+    f32::INFINITY,
+    f32::NEG_INFINITY,
+    f32::NEG_INFINITY,
+    f32::NEG_INFINITY,
+];
+
+/// The box around two boxes; ones that are not finite don't count.
+pub fn join(a: [f32; 6], b: [f32; 6]) -> [f32; 6] {
+    if !b.iter().all(|x| x.is_finite()) {
+        return a;
+    }
+    if !a.iter().all(|x| x.is_finite()) {
+        return b;
+    }
+    [0, 1, 2, 3, 4, 5].map(|k| {
+        if k < 3 {
+            a[k].min(b[k])
+        } else {
+            a[k].max(b[k])
+        }
+    })
 }
 
 /// What the user did in the 3D view this frame.
 pub enum ViewEvent {
     Picked {
-        product: Option<u32>,
+        product: Option<Elem>,
         add: bool,
         /// Where, in normalised device coordinates.
         at: [f32; 2],
@@ -559,13 +773,13 @@ pub enum ViewEvent {
     Boxed {
         rect: [f32; 4],
         window: bool,
-        touched: Vec<u32>,
+        touched: Vec<Elem>,
         add: bool,
         remove: bool,
     },
 }
 
-/// A point on the surface of an element, in the coordinates of the geometry.
+/// A point on the surface of an element, in the coordinates of the view.
 #[derive(Clone, Copy, Debug)]
 pub struct Hit {
     pub point: [f64; 3],
@@ -667,9 +881,7 @@ pub struct Viewer {
     /// First point of the next one.
     pub measure_from: Option<Hit>,
     pub measuring: bool,
-    slots: [Slot; MAX_PLANES],
-    /// Counts scenes, to drop cuts of an earlier one.
-    scene_no: u64,
+    planes: [Option<Plane>; MAX_PLANES],
     cut_tx: mpsc::Sender<(u64, usize, CutBuffers)>,
     cut_rx: mpsc::Receiver<(u64, usize, CutBuffers)>,
     /// Without and with section planes.
@@ -678,8 +890,6 @@ pub struct Viewer {
     clear_depth: [Pipes; 2],
     clear_color: [Pipes; 2],
     ids: [Pipes; 2],
-    /// Some element is transparent.
-    any_clear: bool,
     /// The point the view turns around while dragging.
     pivot: Option<Vec3>,
     cap_line: wgpu::RenderPipeline,
@@ -687,12 +897,15 @@ pub struct Viewer {
     queue: wgpu::Queue,
     renderer: Arc<egui::mutex::RwLock<egui_wgpu::Renderer>>,
     bgl: wgpu::BindGroupLayout,
-    globals: wgpu::Buffer,
-    state_buf: Option<wgpu::Buffer>,
-    bind_group: Option<wgpu::BindGroup>,
-    targets: Option<Targets>,
-    pub scene: Option<GpuScene>,
-    pub camera: Camera,
+    post: Post,
+    target: Option<(post::Frame, egui::TextureId)>,
+    pub layers: Vec<Layer>,
+    space: Option<Space>,
+    camera: Camera,
+    /// Where the camera is turning to (yaw, pitch).
+    turning: Option<[f32; 2]>,
+    /// Better light, soft shadows and edge lines.
+    quality: bool,
     dirty: bool,
     /// Left drag draws a selection box instead of orbiting.
     pub box_mode: bool,
@@ -796,7 +1009,11 @@ impl Viewer {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        blend: (mode == Pass::Blend).then_some(wgpu::BlendState::ALPHA_BLENDING),
+                        // Alpha keeps how solid the front surface is.
+                        blend: (mode == Pass::Blend).then_some(wgpu::BlendState {
+                            color: wgpu::BlendState::ALPHA_BLENDING.color,
+                            alpha: wgpu::BlendComponent::REPLACE,
+                        }),
                         write_mask: if mode == Pass::Depth {
                             wgpu::ColorWrites::empty()
                         } else {
@@ -847,38 +1064,31 @@ impl Viewer {
             wgpu::PrimitiveTopology::LineList,
             Pass::Solid,
         );
-        let globals = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("globals"),
-            size: std::mem::size_of::<Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let (cut_tx, cut_rx) = mpsc::channel();
         Viewer {
             measures: Vec::new(),
             measure_from: None,
             measuring: false,
-            slots: Default::default(),
-            scene_no: 0,
+            planes: Default::default(),
             cut_tx,
             cut_rx,
             solid,
             clear_depth,
             clear_color,
             ids,
-            any_clear: false,
             pivot: None,
             cap_line,
+            post: Post::new(&device),
             device,
             queue: rs.queue.clone(),
             renderer: rs.renderer.clone(),
             bgl,
-            globals,
-            state_buf: None,
-            bind_group: None,
-            targets: None,
-            scene: None,
+            target: None,
+            layers: Vec::new(),
+            space: None,
             camera: Camera::default(),
+            turning: None,
+            quality: true,
             dirty: true,
             box_mode: false,
             light_background: false,
@@ -891,11 +1101,168 @@ impl Viewer {
         self.device.clone()
     }
 
-    pub fn set_scene(&mut self, scene: GpuScene) {
-        self.camera.fit(scene.bounds);
-        self.scene = Some(scene);
-        self.scene_no += 1;
-        self.slots = Default::default();
+    /// Shows a file. The first one decides the coordinates of the view.
+    pub fn add_layer(&mut self, key: u64, scene: GpuScene, position: Position) {
+        let first = self.layers.is_empty();
+        let globals = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("globals"),
+            size: std::mem::size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        if self.space.is_none() && scene.bounds[0].is_finite() {
+            self.space = Some(Space {
+                unit: scene.geometry.unit,
+                origin: scene.geometry.origin,
+            });
+        }
+        self.layers.push(Layer {
+            key,
+            scene,
+            visible: true,
+            position,
+            place: DMat4::IDENTITY,
+            back: DMat4::IDENTITY,
+            base: 0,
+            globals,
+            state_buf: None,
+            bind_group: None,
+            any_clear: false,
+            slots: Default::default(),
+        });
+        self.place_layers();
+        if first {
+            self.fit(self.bounds());
+        }
+    }
+
+    pub fn remove_layer(&mut self, key: u64) {
+        self.layers.retain(|l| l.key != key);
+        self.measures.clear();
+        self.measure_from = None;
+        self.place_layers();
+    }
+
+    pub fn layer(&self, key: u64) -> Option<&Layer> {
+        self.layers.iter().find(|l| l.key == key)
+    }
+
+    pub fn space(&self) -> Space {
+        self.space.unwrap_or(Space {
+            unit: 1.0,
+            origin: [0.0; 3],
+        })
+    }
+
+    pub fn set_position(&mut self, key: u64, position: Position) {
+        if let Some(l) = self.layers.iter_mut().find(|l| l.key == key) {
+            l.position = position;
+        }
+        self.place_layers();
+    }
+
+    pub fn show_layer(&mut self, key: u64, visible: bool) {
+        if let Some(l) = self.layers.iter_mut().find(|l| l.key == key) {
+            l.visible = visible;
+        }
+        self.place_layers();
+    }
+
+    fn place_layers(&mut self) {
+        let (space, mut base) = (self.space(), 0);
+        for l in &mut self.layers {
+            let g = &l.scene.geometry;
+            l.place = l.position.matrix(space, g.unit, g.origin);
+            l.back = l.place.inverse();
+            l.base = base;
+            base += l.scene.product_bounds.len() as u32;
+        }
+        self.place_planes();
+        self.dirty = true;
+    }
+
+    fn place_planes(&mut self) {
+        for l in &mut self.layers {
+            let planes = self.planes.map(|p| p.map(|p| l.plane(p)));
+            for (s, p) in l.slots.iter_mut().zip(planes) {
+                s.plane = p;
+            }
+        }
+    }
+
+    /// Bounds of the files that are shown.
+    pub fn bounds(&self) -> [f32; 6] {
+        let shown = self.layers.iter().filter(|l| l.visible);
+        shown.fold(EMPTY, |b, l| join(b, l.placed(l.scene.bounds)))
+    }
+
+    /// Bounds of an element, if it has a shape.
+    pub fn bounds_of(&self, key: u64, product: u32) -> Option<[f32; 6]> {
+        let l = self.layer(key)?;
+        let b = *l.scene.product_bounds.get(product as usize)?;
+        (!b[0].is_nan()).then(|| l.placed(b))
+    }
+
+    /// How far to move a file (metres) to put the middle of its base on that of the others.
+    pub fn way_to_others(&self, key: u64) -> Option<[f64; 3]> {
+        let this = self.layer(key)?;
+        let others = self.layers.iter().filter(|l| l.visible && l.key != key);
+        let b = others.fold(EMPTY, |b, l| join(b, l.placed(l.scene.bounds)));
+        let a = this.placed(this.scene.bounds);
+        if !a[0].is_finite() || !b[0].is_finite() {
+            return None;
+        }
+        let base = |b: [f32; 6]| {
+            let mid = |k: usize| (b[k] as f64 + b[k + 3] as f64) * 0.5;
+            [mid(0), mid(1), b[2] as f64]
+        };
+        let (a, b, unit) = (base(a), base(b), self.space().unit);
+        Some([0, 1, 2].map(|k| (b[k] - a[k]) * unit))
+    }
+
+    /// Is a file so far from the others that they cannot be seen together?
+    pub fn far_away(&self, key: u64) -> bool {
+        let Some(way) = self.way_to_others(key) else {
+            return false;
+        };
+        let size = |b: [f32; 6]| {
+            let d = [0, 1, 2].map(|k| (b[k + 3] - b[k]) as f64);
+            dot(d, d).sqrt()
+        };
+        let shapes = self.layers.iter().filter(|l| l.scene.bounds[0].is_finite());
+        let sum: f64 = shapes.map(|l| size(l.placed(l.scene.bounds))).sum();
+        dot(way, way).sqrt() > 5.0 * sum * self.space().unit
+    }
+
+    /// Size in pixels of a picture of this width (None: as on the screen).
+    pub fn picture_size(&self, width: Option<u32>) -> [u32; 2] {
+        let size = self.size().unwrap_or([1500, 1000]);
+        match width {
+            Some(w) => [
+                w,
+                (w as f32 * size[1] as f32 / size[0] as f32)
+                    .round()
+                    .max(1.0) as u32,
+            ],
+            None => size,
+        }
+    }
+
+    pub fn quality(&self) -> bool {
+        self.quality
+    }
+
+    pub fn set_quality(&mut self, on: bool) {
+        self.quality = on;
+        self.dirty = true;
+    }
+
+    pub fn parallel(&self) -> bool {
+        self.camera.parallel
+    }
+
+    pub fn set_parallel(&mut self, on: bool) {
+        self.camera.parallel = on;
         self.dirty = true;
     }
 
@@ -911,21 +1278,20 @@ impl Viewer {
 
     /// Sets the section planes (None: off).
     pub fn set_planes(&mut self, planes: [Option<Plane>; MAX_PLANES]) {
-        for (s, p) in self.slots.iter_mut().zip(planes) {
-            if s.plane != p {
-                s.plane = p;
-                self.dirty = true;
-            }
+        if self.planes != planes {
+            self.planes = planes;
+            self.place_planes();
+            self.dirty = true;
         }
     }
 
     fn sectioned(&self) -> bool {
-        self.slots.iter().any(|s| s.plane.is_some())
+        self.planes.iter().any(|p| p.is_some())
     }
 
-    /// Tells whether a box is entirely cut away.
-    pub fn cut_away(&self) -> impl Fn(&[f32; 6]) -> bool + Sync {
-        let planes: Vec<Plane> = self.slots.iter().filter_map(|s| s.plane).collect();
+    /// Tells whether a box around something of a file is entirely cut away.
+    pub fn cut_away(&self, key: u64) -> impl Fn(&[f32; 6]) -> bool + Sync {
+        let planes: Vec<Plane> = self.layer(key).map_or(Vec::new(), |l| l.planes().collect());
         move |b| {
             planes
                 .iter()
@@ -936,58 +1302,90 @@ impl Viewer {
     /// Takes finished cut surfaces, and starts computing those that are missing. Each plane has
     /// one computation at a time; while a plane moves, the newest position is next.
     fn update_cuts(&mut self, ctx: &egui::Context) {
-        while let Ok((no, k, cut)) = self.cut_rx.try_recv() {
-            if no == self.scene_no {
-                self.slots[k].pending = None;
-                self.slots[k].cut = Some(cut);
+        while let Ok((key, k, cut)) = self.cut_rx.try_recv() {
+            if let Some(l) = self.layers.iter_mut().find(|l| l.key == key) {
+                l.slots[k].pending = None;
+                l.slots[k].cut = Some(cut);
                 self.dirty = true;
             }
         }
-        let Some(scene) = &self.scene else { return };
-        for (k, s) in self.slots.iter_mut().enumerate() {
-            let Some(plane) = s.plane else {
-                s.cut = None;
-                continue;
-            };
-            if s.pending.is_some() || s.cut.as_ref().is_some_and(|c| c.plane == plane) {
-                continue;
+        for l in self.layers.iter_mut().filter(|l| l.visible) {
+            for (k, s) in l.slots.iter_mut().enumerate() {
+                let Some(plane) = s.plane else {
+                    s.cut = None;
+                    continue;
+                };
+                if s.pending.is_some() || s.cut.as_ref().is_some_and(|c| c.plane == plane) {
+                    continue;
+                }
+                s.pending = Some(plane);
+                let (g, device) = (l.scene.geometry.clone(), self.device.clone());
+                let (tx, ctx, key) = (self.cut_tx.clone(), ctx.clone(), l.key);
+                std::thread::spawn(move || {
+                    let cuts = section::cut(&g, plane.normal, plane.pos);
+                    tx.send((key, k, CutBuffers::new(&device, plane, k, &cuts)))
+                        .ok();
+                    ctx.request_repaint();
+                });
             }
-            s.pending = Some(plane);
-            let (g, device) = (scene.geometry.clone(), self.device.clone());
-            let (tx, ctx, no) = (self.cut_tx.clone(), ctx.clone(), self.scene_no);
-            std::thread::spawn(move || {
-                let cuts = section::cut(&g, plane.normal, plane.pos);
-                tx.send((no, k, CutBuffers::new(&device, plane, k, &cuts)))
-                    .ok();
-                ctx.request_repaint();
-            });
         }
     }
 
-    /// Looks straight at a section plane.
-    pub fn look_along(&mut self, normal: [f64; 3]) {
-        let n = normal.map(|x| x as f32);
-        self.camera.pitch = n[2].clamp(-1.0, 1.0).asin().clamp(-1.55, 1.55);
-        self.camera.yaw = if n[2].abs() > 0.99 {
+    /// Turns the view to look at the model from this side.
+    pub fn look_from(&mut self, normal: [f64; 3]) {
+        let n = Vec3::from(normal.map(|x| x as f32)).normalize_or(Vec3::Z);
+        self.turning = Some(if n.z.abs() > 0.9999 {
             // From above or below, with +Y up.
-            -std::f32::consts::FRAC_PI_2
+            [-FRAC_PI_2, FRAC_PI_2 * n.z.signum()]
         } else {
-            n[1].atan2(n[0])
+            [n.y.atan2(n.x), n.z.asin()]
+        });
+    }
+
+    /// Moves the camera a bit further to where it is turning.
+    fn turn(&mut self, ctx: &egui::Context) {
+        use std::f32::consts::{PI, TAU};
+        let Some([yaw, pitch]) = self.turning else {
+            return;
         };
+        let part = 1.0 - (-ctx.input(|i| i.stable_dt).min(0.1) * 14.0).exp();
+        let c = &mut self.camera;
+        let left = (yaw - c.yaw + PI).rem_euclid(TAU) - PI;
+        if left.abs().max((pitch - c.pitch).abs()) < 2e-3 {
+            (c.yaw, c.pitch) = (yaw, pitch);
+            self.turning = None;
+        } else {
+            c.yaw += left * part;
+            c.pitch += (pitch - c.pitch) * part;
+            ctx.request_repaint();
+        }
         self.dirty = true;
     }
 
     /// The point of a product's visible surface (cut surfaces included) at a position on the
     /// screen in normalised device coordinates.
-    pub fn surface_at(&self, product: u32, at: [f32; 2]) -> Option<Hit> {
-        let (point, normal) = self.surface(product, at)?;
-        Some(Hit { point, normal })
+    pub fn surface_at(&self, element: Elem, at: [f32; 2]) -> Option<Hit> {
+        let layer = self.layers.iter().position(|l| l.key == element.0)?;
+        self.surface(layer, element.1, at)
+    }
+
+    /// The element with this number among those of all files.
+    fn element(&self, id: u32) -> Option<(usize, u32)> {
+        let k = self
+            .layers
+            .partition_point(|l| l.base <= id)
+            .checked_sub(1)?;
+        Some((k, id - self.layers[k].base))
+    }
+
+    fn size(&self) -> Option<[u32; 2]> {
+        self.target.as_ref().map(|t| t.0.size)
     }
 
     /// The point to measure from for a click: the nearest corner or edge of the elements visible
     /// within `reach` pixels, else the surface under the click.
     pub fn measure_point(&self, at: [f32; 2], reach: f32) -> Option<Hit> {
-        let [w, h] = self.targets.as_ref()?.size.map(|x| x as f32);
+        let [w, h] = self.size()?.map(|x| x as f32);
         let (cx, cy) = ((at[0] + 1.0) * 0.5 * w, (1.0 - at[1]) * 0.5 * h);
         let lo = |c: f32| (c - reach).max(0.0) as u32;
         let (x0, y0) = (lo(cx), lo(cy));
@@ -1020,7 +1418,10 @@ impl Viewer {
         let ndc = |p: [f32; 2]| [p[0] / w * 2.0 - 1.0, 1.0 - p[1] / h * 2.0];
         let mut found = Vec::new();
         for &(id, (_, p)) in near.iter().take(16) {
-            let edges = self.edges(id - 1);
+            let Some((layer, product)) = self.element(id - 1) else {
+                continue;
+            };
+            let edges = self.edges(layer, product);
             let cursor = [cx as f64, cy as f64];
             for s in section::snaps(&edges, cursor, reach as f64, project) {
                 // Corners win from the edges that meet there.
@@ -1030,9 +1431,12 @@ impl Viewer {
         }
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, id, pixel, point) in found.into_iter().take(40) {
-            let Some(([x, y], depth)) = project(point) else {
+            let (Some(([x, y], _)), Some((layer, product))) =
+                (project(point), self.element(id - 1))
+            else {
                 continue;
             };
+            let depth = |p: [f64; 3]| self.camera.depth(Vec3::from(p.map(|x| x as f32)));
             // Hidden behind another element?
             let (px, py) = (x as i64 - x0 as i64, y as i64 - y0 as i64);
             let (cols, rows) = ((x1 - x0) as i64, (y1 - y0) as i64);
@@ -1047,36 +1451,29 @@ impl Viewer {
                 continue;
             }
             // Behind the element itself? Two pixels of room for rounding.
-            let room = depth * 4.0 * (self.camera.fov as f64 * 0.5).tan() / h as f64;
-            let front = self.surface(id - 1, ndc([x as f32, y as f32]));
-            let front = front.and_then(|f| project(f.0));
-            if front.is_some_and(|(_, d)| d < depth - room) {
+            let room = self.camera.height_at(depth(point)) * 2.0 / h;
+            let front = self.surface(layer, product, ndc([x as f32, y as f32]));
+            if front.is_some_and(|f| depth(f.point) < depth(point) - room) {
                 continue;
             }
-            let Some((_, normal)) = self.surface(id - 1, ndc(pixel)) else {
+            let Some(Hit { normal, .. }) = self.surface(layer, product, ndc(pixel)) else {
                 continue;
             };
             return Some(Hit { point, normal });
         }
         // No corner or edge: the surface nearest to the click.
-        near.iter()
-            .find_map(|&(id, (_, p))| self.surface_at(id - 1, ndc(p)))
-    }
-
-    /// Is a point on the visible side of all section planes?
-    fn shown(&self, p: [f64; 3]) -> bool {
-        let slack = self.scene.as_ref().map_or(0.0, |s| slack(s.bounds));
-        let mut planes = self.slots.iter().filter_map(|s| s.plane);
-        planes.all(|c| dot(c.normal, p) <= c.pos + slack * 2.0)
+        near.iter().find_map(|&(id, (_, p))| {
+            let (layer, product) = self.element(id - 1)?;
+            self.surface(layer, product, ndc(p))
+        })
     }
 
     /// Edges of a product that are not cut away, with the outlines of its cut surfaces.
-    fn edges(&self, product: u32) -> Vec<[[f64; 3]; 2]> {
-        let Some(scene) = &self.scene else {
-            return Vec::new();
-        };
+    fn edges(&self, layer: usize, product: u32) -> Vec<[[f64; 3]; 2]> {
+        let l = &self.layers[layer];
+        let scene = &l.scene;
         let mut out = section::edges(&scene.geometry, product);
-        for c in self.slots.iter().filter_map(|s| s.plane) {
+        for c in l.planes() {
             // Shorten edges that go through the plane.
             out.retain_mut(|e| {
                 let d = e.map(|p| dot(c.normal, p) - c.pos);
@@ -1091,52 +1488,140 @@ impl Viewer {
                 true
             });
         }
-        for c in self.slots.iter().filter_map(|s| s.plane) {
+        for c in l.planes() {
             if let Some(cut) = section::cut_one(&scene.geometry, product, c.normal, c.pos) {
                 let new = section::cut_edges(&cut);
-                out.extend(
-                    new.into_iter()
-                        .filter(|e| self.shown(e[0]) && self.shown(e[1])),
-                );
+                out.extend(new.into_iter().filter(|e| l.shown(e[0]) && l.shown(e[1])));
             }
         }
+        let place = |p: [f64; 3]| l.place.transform_point3(p.into()).to_array();
+        out.iter_mut().for_each(|e| *e = e.map(place));
         out
     }
 
-    /// See [`Self::surface_at`]: the point, and the direction it faces.
-    fn surface(&self, product: u32, at: [f32; 2]) -> Option<([f64; 3], [f64; 3])> {
-        let (scene, t) = (self.scene.as_ref()?, self.targets.as_ref()?);
-        let g = &scene.geometry;
-        let eye = self.camera.eye();
+    /// See [`Self::surface_at`].
+    fn surface(&self, layer: usize, product: u32, at: [f32; 2]) -> Option<Hit> {
+        let (l, size) = (&self.layers[layer], self.size()?);
+        let g = &l.scene.geometry;
         let (right, up) = self.camera.basis();
-        let h = (self.camera.fov * 0.5).tan();
-        let w = h * t.size[0] as f32 / t.size[1] as f32;
-        let fwd = (self.camera.target - eye).normalize();
-        let dir = (fwd + right * (at[0] * w) + up * (at[1] * h)).normalize();
-        let (from, dir) = (eye.as_dvec3().to_array(), dir.as_dvec3().to_array());
+        let fwd = self.camera.forward();
+        let h = self.camera.height_at(1.0) * 0.5;
+        let w = h * size[0] as f32 / size[1] as f32;
+        let aside = right * (at[0] * w) + up * (at[1] * h);
+        let (from, dir) = if self.camera.parallel {
+            (self.camera.eye() + aside + fwd * self.camera.range().0, fwd)
+        } else {
+            (self.camera.eye(), fwd + aside)
+        };
+        // In the coordinates of the file.
+        let from = l.back.transform_point3(from.as_dvec3()).to_array();
+        let dir = l.back.transform_vector3(dir.as_dvec3());
+        let dir = dir.normalize().to_array();
         let depth = |p: [f64; 3]| dot(dir, p) - dot(dir, from);
-        let room = slack(scene.bounds) * 2.0;
-        let mut hit = section::raycast(g, product, from, dir, |p| self.shown(p));
-        for c in self.slots.iter().filter_map(|s| s.plane) {
+        let room = slack(l.scene.bounds) * 2.0;
+        let mut hit = section::raycast(g, product, from, dir, |p| l.shown(p));
+        for c in l.planes() {
             let p = section::cut_one(g, product, c.normal, c.pos)
                 .and_then(|cut| section::hit_cut(&cut, c.normal, from, dir))
-                .filter(|p| self.shown(*p));
+                .filter(|p| l.shown(*p));
             if let Some(p) = p {
                 if hit.is_none_or(|(q, _)| depth(p) <= depth(q) + room) {
                     hit = Some((p, c.normal));
                 }
             }
         }
-        hit
+        let (point, normal) = hit?;
+        Some(Hit {
+            point: l.place.transform_point3(point.into()).to_array(),
+            normal: l
+                .place
+                .transform_vector3(normal.into())
+                .normalize()
+                .to_array(),
+        })
+    }
+
+    /// The cube in the corner that shows how the view is turned. Clicking a side, an edge or a
+    /// corner looks at the model from there; dragging it turns the view.
+    fn view_cube(&mut self, ui: &mut egui::Ui, view: egui::Rect) -> Vec<egui::Shape> {
+        const SIZE: f32 = 96.0;
+        if self.layers.is_empty() || view.width() < 3.0 * SIZE || view.height() < 2.0 * SIZE {
+            return Vec::new();
+        }
+        let corner = view.right_top() + egui::vec2(-SIZE - 10.0, 10.0);
+        let rect = egui::Rect::from_min_size(corner, egui::Vec2::splat(SIZE));
+        let resp = ui.interact(
+            rect,
+            ui.scope_id().with("view cube"),
+            egui::Sense::click_and_drag(),
+        );
+        if resp.dragged_by(egui::PointerButton::Primary) {
+            let d = resp.drag_delta();
+            self.turning = None;
+            let target = self.camera.target;
+            self.camera.orbit(target, -d.x * 0.012, d.y * 0.012);
+            self.dirty = true;
+        }
+        let ((right, up), fwd) = (self.camera.basis(), self.camera.forward());
+        let flat = |p: Vec3| {
+            rect.center() + egui::vec2(p.dot(right), -p.dot(up)) * (SIZE * 0.5 / 3f32.sqrt())
+        };
+        let mouse = resp.hover_pos().filter(|_| !resp.dragged());
+        let mut shapes = Vec::new();
+        let mut chosen = None;
+        for (name, n, x) in [
+            ("TOP", Vec3::Z, Vec3::X),
+            ("BOTTOM", -Vec3::Z, Vec3::X),
+            ("FRONT", -Vec3::Y, Vec3::X),
+            ("BACK", Vec3::Y, -Vec3::X),
+            ("RIGHT", Vec3::X, Vec3::Y),
+            ("LEFT", -Vec3::X, -Vec3::Y),
+        ] {
+            let facing = -n.dot(fwd);
+            if facing < 0.02 {
+                continue;
+            }
+            let y = n.cross(x);
+            let quad = |a: [f32; 2], b: [f32; 2]| {
+                [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]]
+                    .map(|[i, j]| flat(n + x * i + y * j))
+                    .to_vec()
+            };
+            let grey = (120.0 + 115.0 * facing) as u8;
+            shapes.push(egui::Shape::convex_polygon(
+                quad([-1.0; 2], [1.0; 2]),
+                egui::Color32::from_rgb(grey, grey, grey.saturating_add(6)),
+                egui::Stroke::new(1.0, egui::Color32::from_gray(70)),
+            ));
+            // The middle, the edges and the corners of the side.
+            let bounds = [-1.0, -0.6, 0.6, 1.0];
+            for (i, j) in (0..9).map(|k| (k % 3, k / 3)) {
+                let part = quad([bounds[i], bounds[j]], [bounds[i + 1], bounds[j + 1]]);
+                if mouse.is_some_and(|m| within(&part, m)) {
+                    chosen = Some(n + x * (i as f32 - 1.0) + y * (j as f32 - 1.0));
+                    let blue = egui::Color32::from_rgb(90, 170, 255);
+                    shapes.push(egui::Shape::convex_polygon(part, blue, egui::Stroke::NONE));
+                }
+            }
+            if facing > 0.35 {
+                let font = egui::FontId::proportional(11.0);
+                let color = egui::Color32::from_gray(25);
+                let text = ui.painter().layout_no_wrap(name.into(), font, color);
+                let at = egui::Align2::CENTER_CENTER.anchor_size(flat(n), text.size());
+                shapes.push(egui::Shape::galley(at.min, text, color));
+            }
+        }
+        if let (Some(from), true) = (chosen, resp.clicked()) {
+            self.look_from(from.as_dvec3().to_array());
+            ui.ctx().request_repaint();
+        }
+        resp.on_hover_text_at_pointer("Click a side, an edge or a corner to look from there");
+        shapes
     }
 
     fn draw_measures(&self, ui: &egui::Ui, rect: egui::Rect) {
-        let (Some(vp), Some(unit)) = (
-            self.view_proj(),
-            self.scene.as_ref().map(|s| s.geometry.unit),
-        ) else {
-            return;
-        };
+        let Some(vp) = self.view_proj() else { return };
+        let unit = self.space().unit;
         let painter = ui.painter().with_clip_rect(rect);
         let clip = |p: [f64; 3]| vp * Vec3::from(p.map(|x| x as f32)).extend(1.0);
         let screen = |q: Vec4| {
@@ -1145,7 +1630,7 @@ impl Viewer {
                 rect.min.y + (1.0 - q.y / q.w) * 0.5 * rect.height(),
             )
         };
-        let near = (self.camera.dist * 0.002).max(1e-4);
+        let near = self.camera.near();
         let line = egui::Color32::from_rgb(255, 70, 160);
         let dot = |p: egui::Pos2| {
             painter.circle(p, 4.0, line, egui::Stroke::new(1.5, egui::Color32::WHITE));
@@ -1189,21 +1674,23 @@ impl Viewer {
     }
 
     pub fn clear(&mut self) {
-        self.scene = None;
-        self.scene_no += 1;
+        self.layers.clear();
+        self.space = None;
+        self.planes = Default::default();
+        self.turning = None;
         self.measures.clear();
         self.measure_from = None;
-        self.slots = Default::default();
-        self.state_buf = None;
-        self.bind_group = None;
         self.dirty = true;
     }
 
     /// Per-product colour and flags (see [`HIDDEN`], [`SELECTED`], [`FADED`]).
-    pub fn set_state(&mut self, state: &[u32]) {
-        self.any_clear = state.iter().any(|s| s >> 26 != 0 && s & HIDDEN == 0);
+    pub fn set_state(&mut self, key: u64, state: &[u32]) {
+        let Some(l) = self.layers.iter_mut().find(|l| l.key == key) else {
+            return;
+        };
+        l.any_clear = state.iter().any(|s| s >> 26 != 0 && s & HIDDEN == 0);
         let bytes: &[u8] = bytemuck::cast_slice(state);
-        let fits = self
+        let fits = l
             .state_buf
             .as_ref()
             .is_some_and(|b| b.size() == bytes.len().max(4) as u64);
@@ -1214,13 +1701,13 @@ impl Viewer {
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            self.bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            l.bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ifc bg"),
                 layout: &self.bgl,
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: self.globals.as_entire_binding(),
+                        resource: l.globals.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
@@ -1228,11 +1715,11 @@ impl Viewer {
                     },
                 ],
             }));
-            self.state_buf = Some(buf);
+            l.state_buf = Some(buf);
         }
         if !bytes.is_empty() {
             self.queue
-                .write_buffer(self.state_buf.as_ref().unwrap(), 0, bytes);
+                .write_buffer(l.state_buf.as_ref().unwrap(), 0, bytes);
         }
         self.dirty = true;
     }
@@ -1242,102 +1729,94 @@ impl Viewer {
         self.dirty = true;
     }
 
-    fn ensure_targets(&mut self, size: [u32; 2]) {
-        if self.targets.as_ref().is_some_and(|t| t.size == size) {
+    fn ensure_target(&mut self, size: [u32; 2]) {
+        if self.size() == Some(size) {
             return;
         }
-        let tex = |label: &str, format, samples, usage| {
-            self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width: size[0],
-                    height: size[1],
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: samples,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage,
-                view_formats: &[],
-            })
-        };
-        let msaa = tex(
-            "msaa",
-            COLOR_FORMAT,
-            MSAA,
-            wgpu::TextureUsages::RENDER_ATTACHMENT,
-        )
-        .create_view(&Default::default());
-        let resolve = tex(
-            "resolve",
-            COLOR_FORMAT,
-            1,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        );
-        let resolve_view = resolve.create_view(&Default::default());
-        let depth = tex(
-            "depth",
-            DEPTH_FORMAT,
-            MSAA,
-            wgpu::TextureUsages::RENDER_ATTACHMENT,
-        )
-        .create_view(&Default::default());
+        let frame = self.post.frame(&self.device, size);
         let mut r = self.renderer.write();
-        let tex_id = match &self.targets {
-            Some(t) => {
+        let linear = wgpu::FilterMode::Linear;
+        let id = match &self.target {
+            Some((_, id)) => {
                 r.update_egui_texture_from_wgpu_texture(
                     &self.device,
-                    &resolve_view,
-                    wgpu::FilterMode::Linear,
-                    t.tex_id,
+                    &frame.result_view,
+                    linear,
+                    *id,
                 );
-                t.tex_id
+                *id
             }
-            None => {
-                r.register_native_texture(&self.device, &resolve_view, wgpu::FilterMode::Linear)
-            }
+            None => r.register_native_texture(&self.device, &frame.result_view, linear),
         };
         drop(r);
-        self.targets = Some(Targets {
-            size,
-            msaa,
-            resolve,
-            resolve_view,
-            depth,
-            tex_id,
-        });
+        self.target = Some((frame, id));
         self.dirty = true;
     }
 
-    fn write_globals(&self, aspect: f32) {
-        // A plane that cuts nothing: 0 > 1 is never true.
-        let mut planes = [[0.0, 0.0, 0.0, 1.0]; MAX_PLANES];
-        let slack = self.scene.as_ref().map_or(0.0, |s| slack(s.bounds));
-        for (g, s) in planes.iter_mut().zip(&self.slots) {
-            if let Some(p) = s.plane {
-                let n = p.normal.map(|x| x as f32);
-                // Faces exactly in the plane stay.
-                *g = [n[0], n[1], n[2], (p.pos + slack) as f32];
-            }
-        }
-        let g = Globals {
-            view_proj: self.camera.view_proj(aspect).to_cols_array_2d(),
-            eye: self.camera.eye().extend(1.0).to_array(),
-            sel: [0.15, 0.55, 1.0, 1.0],
-            planes,
+    /// Prepares drawing the part of a picture of size `full` that starts at `origin`.
+    fn write_globals(&self, full: [u32; 2], origin: [u32; 2], size: [u32; 2]) {
+        let aspect = full[0] as f32 / full[1] as f32;
+        let part = |k: usize| {
+            let (f, o, s) = (full[k] as f32, origin[k] as f32, size[k] as f32);
+            (f / s, (f - 2.0 * o) / s - 1.0)
         };
-        self.queue
-            .write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
+        let ((sx, tx), (sy, ty)) = (part(0), part(1));
+        let tile = Mat4::from_cols(
+            Vec4::new(sx, 0.0, 0.0, 0.0),
+            Vec4::new(0.0, sy, 0.0, 0.0),
+            Vec4::new(0.0, 0.0, 1.0, 0.0),
+            Vec4::new(tx, -ty, 0.0, 1.0),
+        );
+        let view = tile * self.camera.view_proj(aspect);
+        // For `nearer` in the shader.
+        let shift = if self.camera.parallel {
+            let (near, far) = self.camera.range();
+            self.camera.dist / (far - near)
+        } else {
+            0.0
+        };
+        for l in &self.layers {
+            // A plane that cuts nothing: 0 > 1 is never true.
+            let mut planes = [[0.0, 0.0, 0.0, 1.0]; MAX_PLANES];
+            let slack = slack(l.scene.bounds);
+            for (g, s) in planes.iter_mut().zip(&l.slots) {
+                if let Some(p) = s.plane {
+                    let n = p.normal.map(|x| x as f32);
+                    // Faces exactly in the plane stay.
+                    *g = [n[0], n[1], n[2], (p.pos + slack) as f32];
+                }
+            }
+            // Light and eye in the coordinates of the file.
+            let turned = |v: Vec3| l.back.transform_vector3(v.as_dvec3()).normalize().as_vec3();
+            let eye = if self.camera.parallel {
+                turned(-self.camera.forward()).extend(0.0)
+            } else {
+                let eye = self.camera.eye().as_dvec3();
+                l.back.transform_point3(eye).as_vec3().extend(1.0)
+            };
+            let quality = if self.quality { 1.0 } else { 0.0 };
+            let g = Globals {
+                view_proj: (view * l.place.as_mat4()).to_cols_array_2d(),
+                eye: eye.to_array(),
+                sel: [0.15, 0.55, 1.0, 1.0],
+                sun: turned(Vec3::new(0.35, 0.2, 0.9)).extend(quality).to_array(),
+                up: turned(Vec3::Z).extend(shift).to_array(),
+                base: [l.base, 0, 0, 0],
+                planes,
+            };
+            self.queue
+                .write_buffer(&l.globals, 0, bytemuck::bytes_of(&g));
+        }
     }
 
     fn draw<'p>(
         &'p self,
+        layer: &'p Layer,
         pass: &mut wgpu::RenderPass<'p>,
         inline: &'p wgpu::RenderPipeline,
         inst: &'p wgpu::RenderPipeline,
     ) {
-        let (Some(scene), Some(bg)) = (&self.scene, &self.bind_group) else {
+        let (scene, Some(bg)) = (&layer.scene, &layer.bind_group) else {
             return;
         };
         pass.set_bind_group(0, bg, &[]);
@@ -1366,14 +1845,15 @@ impl Viewer {
     /// Draws the cut surfaces, or their outlines. Those of an earlier plane position are left out.
     fn draw_cuts<'p>(
         &'p self,
+        layer: &'p Layer,
         pass: &mut wgpu::RenderPass<'p>,
         pipeline: &'p wgpu::RenderPipeline,
         lines: bool,
     ) {
-        let Some(bg) = &self.bind_group else { return };
+        let Some(bg) = &layer.bind_group else { return };
         pass.set_bind_group(0, bg, &[]);
         pass.set_pipeline(pipeline);
-        for s in &self.slots {
+        for s in &layer.slots {
             let Some(c) = s.cut.as_ref().filter(|c| Some(c.plane) == s.plane) else {
                 continue;
             };
@@ -1388,17 +1868,41 @@ impl Viewer {
     }
 
     /// Draws the elements, and their cut surfaces if there are section planes.
-    fn draw_all<'p>(&'p self, pass: &mut wgpu::RenderPass<'p>, pipes: &'p [Pipes; 2]) {
+    fn draw_all<'p>(
+        &'p self,
+        pass: &mut wgpu::RenderPass<'p>,
+        pipes: &'p [Pipes; 2],
+        only_clear: bool,
+    ) {
         let p = &pipes[self.sectioned() as usize];
-        self.draw(pass, &p.inline, &p.inst);
-        if self.sectioned() {
-            self.draw_cuts(pass, &p.cap, false);
+        for l in &self.layers {
+            if !l.visible || (only_clear && !l.any_clear) {
+                continue;
+            }
+            self.draw(l, pass, &p.inline, &p.inst);
+            if self.sectioned() {
+                self.draw_cuts(l, pass, &p.cap, false);
+            }
         }
     }
 
     fn render(&mut self) {
-        let Some(t) = &self.targets else { return };
-        self.write_globals(t.size[0] as f32 / t.size[1] as f32);
+        let center = self.bounds();
+        if center[0].is_finite() {
+            let (a, b) = (
+                Vec3::from_slice(&center[..3]),
+                Vec3::from_slice(&center[3..]),
+            );
+            self.camera.extent = ((a + b) * 0.5, (b - a).length() * 0.5);
+        }
+        if let Some((f, _)) = &self.target {
+            self.render_to(f, f.size, [0, 0], self.light_background);
+        }
+    }
+
+    /// Draws the part of a picture of size `full` that starts at `origin`.
+    fn render_to(&self, t: &post::Frame, full: [u32; 2], origin: [u32; 2], white: bool) {
+        self.write_globals(full, origin, t.size);
         let mut enc = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1406,9 +1910,9 @@ impl Viewer {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &t.msaa,
                     depth_slice: None,
-                    resolve_target: Some(&t.resolve_view),
+                    resolve_target: Some(&t.resolve),
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(if self.light_background {
+                        load: wgpu::LoadOp::Clear(if white {
                             wgpu::Color::WHITE
                         } else {
                             wgpu::Color {
@@ -1425,7 +1929,11 @@ impl Viewer {
                     view: &t.depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(0.0),
-                        store: wgpu::StoreOp::Discard,
+                        store: if self.quality {
+                            wgpu::StoreOp::Store
+                        } else {
+                            wgpu::StoreOp::Discard
+                        },
                     }),
                     stencil_ops: None,
                 }),
@@ -1433,54 +1941,167 @@ impl Viewer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            self.draw_all(&mut pass, &self.solid);
+            self.draw_all(&mut pass, &self.solid, false);
             if self.sectioned() {
-                self.draw_cuts(&mut pass, &self.cap_line, true);
+                for l in self.layers.iter().filter(|l| l.visible) {
+                    self.draw_cuts(l, &mut pass, &self.cap_line, true);
+                }
             }
-            if self.any_clear {
-                self.draw_all(&mut pass, &self.clear_depth);
-                self.draw_all(&mut pass, &self.clear_color);
+            self.draw_all(&mut pass, &self.clear_depth, true);
+            self.draw_all(&mut pass, &self.clear_color, true);
+        }
+        let c = &self.camera;
+        let half = c.height_at(1.0) * 0.5 / if c.parallel { c.dist } else { 1.0 };
+        let (near, far) = if c.parallel {
+            c.range()
+        } else {
+            (c.near(), 0.0)
+        };
+        let params = post::Params {
+            full: full.map(|x| x as f32),
+            origin: origin.map(|x| x as f32),
+            half: [half * full[0] as f32 / full[1] as f32, half],
+            near,
+            far,
+            dist: c.dist,
+            parallel: c.parallel as u32,
+            effects: self.quality as u32,
+            step: (full[1] as f32 / 1200.0).round().max(1.0) as i32,
+        };
+        self.post.run(&self.queue, &mut enc, t, params);
+        self.queue.submit([enc.finish()]);
+    }
+
+    /// The view as a picture of any size: red, green and blue of each pixel, row by row. Drawn in
+    /// tiles, so large ones need little memory on the graphics card.
+    pub fn picture(&self, size: [u32; 2], white: bool) -> Result<Vec<u8>, String> {
+        const TILE: u32 = 2048;
+        let margin = if self.quality {
+            post::margin(size[1])
+        } else {
+            0
+        };
+        let inner = TILE - 2 * margin.min(TILE / 4);
+        let [w, h] = size;
+        let mut out = vec![0; w as usize * h as usize * 3];
+        let mut frame: Option<post::Frame> = None;
+        for y in (0..h).step_by(inner as usize) {
+            for x in (0..w).step_by(inner as usize) {
+                let start = [x.saturating_sub(margin), y.saturating_sub(margin)];
+                let want = [(w - start[0]).min(TILE), (h - start[1]).min(TILE)];
+                let f = match frame.take().filter(|f| f.size == want) {
+                    Some(f) => f,
+                    None => self.post.frame(&self.device, want),
+                };
+                self.render_to(&f, size, start, white);
+                let from = [x - start[0], y - start[1]];
+                let part = [inner.min(w - x), inner.min(h - y)];
+                let pixels = self
+                    .read(&f.result, from, part)
+                    .ok_or("the graphics card did not return the picture")?;
+                for (r, line) in pixels.chunks_exact(part[0] as usize * 4).enumerate() {
+                    let at = ((y as usize + r) * w as usize + x as usize) * 3;
+                    let to = &mut out[at..at + part[0] as usize * 3];
+                    for (a, b) in to.chunks_exact_mut(3).zip(line.chunks_exact(4)) {
+                        a.copy_from_slice(&b[..3]);
+                    }
+                }
+                frame = Some(f);
             }
         }
+        Ok(out)
+    }
+
+    /// Reads part of a texture with 4 bytes per pixel.
+    fn read(&self, texture: &wgpu::Texture, from: [u32; 2], size: [u32; 2]) -> Option<Vec<u8>> {
+        let row = (size[0] * 4).div_ceil(256) * 256;
+        let out = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("read"),
+            size: row as u64 * size[1] as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: from[0],
+                    y: from[1],
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &out,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(size[1]),
+                },
+            },
+            wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+        );
         self.queue.submit([enc.finish()]);
-        let _ = &t.resolve;
+        out.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        self.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        let data = out.slice(..).get_mapped_range().ok()?;
+        let lines = data.chunks_exact(row as usize);
+        Some(
+            lines
+                .flat_map(|l| &l[..size[0] as usize * 4])
+                .copied()
+                .collect(),
+        )
     }
 
     /// Renders element ids and returns the product under pixel (x, y).
-    fn pick(&self, x: u32, y: u32) -> Option<u32> {
+    fn pick(&self, x: u32, y: u32) -> Option<Elem> {
         self.pick_region(x, y, x + 1, y + 1)?.into_iter().next()
     }
 
     /// The current view-projection matrix (None before the first frame).
     pub fn view_proj(&self) -> Option<Mat4> {
-        let t = self.targets.as_ref()?;
-        Some(self.camera.view_proj(t.size[0] as f32 / t.size[1] as f32))
+        let size = self.size()?;
+        Some(self.camera.view_proj(size[0] as f32 / size[1] as f32))
+    }
+
+    /// The same for points in the coordinates of a file.
+    pub fn view_proj_of(&self, key: u64) -> Option<Mat4> {
+        Some(self.view_proj()? * self.layer(key)?.place.as_mat4())
     }
 
     /// Renders element ids and returns the distinct products visible in pixels
     /// x0..x1, y0..y1.
-    fn pick_region(&self, x0: u32, y0: u32, x1: u32, y1: u32) -> Option<Vec<u32>> {
+    fn pick_region(&self, x0: u32, y0: u32, x1: u32, y1: u32) -> Option<Vec<Elem>> {
         let mut seen = std::collections::HashSet::new();
         for v in self.pick_pixels(x0, y0, x1, y1)? {
             if v != 0 {
                 seen.insert(v - 1);
             }
         }
-        Some(seen.into_iter().collect())
+        let elem = |id: u32| {
+            let (layer, product) = self.element(id)?;
+            Some((self.layers[layer].key, product))
+        };
+        Some(seen.into_iter().filter_map(elem).collect())
     }
 
     /// The same per pixel, row by row: 0 for the background, else product + 1.
     fn pick_pixels(&self, x0: u32, y0: u32, x1: u32, y1: u32) -> Option<Vec<u32>> {
-        let t = self.targets.as_ref()?;
-        let (w, h) = (t.size[0], t.size[1]);
+        let [w, h] = self.size()?;
         let (x0, y0) = (x0.min(w), y0.min(h));
         let (x1, y1) = (x1.min(w), y1.min(h));
         if x1 <= x0 || y1 <= y0 {
             return Some(Vec::new());
         }
         let (rw, rh) = (x1 - x0, y1 - y0);
-        let row = (rw * 4).div_ceil(256) * 256;
-        self.write_globals(w as f32 / h as f32);
+        self.write_globals([w, h], [0, 0], [w, h]);
         let mk = |format, usage| {
             self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("pick"),
@@ -1506,12 +2127,6 @@ impl Viewer {
             ids.create_view(&Default::default()),
             depth.create_view(&Default::default()),
         );
-        let out = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("pick out"),
-            size: (row * rh) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
         let mut enc = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1537,45 +2152,12 @@ impl Viewer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            self.draw_all(&mut pass, &self.ids);
+            self.draw_all(&mut pass, &self.ids, false);
         }
-        enc.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &ids,
-                mip_level: 0,
-                origin: wgpu::Origin3d { x: x0, y: y0, z: 0 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &out,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row),
-                    rows_per_image: Some(rh),
-                },
-            },
-            wgpu::Extent3d {
-                width: rw,
-                height: rh,
-                depth_or_array_layers: 1,
-            },
-        );
         self.queue.submit([enc.finish()]);
-        out.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        self.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
-        let ids = {
-            let data = out.slice(..).get_mapped_range().ok()?;
-            let mut out = Vec::with_capacity((rw * rh) as usize);
-            for r in 0..rh as usize {
-                let line = &data[r * row as usize..r * row as usize + rw as usize * 4];
-                for px in line.chunks_exact(4) {
-                    out.push(u32::from_le_bytes([px[0], px[1], px[2], px[3]]));
-                }
-            }
-            out
-        };
-        out.unmap();
-        Some(ids)
+        let bytes = self.read(&ids, [x0, y0], [rw, rh])?;
+        let id = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        Some(bytes.chunks_exact(4).map(id).collect())
     }
 
     /// Draws the 3D view into `ui` and handles camera input. Returns a pick event on click.
@@ -1586,7 +2168,7 @@ impl Viewer {
             ((rect.width() * ppp) as u32).max(1),
             ((rect.height() * ppp) as u32).max(1),
         ];
-        self.ensure_targets(size);
+        self.ensure_target(size);
         let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
 
         // Camera input.
@@ -1666,6 +2248,7 @@ impl Viewer {
                     let hit = self.surface_at(self.pick(x as u32, y as u32)?, at)?;
                     Some(Vec3::from(hit.point.map(|x| x as f32)))
                 });
+                self.turning = None;
                 if let Some(p) = self.pivot {
                     self.camera.focus_on(p);
                 }
@@ -1678,8 +2261,7 @@ impl Viewer {
             || (resp.dragged_by(egui::PointerButton::Primary) && ui.input(|i| i.modifiers.shift))
         {
             let (right, up) = self.camera.basis();
-            let scale =
-                2.0 * self.camera.dist * (self.camera.fov * 0.5).tan() / rect.height().max(1.0);
+            let scale = self.camera.height_at(self.camera.dist) / rect.height().max(1.0);
             self.camera.target += (-right * delta.x + up * delta.y) * scale;
             self.dirty = true;
         }
@@ -1707,21 +2289,24 @@ impl Viewer {
             }
         }
 
+        let cube = self.view_cube(ui, rect);
+        self.turn(ui.ctx());
         self.update_cuts(ui.ctx());
-        if self.dirty && self.bind_group.is_some() {
+        if self.dirty && self.layers.iter().any(|l| l.bind_group.is_some()) {
             self.render();
             self.dirty = false;
         }
-        if let Some(t) = &self.targets {
-            if self.scene.is_some() {
+        if let Some((_, id)) = &self.target {
+            if !self.layers.is_empty() {
                 ui.painter().image(
-                    t.tex_id,
+                    *id,
                     rect,
                     egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                     egui::Color32::WHITE,
                 );
             }
         }
+        ui.painter().extend(cube);
         if !resp.dragged_by(egui::PointerButton::Primary) {
             self.pivot = None;
         }
@@ -1752,6 +2337,16 @@ impl Viewer {
         }
         event
     }
+}
+
+/// Is a point inside a convex shape?
+fn within(shape: &[egui::Pos2], p: egui::Pos2) -> bool {
+    let side = |k: usize| {
+        let (a, b) = (shape[k], shape[(k + 1) % shape.len()]);
+        (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
+    };
+    let first = side(0);
+    (0..shape.len()).all(|k| side(k) * first > 0.0)
 }
 
 /// Rounding room for coordinates of this size.
@@ -1795,18 +2390,6 @@ impl CutBuffers {
         flush(&mut tris, &mut lines);
         CutBuffers { plane, parts }
     }
-}
-
-fn look_at(eye: Vec3, center: Vec3, up: Vec3) -> Mat4 {
-    let f = (center - eye).normalize();
-    let s = f.cross(up).normalize_or(Vec3::X);
-    let u = s.cross(f);
-    Mat4::from_cols(
-        Vec4::new(s.x, u.x, -f.x, 0.0),
-        Vec4::new(s.y, u.y, -f.y, 0.0),
-        Vec4::new(s.z, u.z, -f.z, 0.0),
-        Vec4::new(-s.dot(eye), -u.dot(eye), f.dot(eye), 1.0),
-    )
 }
 
 /// Display colour for a class (sRGB, 0xBBGGRR).
@@ -1872,11 +2455,67 @@ mod tests {
         let near = |a: [f32; 2]| (a[0] - before[0]).abs() + (a[1] - before[1]).abs() < 1e-4;
         c.focus_on(p);
         assert!(near(at(&c)));
+        turned(&mut c);
+        // The same in a parallel view.
+        let mut c = Camera {
+            target: Vec3::new(10.0, 20.0, 5.0),
+            dist: 50.0,
+            parallel: true,
+            ..Default::default()
+        };
+        turned(&mut c);
+    }
+
+    fn turned(c: &mut Camera) {
+        let p = Vec3::new(14.0, 13.0, 9.0);
+        let at = |c: &Camera| {
+            let q = c.view_proj(1.5) * p.extend(1.0);
+            assert!(q.z > 0.0 && q.z < q.w);
+            [q.x / q.w, q.y / q.w]
+        };
+        let before = at(c);
+        let near = |a: [f32; 2]| (a[0] - before[0]).abs() + (a[1] - before[1]).abs() < 1e-4;
+        c.focus_on(p);
+        assert!(near(at(c)));
         for _ in 0..200 {
             c.orbit(p, 0.03, 0.01);
         }
-        assert!(near(at(&c)), "{before:?} {:?}", at(&c));
-        assert!(c.pitch == 1.55 && c.yaw > 3.0);
+        assert!(near(at(c)), "{before:?} {:?}", at(c));
+        assert!(c.pitch == FRAC_PI_2 && c.yaw > 3.0);
+    }
+
+    #[test]
+    fn placing_a_file() {
+        // The view is in millimetres, the other file in metres.
+        let space = Space {
+            unit: 0.001,
+            origin: [5000.0, 0.0, 0.0],
+        };
+        let same = Position::default().matrix(space, 0.001, [5000.0, 0.0, 0.0]);
+        assert_eq!(same, DMat4::IDENTITY);
+        let p = Position {
+            at: [10.0, 0.0, 1.0],
+            turn: [0.0, 0.0, 90.0],
+        };
+        let m = p.matrix(space, 1.0, [100.0, 0.0, 0.0]);
+        // 101 m along X in the file: 101 m along Y after turning, then moved.
+        let q = m.transform_point3(DVec3::new(1.0, 0.0, 0.0));
+        assert_eq!(q.to_array(), [5000.0, 101_000.0, 1000.0]);
+        // X first, then Z: Y goes to Z, which stays.
+        let p = Position {
+            at: [0.0; 3],
+            turn: [90.0, 0.0, 90.0],
+        };
+        let m = p.matrix(
+            Space {
+                unit: 1.0,
+                origin: [0.0; 3],
+            },
+            1.0,
+            [0.0; 3],
+        );
+        assert_eq!(m.transform_point3(DVec3::Y).to_array(), [0.0, 0.0, 1.0]);
+        assert_eq!(m.transform_point3(DVec3::X).to_array(), [0.0, 1.0, 0.0]);
     }
 
     #[test]
@@ -1903,6 +2542,6 @@ mod tests {
         naga::valid::Validator::new(Default::default(), Default::default())
             .validate(&m)
             .unwrap();
-        assert_eq!(std::mem::size_of::<Globals>(), 96 + 16 * MAX_PLANES);
+        assert_eq!(std::mem::size_of::<Globals>(), 144 + 16 * MAX_PLANES);
     }
 }

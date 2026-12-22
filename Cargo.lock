@@ -1498,6 +1498,7 @@ dependencies = [
  "egui_extras",
  "glam",
  "ifc-core",
+ "png",
  "rayon",
  "rfd",
 ]

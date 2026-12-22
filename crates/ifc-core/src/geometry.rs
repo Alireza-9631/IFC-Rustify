@@ -671,6 +671,25 @@ impl Colors {
     }
 }
 
+/// The shape of an element, and the representation of it that is shown. None if it has no items.
+pub(crate) fn shape_of(m: &Model, product: u32) -> Option<[u32; 2]> {
+    let cx = Ctx {
+        m,
+        angle_scale: 1.0,
+        unit: 1.0,
+    };
+    let shape = cx.attr(product, "Representation").and_then(|v| cx.r(&v))?;
+    let rep = cx.best_representation(shape)?;
+    (!items_of(m, rep).is_empty()).then_some([shape, rep])
+}
+
+/// What the colour of an element is attached to.
+pub(crate) fn items_of(m: &Model, rep: u32) -> Vec<u32> {
+    let items = m.attr(rep, "Items");
+    let ids = items.map(|v| crate::step::ref_ids(&v)).unwrap_or_default();
+    ids.into_iter().filter_map(|id| m.idx_of(id)).collect()
+}
+
 struct Ctx<'a> {
     m: &'a Model,
     angle_scale: f64,

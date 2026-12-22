@@ -84,6 +84,34 @@ enum Cmd {
         #[arg(short, long)]
         yes: bool,
     },
+    /// List the different values of an attribute or property, with how many elements have them.
+    Values {
+        file: PathBuf,
+        /// For example Class, Name or Pset_WallCommon.FireRating.
+        field: String,
+    },
+    /// Give elements a colour and save a new file.
+    Color {
+        input: PathBuf,
+        output: PathBuf,
+        /// Red, green and blue as in "#FF8000".
+        #[arg(long)]
+        color: String,
+        /// In percent: 0 is solid, 100 invisible.
+        #[arg(long, default_value_t = 0.0)]
+        transparency: f64,
+        /// Class to colour, e.g. IfcBeam. Repeatable.
+        #[arg(long = "class")]
+        classes: Vec<String>,
+        /// GlobalId to colour. Repeatable.
+        #[arg(long = "guid")]
+        guids: Vec<String>,
+        /// Colour elements matching all these conditions. Repeatable. See `find --help`.
+        #[arg(long = "where")]
+        conds: Vec<String>,
+        #[arg(short, long)]
+        yes: bool,
+    },
     /// Apply a changes file and save a new file. Lines:
     ///   DELETE <GlobalId>
     ///   TAG <GlobalId> <new tag>
@@ -338,6 +366,57 @@ fn run(cli: Cli) -> Result<(), String> {
                 eprintln!("{n:>10}  {c}");
             }
         }
+        Cmd::Values { file, field } => {
+            let m = open(&file)?;
+            let field = ifc_core::query::Field::parse(&field);
+            let t = Instant::now();
+            let v = ifc_core::query::values(&m, &field, &[]);
+            let mut counts = vec![0; v.texts.len()];
+            let mut without = 0;
+            for &i in &v.of {
+                match counts.get_mut(i as usize) {
+                    Some(c) => *c += 1,
+                    None => without += 1,
+                }
+            }
+            eprintln!(
+                "{} different values in {:.1}s",
+                counts.len(),
+                t.elapsed().as_secs_f32()
+            );
+            for (t, n) in v.texts.iter().zip(counts) {
+                println!("{n:>10}  {t}");
+            }
+            println!("{without:>10}  (no value)");
+        }
+        Cmd::Color {
+            input,
+            output,
+            color,
+            transparency,
+            classes,
+            guids,
+            conds,
+            yes,
+        } => {
+            let hex = color.trim().trim_start_matches('#');
+            let rgb = u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6);
+            let rgb = rgb.ok_or_else(|| format!("{color} is not a colour such as #FF8000"))?;
+            let rgb = [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8];
+            let m = open(&input)?;
+            let chosen = select(&m, &classes, &guids, &conds)?;
+            let targets = ifc_core::color::colorable(&m, &chosen);
+            eprintln!(
+                "{} elements to colour; {} have no shape.",
+                targets.len(),
+                chosen.len() - targets.len()
+            );
+            let e = Edit::SetColor {
+                targets,
+                color: ifc_core::color::pack(rgb, transparency / 100.0),
+            };
+            finish(&m, vec![e], &output, yes)?;
+        }
         Cmd::Edit {
             input,
             output,
@@ -526,7 +605,7 @@ fn finish(m: &Model, edits: Vec<Edit>, output: &Path, yes: bool) -> Result<(), S
     for (c, n) in preview.deleted_by_class(m).iter().take(12) {
         eprintln!("  {n:>9}  {c}");
     }
-    if requested == 0 && sets == 0 && props == 0 {
+    if requested == 0 && sets == 0 && props == 0 && preview.colors_changed == 0 {
         return Err("nothing to change".into());
     }
     if !yes && !confirm(&format!("Write {}?", output.display())) {

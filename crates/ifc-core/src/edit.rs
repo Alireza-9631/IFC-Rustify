@@ -39,6 +39,13 @@ pub enum Edit {
         name: String,
         prop: crate::props::NewProp,
     },
+    /// Give these elements a colour (see [`crate::color`]).
+    SetColor {
+        /// See [`crate::color::colorable`].
+        targets: Vec<u32>,
+        /// See [`crate::color::pack`].
+        color: u32,
+    },
 }
 
 /// A new record.
@@ -57,6 +64,8 @@ pub struct SavePlan {
     pub added: Vec<Added>,
     /// How many property values change, counted per element.
     pub props_changed: usize,
+    /// Elements that get another colour.
+    pub colors_changed: usize,
     pub warnings: Vec<String>,
 }
 
@@ -124,6 +133,7 @@ pub fn plan(m: &Model, edits: &[Edit]) -> Result<SavePlan, String> {
     st.run()?;
     let mut plan = st.plan;
     crate::props::apply(m, edits, &mut plan)?;
+    crate::color::apply(m, edits, &mut plan)?;
     Ok(plan)
 }
 

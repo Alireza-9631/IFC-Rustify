@@ -36,12 +36,27 @@ Open a file with **Open…**, by dropping it on the window, or by passing it on 
   Spaces are hidden unless **Spaces** is ticked.
   **Fade others (T)** makes everything but the selected elements see-through; you can still click
   the faded ones. Transparent colours in the file (glass) are shown transparent.
+  Click a side, an edge or a corner of the **view cube** to look from there, or drag it.
+  **Parallel (P)** switches between perspective and parallel projection, as in drawings.
+  **Best shading (Q)** adds better light, soft shadows and edge lines; its cost does not depend on
+  the size of the model. Turn it off for slow graphics cards.
+- **Colour… (C):** gives the selected elements a colour and transparency. It is written into the IFC
+  file on saving. Parts that share a shape with others are given their own record, so the others
+  keep their colour.
+- **Picture… (Ctrl+P):** saves the 3D view as a PNG, up to 12,000 pixels wide. Measurements are not
+  drawn in it.
+- **Several files:** **Add file…** (or dropping files on the window) shows more IFC files together.
+  The list at the top left shows or hides each one, and chooses which one is edited: that is also
+  the one whose elements the table lists and **Save as…** saves. Clicking an element in 3D switches
+  to its file. **Position…** moves a file (origin X, Y, Z in metres) and turns it (degrees about X,
+  then Y, then Z, around its own zero point). Units may differ. Positions are only for viewing.
 - **Section (X):** cuts the model open. **Height** cuts at a level like a floor plan, **X** and **Y**
   cut vertically, and **Face** cuts parallel to a face you click (for buildings that are not
   aligned with X and Y). They can be combined. Move a plane with its slider, or type a position in
   the coordinates of the file; **Flip** shows the other side, **Look** turns the view straight
   at the cut and **To selection** moves the planes through the selected elements. Cut surfaces are filled in the element's colour, with an outline, and can be clicked
-  to select it. Sections change only the view, never the file.
+  to select it. **Box** shows only what is inside a box, first around the selected elements, with a
+  field for each side. Sections change only the view, never the file.
 - **Measure (M):** click two points. A click near a corner or an edge of the element uses that
   corner or edge, also on cut surfaces. The distance is drawn in the view; above it are the
   differences in X, Y and height, and between two parallel faces the shortest distance. Esc
@@ -62,8 +77,11 @@ Open a file with **Open…**, by dropping it on the window, or by passing it on 
   button lists the properties in the model. Text comparisons ignore case; `>` and `<` compare
   numbers; a type's property values count for its instances. Searches see unsaved changes, and
   **Select unsaved changes** (or the field **Changed**) finds the elements you changed.
+- **Values… (Ctrl+L):** lists the different values of a property or attribute with the number of
+  elements. Tick some and select, filter or remove those elements from the selection.
+  **Colour by value** gives each value its own colour in 3D, only for viewing.
 - **Right-click a value** in the Properties panel to select (or show only) every element with the
-  same value, a different value, or that has the property at all.
+  same value, a different value, or that has the property at all, or to list all its values.
 - **Double-click a property** (or right-click, **Edit value…**) to change it on every
   selected element. The value keeps its type (text, number, true/false, …), and selected elements
   without the property are skipped. Elements that share the property set but are not selected keep
@@ -94,7 +112,12 @@ records will be removed. Nothing is written until **Save as…**, which always w
 | X | Section on/off |
 | M | Measure on/off |
 | T | Fade everything but the selection on/off |
+| P | Parallel projection on/off |
+| Q | Best shading on/off |
+| C | Colour the selected elements |
 | Ctrl+F | Find by data |
+| Ctrl+L | List values |
+| Ctrl+P | Save a picture |
 
 ## Command-line tool
 
@@ -117,6 +140,10 @@ ifc-rustify-cli set model.ifc out.ifc --prop "Pset_Status.Phase" --value 2 --whe
 
 # The same, and add the property to the elements that don't have it
 ifc-rustify-cli set model.ifc out.ifc --prop "My data.Zone" --value A --add text --class IfcBeam
+
+# List the values of a property, and colour elements
+ifc-rustify-cli values model.ifc "Pset_Status.Phase"
+ifc-rustify-cli color model.ifc out.ifc --color "#FF8000" --where "Pset_Status.Phase = 2"
 
 # Delete specific elements by GlobalId
 ifc-rustify-cli delete model.ifc out.ifc --guid 2O2Fr$t4X7Zf8NOew3FLOH --guid 1hOSvn6df7F8_7GcBWlRGQ
@@ -218,6 +245,8 @@ cargo test --release
 - [x] Transparency
 - [x] Section planes with filled cut surfaces
 - [x] Measuring distances
+- [x] View cube, parallel projection, better shading, pictures in high resolution
+- [x] Colouring elements, lists of values, several files together
 - [ ] Rendering performance work for huge models
 
 ## Development helpers

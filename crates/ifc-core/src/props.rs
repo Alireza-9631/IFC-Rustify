@@ -774,6 +774,7 @@ pub(crate) fn changed_names(edits: &[Edit]) -> FxHashMap<u32, Vec<String>> {
     for e in edits {
         let (targets, name) = match (e, put(e)) {
             (Edit::SetAttr { targets, attr, .. }, _) => (&targets[..], attr.clone()),
+            (Edit::SetColor { targets, .. }, _) => (&targets[..], "Colour".into()),
             (_, Some(p)) => (p.targets, format!("{}.{}", p.pset, p.name)),
             _ => continue,
         };

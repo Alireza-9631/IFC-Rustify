@@ -430,6 +430,159 @@ fn eval(m: &Model, c: &Cond, edits: &[Edit], progress: &(dyn Fn(f32) + Sync)) ->
     }
 }
 
+/// The value every product has for one attribute or property.
+pub struct Values {
+    /// The different values, sorted (numbers by size).
+    pub texts: Vec<String>,
+    /// Per product: index in `texts`, or [`NO_VALUE`].
+    pub of: Vec<u32>,
+}
+
+pub const NO_VALUE: u32 = u32::MAX;
+
+/// The values of a field, with `edits` applied. An element's own value wins over its type's; of
+/// several, the first one counts. Empty ones count as no value.
+pub fn values(m: &Model, field: &Field, edits: &[Edit]) -> Values {
+    let texts: Vec<Option<String>> = match field {
+        Field::Class => {
+            let class = |p: &crate::model::Product| Some(m.class_name(p.class).to_string());
+            m.products.par_iter().map(class).collect()
+        }
+        Field::Attr(a) => {
+            let edited = edited_attrs(edits);
+            let low = a.to_ascii_lowercase();
+            let text = |p: &crate::model::Product| {
+                if !edited.is_empty() {
+                    if let Some(v) = edited.get(&(p.rec, low.clone())) {
+                        return Some(v.clone());
+                    }
+                }
+                m.attr(p.rec, a).map(|v| v.display())
+            };
+            m.products.par_iter().map(text).collect()
+        }
+        Field::Prop { pset, name } => prop_values(m, edits, pset.as_deref(), name),
+        Field::Changed => {
+            let names = changed_names(edits);
+            let text = |p: &crate::model::Product| Some(names.get(&p.rec)?.join(", "));
+            m.products.iter().map(text).collect()
+        }
+        Field::Any => vec![None; m.products.len()],
+    };
+    let filled = |t: &Option<String>| {
+        let t = t.as_ref()?.trim();
+        (!t.is_empty()).then(|| t.to_string())
+    };
+    let texts: Vec<Option<String>> = texts.par_iter().map(filled).collect();
+    let different: rustc_hash::FxHashSet<&str> = texts.iter().flatten().map(|t| &**t).collect();
+    let mut sorted: Vec<&str> = different.into_iter().collect();
+    let number = |s: &str| s.replace(',', "").parse::<f64>().ok();
+    sorted.par_sort_by(|a, b| match (number(a), number(b)) {
+        (Some(x), Some(y)) => x.total_cmp(&y).then(a.cmp(b)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => (a.to_lowercase(), a).cmp(&(b.to_lowercase(), b)),
+    });
+    let at: FxHashMap<&str, u32> = sorted.iter().zip(0..).map(|(t, i)| (*t, i)).collect();
+    let of = texts.par_iter();
+    let of = of.map(|t| t.as_ref().map_or(NO_VALUE, |t| at[&**t]));
+    Values {
+        of: of.collect(),
+        texts: sorted.into_iter().map(String::from).collect(),
+    }
+}
+
+/// See [`values`].
+fn prop_values(m: &Model, edits: &[Edit], pset: Option<&str>, name: &str) -> Vec<Option<String>> {
+    let n = m.len() as u32;
+    let is = |i: u32, t: &str| m.type_name(i) == t;
+    // The value in each property set that has the property.
+    let in_set: FxHashMap<u32, String> = (0..n)
+        .into_par_iter()
+        .filter(|&i| is(i, "IFCPROPERTYSET") || is(i, "IFCELEMENTQUANTITY"))
+        .filter_map(|i| {
+            if pset.is_some_and(|ps| {
+                let set = m.attr(i, "Name");
+                let set = set.as_ref().and_then(|v| v.as_str()).unwrap_or_default();
+                !set.eq_ignore_ascii_case(ps)
+            }) {
+                return None;
+            }
+            let list = m.attr(i, "HasProperties");
+            let list = list.or_else(|| m.attr(i, "Quantities"))?;
+            let ids = crate::step::ref_ids(&list).into_iter();
+            let mut props = ids
+                .filter_map(|id| m.idx_of(id))
+                .filter(|&p| first_string_is(m, p, name));
+            let p = props.next()?;
+            Some((i, m.property_value_text(p, &m.params(p).ok()?)))
+        })
+        .collect();
+    let value_of = |v: &Value| {
+        let ids = crate::step::ref_ids(v).into_iter();
+        let mut values = ids.filter_map(|id| in_set.get(&m.idx_of(id)?));
+        values.next()
+    };
+    let related = |r: u32| {
+        let v = m.attr(r, "RelatedObjects");
+        let ids = v.map(|v| crate::step::ref_ids(&v)).unwrap_or_default();
+        ids.into_iter().filter_map(|id| m.idx_of(id))
+    };
+    // Per element: the lowest relationship with a value, so the result is always the same.
+    let own: Vec<(u32, &String)> = (0..n)
+        .into_par_iter()
+        .filter(|&r| is(r, "IFCRELDEFINESBYPROPERTIES"))
+        .filter_map(|r| {
+            let v = value_of(&m.attr(r, "RelatingPropertyDefinition")?)?;
+            Some((r, v))
+        })
+        .collect();
+    let mut found: Vec<Option<&String>> = vec![None; m.len()];
+    for (r, v) in own {
+        for e in related(r) {
+            let slot = &mut found[e as usize];
+            // An empty value gives way to a filled one.
+            if slot.is_none_or(|s| s.trim().is_empty()) {
+                *slot = Some(v);
+            }
+        }
+    }
+    let types: FxHashMap<u32, &String> = m
+        .products
+        .par_iter()
+        .filter(|p| m.flags(p.rec) & flags::TYPE_OBJECT != 0)
+        .filter_map(|p| Some((p.rec, value_of(&m.attr(p.rec, "HasPropertySets")?)?)))
+        .collect();
+    let by_type: Vec<(u32, &String)> = (0..n)
+        .into_par_iter()
+        .filter(|&r| is(r, "IFCRELDEFINESBYTYPE"))
+        .filter_map(|r| {
+            let t = m.attr(r, "RelatingType")?.as_ref_id()?;
+            Some((r, *types.get(&m.idx_of(t)?)?))
+        })
+        .collect();
+    for (r, v) in by_type {
+        for e in related(r) {
+            found[e as usize].get_or_insert(v);
+        }
+    }
+    for (&t, &v) in &types {
+        found[t as usize].get_or_insert(v);
+    }
+    let pending = pending_values(m, edits, pset, Some(name));
+    let first = |l: &[String]| {
+        let filled = l.iter().find(|v| !v.trim().is_empty());
+        filled.or(l.first()).cloned()
+    };
+    let products = m.products.par_iter();
+    products
+        .map(|p| match pending.get(&p.rec) {
+            Some((own, its)) => first(own).or_else(|| first(its)),
+            None => found[p.rec as usize].cloned(),
+        })
+        .collect()
+}
+
 /// Per record: 0 = property not there, 1 = there and matches, 2 = there, no match.
 fn eval_prop(
     m: &Model,

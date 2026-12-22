@@ -15,5 +15,6 @@ eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "de
 egui_extras = "0.38.1"
 glam = "0.34.4"
 ifc-core = { path = "../ifc-core" }
+png = "0.18.1"
 rayon = "1.12.0"
 rfd = "0.18.0"
