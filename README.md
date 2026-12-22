@@ -59,10 +59,16 @@ Open a file with **Open…**, by dropping it on the window, or by passing it on 
   at the cut and **To selection** moves the planes through the selected elements. Cut surfaces are filled in the element's colour, with an outline, and can be clicked
   to select it. **Box** shows only what is inside a box, first around the selected elements, with a
   field for each side. Sections change only the view, never the file.
-- **Measure (M):** click two points. A click near a corner or an edge of the element uses that
-  corner or edge, also on cut surfaces. The distance is drawn in the view; above it are the
-  differences in X, Y and height, and between two parallel faces the shortest distance. Esc
-  cancels a started measurement.
+- **Measure (M):** measures between points, lines and surfaces. What a click would take lights up
+  under the cursor, with its name and, for lines, its length; after the first click the distance is
+  shown there too. **Automatic** takes the nearest corner, else a line, else the whole surface.
+  **Points** (corners, middles of lines, any place), **Lines** and **Surfaces** look only for those.
+  - From a point to a line or a flat surface, and between parallel lines or surfaces: at a right
+    angle. A dashed line shows where the line or surface would have to go on.
+  - Otherwise the shortest distance, with the angle between lines or flat surfaces.
+  - Clicking the same line twice gives its length. Round edges and tubes count as one.
+  - Above the view: the last distance and its differences in X, Y and height. Esc cancels a started
+    measurement. Cut surfaces of a section can be measured too.
 - **Table (below the 3D view):** every element, with Class, Name, Tag, Container and GlobalId. Search by name, tag,
   GlobalId or class. Click to select; Ctrl+click and Shift+click select several.
 - **Right panel:** the selected element's attributes and property sets (including those from its
@@ -246,7 +252,7 @@ cargo test --release
 - [x] Bulk property editing, adding properties (own and standard ones)
 - [x] Transparency
 - [x] Section planes with filled cut surfaces
-- [x] Measuring distances
+- [x] Measuring between points, lines and surfaces
 - [x] View cube, parallel projection, better shading, pictures in high resolution
 - [x] Colouring elements, lists of values, several files together
 - [x] Faster drawing of huge models: what is off screen, cut away, hidden or smaller than a pixel

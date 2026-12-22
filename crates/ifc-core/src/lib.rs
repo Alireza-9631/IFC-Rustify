@@ -4,6 +4,7 @@ pub mod color;
 pub mod csg;
 pub mod edit;
 pub mod geometry;
+pub mod measure;
 pub mod model;
 pub mod props;
 pub mod query;

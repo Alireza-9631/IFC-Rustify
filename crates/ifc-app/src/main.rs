@@ -4,6 +4,7 @@
 
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
+use ifc_core::measure::Way;
 use ifc_core::query::{Cond, Field, Op};
 use ifc_core::{model::flags, Edit, Model, PropertySet, SavePlan, Value, NONE};
 use rayon::prelude::*;
@@ -883,23 +884,54 @@ impl App {
             return;
         };
         let unit = v.space().unit;
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
+            ui.label("Find:");
+            let before = v.find;
+            for (f, name, hint) in [
+                (
+                    viewer::Find::Any,
+                    "Automatic",
+                    "The nearest corner, else a line, else the surface",
+                ),
+                (
+                    viewer::Find::Point,
+                    "Points",
+                    "Corners, middles of lines, and any place you click",
+                ),
+                (viewer::Find::Line, "Lines", "Only lines and round edges"),
+                (viewer::Find::Surface, "Surfaces", "Only whole surfaces"),
+            ] {
+                ui.selectable_value(&mut v.find, f, name)
+                    .on_hover_text(hint);
+            }
+            if v.find != before {
+                ui.ctx().request_repaint();
+            }
+        });
+        // Always there: the view must not move under the cursor.
+        ui.horizontal(|ui| {
             let Some(m) = v.measures.last() else {
                 ui.weak("Nothing measured yet.");
                 return;
             };
-            let text = |x: f64| viewer::length_text(x * unit);
-            let [x, y, z] = m.delta().map(text);
-            ui.strong(format!("Distance {}", text(m.distance())));
-            ui.separator();
-            ui.label(format!("X {x}  ·  Y {y}  ·  Height {z}"));
-            if let Some(g) = m.gap() {
-                ui.separator();
-                ui.label(format!("Between the faces {}", text(g)))
-                    .on_hover_text(
-                        "The two faces are parallel: the shortest distance between them",
-                    );
+            let (text, d) = (|x: f64| viewer::length_text(x * unit), &m.distance);
+            let what = match d.way {
+                Way::Length => format!("Length of the {}", m.a.name.to_lowercase()),
+                _ => format!("{} to {}", m.a.name, m.b.name.to_lowercase()),
+            };
+            ui.strong(format!("{what}: {}", text(d.length())))
+                .on_hover_text(match d.way {
+                    Way::Direct => "Straight from the one point to the other",
+                    Way::Length => "You chose the same line twice",
+                    Way::Perpendicular => "Measured at a right angle",
+                    Way::Shortest => "The shortest distance between the two",
+                });
+            if let Some(a) = d.angle {
+                ui.label(format!("Angle {}", viewer::angle_text(a)));
             }
+            ui.separator();
+            let [x, y, z] = d.delta().map(text);
+            ui.label(format!("X {x}  ·  Y {y}  ·  Height {z}"));
             ui.separator();
             if ui.button("Remove last").clicked() {
                 v.measures.pop();
@@ -1191,10 +1223,10 @@ impl App {
             if let Some(v) = self.viewer.as_mut() {
                 if ui
                     .toggle_value(&mut v.measuring, "Measure")
-                    .on_hover_text("Click two points to measure between them (M)")
+                    .on_hover_text("Measure between points, lines and surfaces (M)")
                     .changed()
                 {
-                    v.measure_from = None;
+                    v.cancel_measure();
                 }
             }
             let measuring = self.viewer.as_ref().filter(|v| v.measuring);
@@ -1202,9 +1234,9 @@ impl App {
                 "Click a face to cut along it"
             } else if let Some(v) = measuring {
                 if v.measure_from.is_some() {
-                    "Click the second point · Esc: cancel"
+                    "Click where to measure to · Esc: cancel"
                 } else {
-                    "Click the first point (corners and edges attract)"
+                    "Click a point, line or surface to measure from"
                 }
             } else if self.viewer.as_ref().is_some_and(|v| v.box_mode) {
                 "Drag right: fully inside · Drag left: touching · Ctrl: add · Alt: remove · Right-drag: pan"
@@ -1252,15 +1284,8 @@ impl App {
             return;
         }
         if let (true, Some(ViewEvent::Picked { at, .. })) = (v.measuring, &event) {
-            // Corners and edges within 12 points on the screen attract the click.
-            let reach = 12.0 * ui.ctx().pixels_per_point();
-            if let Some(h) = v.measure_point(*at, reach) {
-                match v.measure_from.take() {
-                    None => v.measure_from = Some(h),
-                    Some(a) => v.measures.push(viewer::Measure { a, b: h }),
-                }
-                ui.ctx().request_repaint();
-            }
+            v.measure_click(*at, viewer::REACH * ui.ctx().pixels_per_point());
+            ui.ctx().request_repaint();
             return;
         }
         if let Some(ViewEvent::Boxed {
@@ -3821,7 +3846,7 @@ impl App {
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::M)) {
             if let Some(v) = self.viewer.as_mut() {
                 v.measuring = !v.measuring;
-                v.measure_from = None;
+                v.cancel_measure();
             }
         }
         let (find, boxm) = ctx.input_mut(|i| {
@@ -3888,8 +3913,8 @@ impl App {
             | self.position_of.take().is_some()
             | self.color_dialog.take().is_some()
             | self.picture.take().is_some();
-        let mut measure = || self.viewer.as_mut()?.measure_from.take();
-        if !window && measure().is_none() && !std::mem::take(&mut self.sections.pick_face) {
+        let mut measure = || self.viewer.as_mut().is_some_and(|v| v.cancel_measure());
+        if !window && !measure() && !std::mem::take(&mut self.sections.pick_face) {
             self.doc.selected.clear();
             self.doc.focus = None;
         }

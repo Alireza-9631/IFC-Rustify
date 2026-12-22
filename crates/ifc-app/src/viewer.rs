@@ -8,8 +8,11 @@ use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 use glam::{DMat3, DMat4, DVec3, Mat4, Vec3, Vec4};
 use ifc_core::geometry::{Geometry, MeshF};
+use ifc_core::measure::{self, Body, Distance, Feature, Shape, Touch};
 use ifc_core::section;
 use rayon::prelude::*;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_2;
 use std::sync::{mpsc, Arc};
 use wgpu::util::DeviceExt;
@@ -34,6 +37,9 @@ pub fn transparency(t: u32) -> u32 {
         (t / 4).clamp(2, 56) << 26
     }
 }
+
+/// How near to a corner or line the cursor must be to measure to it, in points on the screen.
+pub const REACH: f32 = 12.0;
 
 /// Section planes that can be on at the same time.
 pub const MAX_PLANES: usize = 10;
@@ -343,6 +349,7 @@ pub struct GpuScene {
     groups: Groups,
     /// Kept in memory for cutting and for finding points.
     pub geometry: Arc<Geometry>,
+    index: measure::Index,
     pub product_bounds: Vec<[f32; 6]>,
     pub bounds: [f32; 6],
     pub triangles: usize,
@@ -530,6 +537,7 @@ impl GpuScene {
             products_with_geometry: g.products_with_geometry,
             unsupported: g.unsupported.clone(),
             seconds: g.seconds,
+            index: measure::Index::new(&g),
             geometry: Arc::new(g),
         }
     }
@@ -793,12 +801,6 @@ impl Layer {
     fn planes(&self) -> impl Iterator<Item = Plane> + '_ {
         self.slots.iter().filter_map(|s| s.plane)
     }
-
-    /// Is a point (of the file) on the visible side of all section planes?
-    fn shown(&self, p: [f64; 3]) -> bool {
-        let slack = slack(self.scene.bounds) * 2.0;
-        self.planes().all(|c| dot(c.normal, p) <= c.pos + slack)
-    }
 }
 
 /// The box around two boxes; ones that are not finite don't count.
@@ -846,32 +848,59 @@ pub struct Hit {
     pub normal: [f64; 3],
 }
 
+/// What the cursor looks for while measuring.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Find {
+    /// The nearest corner, else a line, else the surface.
+    Any,
+    /// Corners, middles of lines, and any other place on an element.
+    Point,
+    Line,
+    Surface,
+}
+
+/// Something under the cursor to measure from or to, in the coordinates of the view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub feature: Feature,
+    pub name: &'static str,
+}
+
+impl Target {
+    /// Its name, and how long it is.
+    pub fn text(&self, unit: f64) -> String {
+        match self.feature.length() {
+            Some(l) => format!("{}  {}", self.name, length_text(l * unit)),
+            None => self.name.into(),
+        }
+    }
+}
+
 /// A measured distance.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Measure {
-    pub a: Hit,
-    pub b: Hit,
+    pub a: Target,
+    pub b: Target,
+    pub distance: Distance,
 }
 
 impl Measure {
-    pub fn delta(&self) -> [f64; 3] {
-        [0, 1, 2].map(|k| self.b.point[k] - self.a.point[k])
-    }
-
-    pub fn distance(&self) -> f64 {
-        dot(self.delta(), self.delta()).sqrt()
-    }
-
-    /// The gap between the two surfaces, if they are parallel and not the same one.
-    pub fn gap(&self) -> Option<f64> {
-        let gap = dot(self.delta(), self.a.normal).abs();
-        (dot(self.a.normal, self.b.normal).abs() > 0.99999 && gap > self.distance() * 1e-4)
-            .then_some(gap)
+    pub fn new(a: Target, b: Target) -> Measure {
+        let distance = measure::distance(&a.feature, &b.feature);
+        Measure { a, b, distance }
     }
 }
 
+/// What the picture under the cursor was when the cursor was last looked at.
+type Seen = ([f32; 2], Camera, Find);
+
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+pub fn angle_text(degrees: f64) -> String {
+    let a = format!("{degrees:.2}");
+    format!("{}°", a.trim_end_matches('0').trim_end_matches('.'))
 }
 
 /// A length in millimetres (and metres when it is long).
@@ -937,9 +966,16 @@ struct Slot {
 pub struct Viewer {
     /// Measured distances, drawn over the model while `measuring`.
     pub measures: Vec<Measure>,
-    /// First point of the next one.
-    pub measure_from: Option<Hit>,
+    /// Where the next one starts.
+    pub measure_from: Option<Target>,
     pub measuring: bool,
+    pub find: Find,
+    /// What a click would take, and the distance to it.
+    hover: Option<Target>,
+    preview: Option<Measure>,
+    hovered: Option<Seen>,
+    /// Elements the cursor was over.
+    bodies: RefCell<HashMap<Elem, Arc<Body>>>,
     planes: [Option<Plane>; MAX_PLANES],
     cut_tx: mpsc::Sender<(u64, usize, CutBuffers)>,
     cut_rx: mpsc::Receiver<(u64, usize, CutBuffers)>,
@@ -1136,6 +1172,11 @@ impl Viewer {
             measures: Vec::new(),
             measure_from: None,
             measuring: false,
+            find: Find::Any,
+            hover: None,
+            preview: None,
+            hovered: None,
+            bodies: Default::default(),
             planes: Default::default(),
             cut_tx,
             cut_rx,
@@ -1212,7 +1253,7 @@ impl Viewer {
     pub fn remove_layer(&mut self, key: u64) {
         self.layers.retain(|l| l.key != key);
         self.measures.clear();
-        self.measure_from = None;
+        self.cancel_measure();
         self.place_layers();
     }
 
@@ -1255,6 +1296,7 @@ impl Viewer {
     }
 
     fn place_planes(&mut self) {
+        self.bodies.get_mut().clear();
         for l in &mut self.layers {
             let planes = self.planes.map(|p| p.map(|p| l.plane(p)));
             for (s, p) in l.slots.iter_mut().zip(planes) {
@@ -1455,9 +1497,8 @@ impl Viewer {
         self.target.as_ref().map(|t| t.0.size)
     }
 
-    /// The point to measure from for a click: the nearest corner or edge of the elements visible
-    /// within `reach` pixels, else the surface under the click.
-    pub fn measure_point(&self, at: [f32; 2], reach: f32) -> Option<Hit> {
+    /// What there is to measure to within `reach` pixels of a place in the picture.
+    pub fn target_at(&self, at: [f32; 2], reach: f32, find: Find) -> Option<Target> {
         let [w, h] = self.size()?.map(|x| x as f32);
         let (cx, cy) = ((at[0] + 1.0) * 0.5 * w, (1.0 - at[1]) * 0.5 * h);
         let lo = |c: f32| (c - reach).max(0.0) as u32;
@@ -1467,8 +1508,8 @@ impl Viewer {
             ((cy + reach + 1.0).min(h)) as u32,
         );
         let pixels = self.pick_pixels(x0, y0, x1, y1)?;
-        // Each visible element, with its pixel nearest to the click.
-        let mut near: std::collections::HashMap<u32, (f32, [f32; 2])> = Default::default();
+        // Each visible element, with its pixel nearest to the cursor.
+        let mut near: HashMap<u32, (f32, [f32; 2])> = Default::default();
         for (i, &id) in pixels.iter().enumerate().filter(|(_, &id)| id != 0) {
             let (x, y) = (i as u32 % (x1 - x0) + x0, i as u32 / (x1 - x0) + y0);
             let p = [x as f32 + 0.5, y as f32 + 0.5];
@@ -1479,37 +1520,53 @@ impl Viewer {
         }
         let mut near: Vec<_> = near.into_iter().collect();
         near.sort_by(|a, b| a.1 .0.total_cmp(&b.1 .0).then(a.0.cmp(&b.0)));
-        let vp = self.view_proj()?;
-        let project = |p: [f64; 3]| {
-            let q = vp * Vec3::from(p.map(|x| x as f32)).extend(1.0);
-            (q.w > 1e-4).then(|| {
-                let x = (q.x / q.w + 1.0) * 0.5 * w;
-                let y = (1.0 - q.y / q.w) * 0.5 * h;
-                ([x as f64, y as f64], q.w as f64)
-            })
-        };
         let ndc = |p: [f32; 2]| [p[0] / w * 2.0 - 1.0, 1.0 - p[1] / h * 2.0];
+        // All in the coordinates of the element's file.
+        let project = |layer: usize| {
+            let vp = self.view_proj().unwrap_or_default().as_dmat4() * self.layers[layer].place;
+            move |p: [f64; 3]| {
+                let q = vp * DVec3::from(p).extend(1.0);
+                (q.w > 1e-4).then(|| {
+                    let x = (q.x / q.w + 1.0) * 0.5 * w as f64;
+                    let y = (1.0 - q.y / q.w) * 0.5 * h as f64;
+                    ([x, y], q.w)
+                })
+            }
+        };
+        let target = |name, layer: usize, f: Feature| Target {
+            name,
+            feature: f.placed(&self.layers[layer].place),
+        };
         let mut found = Vec::new();
-        for &(id, (_, p)) in near.iter().take(16) {
+        for &(id, _) in near.iter().take(16).filter(|_| find != Find::Surface) {
             let Some((layer, product)) = self.element(id - 1) else {
                 continue;
             };
-            let edges = self.edges(layer, product);
-            let cursor = [cx as f64, cy as f64];
-            for s in section::snaps(&edges, cursor, reach as f64, project) {
-                // Corners win from the edges that meet there.
-                let bonus = if s.corner { reach as f64 * 0.5 } else { 0.0 };
-                found.push((s.distance - bonus, id, p, s.point));
+            let body = self.body(layer, product);
+            let reach = reach as f64;
+            for s in body.snaps([cx as f64, cy as f64], reach, project(layer)) {
+                // Corners win from the edges that meet there; surfaces need room between lines.
+                let order = match (s.corner, find) {
+                    (true, Find::Line) => continue,
+                    (true, _) => s.distance - reach * 0.5,
+                    (false, Find::Line) => s.distance,
+                    (false, _) if s.distance > reach * 0.6 => continue,
+                    (false, _) => s.distance,
+                };
+                found.push((order, id, layer, product, s));
             }
         }
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (_, id, pixel, point) in found.into_iter().take(40) {
-            let (Some(([x, y], _)), Some((layer, product))) =
-                (project(point), self.element(id - 1))
-            else {
+        for (_, id, layer, product, s) in found.into_iter().take(40) {
+            let place = self.layers[layer].place;
+            let project = project(layer);
+            let Some(([x, y], _)) = project(s.point) else {
                 continue;
             };
-            let depth = |p: [f64; 3]| self.camera.depth(Vec3::from(p.map(|x| x as f32)));
+            let depth = |p: [f64; 3]| {
+                let p = place.transform_point3(p.into());
+                self.camera.depth(p.as_vec3())
+            };
             // Hidden behind another element?
             let (px, py) = (x as i64 - x0 as i64, y as i64 - y0 as i64);
             let (cols, rows) = ((x1 - x0) as i64, (y1 - y0) as i64);
@@ -1524,58 +1581,125 @@ impl Viewer {
                 continue;
             }
             // Behind the element itself? Two pixels of room for rounding.
-            let room = self.camera.height_at(depth(point)) * 2.0 / h;
-            let front = self.surface(layer, product, ndc([x as f32, y as f32]));
-            if front.is_some_and(|f| depth(f.point) < depth(point) - room) {
+            let room = self.camera.height_at(depth(s.point)) * 2.0 / h;
+            let front = self.touch(layer, product, ndc([x as f32, y as f32]));
+            if front.is_some_and(|f| depth(f.point) < depth(s.point) - room) {
                 continue;
             }
-            let Some(Hit { normal, .. }) = self.surface(layer, product, ndc(pixel)) else {
-                continue;
-            };
-            return Some(Hit { point, normal });
+            if s.corner {
+                if self.body(layer, product).within_curve(&s) {
+                    continue;
+                }
+                return Some(target("Corner", layer, Feature::point(s.point)));
+            }
+            let line = self.body(layer, product).line(s.edge, s.point);
+            if find != Find::Point {
+                let name = if matches!(line.shape, Shape::Line(_)) {
+                    "Line"
+                } else {
+                    "Round edge"
+                };
+                return Some(target(name, layer, line));
+            }
+            if let Shape::Line([a, b]) = line.shape {
+                let middle = ((DVec3::from(a) + DVec3::from(b)) * 0.5).to_array();
+                let off = |([x, y], _): ([f64; 2], f64)| {
+                    (x - cx as f64).hypot(y - cy as f64) <= reach as f64 * 0.6
+                };
+                if project(middle).is_some_and(off) {
+                    return Some(target("Middle", layer, Feature::point(middle)));
+                }
+            }
+            return Some(target("Point on line", layer, Feature::point(s.point)));
         }
-        // No corner or edge: the surface nearest to the click.
+        if find == Find::Line {
+            return None;
+        }
+        // No corner or line: the surface nearest to the cursor.
         near.iter().find_map(|&(id, (_, p))| {
             let (layer, product) = self.element(id - 1)?;
-            self.surface(layer, product, ndc(p))
+            let touch = self.touch(layer, product, ndc(p))?;
+            if find == Find::Point {
+                let f = Feature::point(touch.point);
+                return Some(target("Point on surface", layer, f));
+            }
+            let f = self.body(layer, product).surface(&touch);
+            let name = if matches!(f.shape, Shape::Round(_)) {
+                "Round surface"
+            } else {
+                "Surface"
+            };
+            Some(target(name, layer, f))
         })
     }
 
-    /// Edges of a product that are not cut away, with the outlines of its cut surfaces.
-    fn edges(&self, layer: usize, product: u32) -> Vec<[[f64; 3]; 2]> {
+    /// Looks what is under the cursor, if the cursor or the picture changed.
+    fn update_hover(&mut self, at: Option<[f32; 2]>, reach: f32) {
+        let seen = at.map(|at| (at, self.camera, self.find));
+        if seen == self.hovered && (seen.is_some() || self.hover.is_none()) {
+            return;
+        }
+        let hover = at.and_then(|at| self.target_at(at, reach, self.find));
+        self.hovered = seen;
+        if hover != self.hover {
+            self.hover = hover;
+            self.update_preview();
+        }
+    }
+
+    fn update_preview(&mut self) {
+        self.preview = match (&self.measure_from, &self.hover) {
+            (Some(a), Some(b)) => Some(Measure::new(a.clone(), b.clone())),
+            _ => None,
+        };
+    }
+
+    /// A click while measuring.
+    pub fn measure_click(&mut self, at: [f32; 2], reach: f32) {
+        self.update_hover(Some(at), reach);
+        let Some(b) = self.hover.clone() else { return };
+        match self.measure_from.take() {
+            None => self.measure_from = Some(b),
+            Some(a) => self.measures.push(Measure::new(a, b)),
+        }
+        self.update_preview();
+    }
+
+    /// Forgets the started measurement. False if there is none.
+    pub fn cancel_measure(&mut self) -> bool {
+        self.preview = None;
+        self.measure_from.take().is_some()
+    }
+
+    fn body(&self, layer: usize, product: u32) -> Arc<Body> {
         let l = &self.layers[layer];
-        let scene = &l.scene;
-        let mut out = section::edges(&scene.geometry, product);
-        for c in l.planes() {
-            // Shorten edges that go through the plane.
-            out.retain_mut(|e| {
-                let d = e.map(|p| dot(c.normal, p) - c.pos);
-                let at = [0, 1, 2].map(|k| e[0][k] + (e[1][k] - e[0][k]) * d[0] / (d[0] - d[1]));
-                let room = slack(scene.bounds);
-                match d.map(|d| d <= room) {
-                    [false, false] => return false,
-                    [true, false] => e[1] = at,
-                    [false, true] => e[0] = at,
-                    _ => {}
-                }
-                true
-            });
+        let mut all = self.bodies.borrow_mut();
+        if all.len() > 200 {
+            all.clear();
         }
-        for c in l.planes() {
-            if let Some(cut) = section::cut_one(&scene.geometry, product, c.normal, c.pos) {
-                let new = section::cut_edges(&cut);
-                out.extend(new.into_iter().filter(|e| l.shown(e[0]) && l.shown(e[1])));
-            }
-        }
-        let place = |p: [f64; 3]| l.place.transform_point3(p.into()).to_array();
-        out.iter_mut().for_each(|e| *e = e.map(place));
-        out
+        let new = || {
+            let planes = l.planes().map(|p| (p.normal, p.pos)).collect();
+            let room = slack(l.scene.bounds);
+            let s = &l.scene;
+            Arc::new(Body::new(&s.geometry, &s.index, product, planes, room))
+        };
+        all.entry((l.key, product)).or_insert_with(new).clone()
     }
 
     /// See [`Self::surface_at`].
     fn surface(&self, layer: usize, product: u32, at: [f32; 2]) -> Option<Hit> {
+        let place = &self.layers[layer].place;
+        let t = self.touch(layer, product, at)?;
+        let normal = place.transform_vector3(t.normal.into()).normalize();
+        Some(Hit {
+            point: place.transform_point3(t.point.into()).to_array(),
+            normal: normal.to_array(),
+        })
+    }
+
+    /// The same in the coordinates of the file.
+    fn touch(&self, layer: usize, product: u32, at: [f32; 2]) -> Option<Touch> {
         let (l, size) = (&self.layers[layer], self.size()?);
-        let g = &l.scene.geometry;
         let (right, up) = self.camera.basis();
         let fwd = self.camera.forward();
         let h = self.camera.height_at(1.0) * 0.5;
@@ -1590,28 +1714,7 @@ impl Viewer {
         let from = l.back.transform_point3(from.as_dvec3()).to_array();
         let dir = l.back.transform_vector3(dir.as_dvec3());
         let dir = dir.normalize().to_array();
-        let depth = |p: [f64; 3]| dot(dir, p) - dot(dir, from);
-        let room = slack(l.scene.bounds) * 2.0;
-        let mut hit = section::raycast(g, product, from, dir, |p| l.shown(p));
-        for c in l.planes() {
-            let p = section::cut_one(g, product, c.normal, c.pos)
-                .and_then(|cut| section::hit_cut(&cut, c.normal, from, dir))
-                .filter(|p| l.shown(*p));
-            if let Some(p) = p {
-                if hit.is_none_or(|(q, _)| depth(p) <= depth(q) + room) {
-                    hit = Some((p, c.normal));
-                }
-            }
-        }
-        let (point, normal) = hit?;
-        Some(Hit {
-            point: l.place.transform_point3(point.into()).to_array(),
-            normal: l
-                .place
-                .transform_vector3(normal.into())
-                .normalize()
-                .to_array(),
-        })
+        self.body(layer, product).hit(from, dir)
     }
 
     /// The cube in the corner that shows how the view is turned. Clicking a side, an edge or a
@@ -1696,52 +1799,144 @@ impl Viewer {
         let Some(vp) = self.view_proj() else { return };
         let unit = self.space().unit;
         let painter = ui.painter().with_clip_rect(rect);
-        let clip = |p: [f64; 3]| vp * Vec3::from(p.map(|x| x as f32)).extend(1.0);
+        let clip = |p: [f64; 3]| (vp.as_dmat4() * DVec3::from(p).extend(1.0)).as_vec4();
+        let near = self.camera.near();
         let screen = |q: Vec4| {
             egui::pos2(
                 rect.min.x + (q.x / q.w + 1.0) * 0.5 * rect.width(),
                 rect.min.y + (1.0 - q.y / q.w) * 0.5 * rect.height(),
             )
         };
-        let near = self.camera.near();
-        let line = egui::Color32::from_rgb(255, 70, 160);
-        let dot = |p: egui::Pos2| {
-            painter.circle(p, 4.0, line, egui::Stroke::new(1.5, egui::Color32::WHITE));
-        };
-        for m in &self.measures {
-            let (mut a, mut b) = (clip(m.a.point), clip(m.b.point));
-            let seen = [a.w > near, b.w > near];
-            if seen == [false, false] {
-                continue;
-            }
-            // Shorten a line that runs behind the eye.
+        let spot = |p: [f64; 3]| Some(clip(p)).filter(|q| q.w > near).map(screen);
+        // Without the part behind the eye.
+        let ends = |e: [[f64; 3]; 2]| {
+            let [a, b] = e.map(clip);
             let cut = a + (b - a) * ((near - a.w) / (b.w - a.w));
-            if !seen[0] {
-                a = cut;
-            } else if !seen[1] {
-                b = cut;
+            match [a.w > near, b.w > near] {
+                [false, false] => None,
+                [true, false] => Some([screen(a), screen(cut)]),
+                [false, true] => Some([screen(cut), screen(b)]),
+                _ => Some([screen(a), screen(b)]),
             }
-            let (p, q) = (screen(a), screen(b));
-            painter.line_segment([p, q], egui::Stroke::new(4.0, egui::Color32::WHITE));
-            painter.line_segment([p, q], egui::Stroke::new(2.0, line));
-            for (x, s) in [(p, seen[0]), (q, seen[1])] {
-                if s {
-                    dot(x);
+        };
+        let white = egui::Color32::WHITE;
+        let show = |f: &Feature, color: egui::Color32| {
+            let line = |e: &[[f64; 3]; 2]| {
+                if let Some(e) = ends(*e) {
+                    painter.line_segment(e, egui::Stroke::new(6.0, white.gamma_multiply(0.7)));
+                    painter.line_segment(e, egui::Stroke::new(3.5, color));
                 }
+            };
+            let fill = |triangles: &[[[f64; 3]; 3]], one_sided: bool| {
+                let mut mesh = egui::Mesh::default();
+                let color = color.gamma_multiply(0.55);
+                for t in triangles {
+                    let q = t.map(clip);
+                    let mut left = Vec::with_capacity(4);
+                    for i in 0..3 {
+                        let (a, b) = (q[i], q[(i + 1) % 3]);
+                        if a.w > near {
+                            left.push(screen(a));
+                        }
+                        if (a.w > near) != (b.w > near) {
+                            left.push(screen(a + (b - a) * ((near - a.w) / (b.w - a.w))));
+                        }
+                    }
+                    if left.len() < 3 {
+                        continue;
+                    }
+                    let (u, v) = (left[1] - left[0], left[2] - left[0]);
+                    // The far side of a tube, seen from the back.
+                    if one_sided && u.x * v.y - u.y * v.x >= 0.0 {
+                        continue;
+                    }
+                    let first = mesh.vertices.len() as u32;
+                    left.iter().for_each(|p| mesh.colored_vertex(*p, color));
+                    for k in 2..left.len() as u32 {
+                        mesh.add_triangle(first, first + k - 1, first + k);
+                    }
+                }
+                painter.add(mesh);
+            };
+            match &f.shape {
+                Shape::Point(p) => {
+                    if let Some(p) = spot(*p) {
+                        let r = egui::Rect::from_center_size(p, egui::Vec2::splat(11.0));
+                        let kind = egui::StrokeKind::Middle;
+                        painter.rect_stroke(r, 0.0, egui::Stroke::new(4.5, white), kind);
+                        painter.rect_stroke(r, 0.0, egui::Stroke::new(2.5, color), kind);
+                    }
+                }
+                Shape::Line(e) => line(e),
+                Shape::Curve(e) => e.iter().for_each(line),
+                Shape::Flat { triangles, .. } => fill(triangles, false),
+                Shape::Round(triangles) => fill(triangles, true),
             }
-            let text = painter.layout_no_wrap(
-                length_text(m.distance() * unit),
-                egui::FontId::proportional(14.0),
-                egui::Color32::BLACK,
-            );
-            let at = egui::Align2::CENTER_CENTER.anchor_size(p + (q - p) * 0.5, text.size());
+        };
+        let label = |at: egui::Pos2, anchor: egui::Align2, text: String| {
+            let font = egui::FontId::proportional(14.0);
+            let text = painter.layout_no_wrap(text, font, egui::Color32::BLACK);
+            let at = anchor.anchor_size(at, text.size());
             painter.rect_filled(at.expand(3.0), 3.0, egui::Color32::from_white_alpha(230));
             painter.galley(at.min, text, egui::Color32::BLACK);
+        };
+        let result = |d: &Distance| {
+            let mut text = length_text(d.length() * unit);
+            if let Some(a) = d.angle {
+                text += &format!("  ·  {}", angle_text(a));
+            }
+            text
+        };
+        let pink = egui::Color32::from_rgb(255, 70, 160);
+        let blue = egui::Color32::from_rgb(0, 190, 255);
+        let distance = |d: &Distance, color: egui::Color32, named: bool| {
+            for (end, beside) in d.ends.iter().zip(&d.beside) {
+                // The line or surface would go on to here.
+                if let Some(e) = beside.and_then(|b| ends([*end, b])) {
+                    let stroke = egui::Stroke::new(1.5, color);
+                    painter.extend(egui::Shape::dashed_line(&e, stroke, 6.0, 4.0));
+                }
+            }
+            let Some([p, q]) = ends(d.ends) else { return };
+            painter.line_segment([p, q], egui::Stroke::new(4.0, white));
+            painter.line_segment([p, q], egui::Stroke::new(2.0, color));
+            for p in d.ends.iter().filter_map(|p| spot(*p)) {
+                painter.circle(p, 4.0, color, egui::Stroke::new(1.5, white));
+            }
+            if named {
+                label(p + (q - p) * 0.5, egui::Align2::CENTER_CENTER, result(d));
+            }
+        };
+        // What the last one was measured between, until the next one starts.
+        if let (Some(m), None) = (self.measures.last(), &self.measure_from) {
+            show(&m.a.feature, pink.gamma_multiply(0.35));
+            show(&m.b.feature, pink.gamma_multiply(0.35));
         }
-        if let Some(h) = &self.measure_from {
-            let a = clip(h.point);
-            if a.w > near {
-                dot(screen(a));
+        for m in &self.measures {
+            distance(&m.distance, pink, true);
+        }
+        if let Some(t) = &self.measure_from {
+            show(&t.feature, pink);
+        }
+        if let Some(t) = &self.hover {
+            show(&t.feature, blue);
+            if let Some(m) = &self.preview {
+                distance(&m.distance, blue, false);
+            }
+            if let Some(([x, y], ..)) = self.hovered {
+                let at = rect.min + (egui::vec2(x + 1.0, 1.0 - y) * 0.5) * rect.size();
+                // Not under the cursor, and inside the view.
+                let (side, dx) = if at.x > rect.max.x - 220.0 {
+                    (egui::Align2::RIGHT_TOP, -14.0)
+                } else {
+                    (egui::Align2::LEFT_TOP, 16.0)
+                };
+                // The distance goes here too: on a short one the labels would overlap.
+                let text = match &self.preview {
+                    Some(m) => format!("{}\nDistance  {}", t.text(unit), result(&m.distance)),
+                    None => t.text(unit),
+                };
+                label(at + egui::vec2(dx, 18.0), side, text);
             }
         }
     }
@@ -1752,7 +1947,7 @@ impl Viewer {
         self.planes = Default::default();
         self.turning = None;
         self.measures.clear();
-        self.measure_from = None;
+        self.cancel_measure();
         self.dirty = true;
     }
 
@@ -2428,6 +2623,7 @@ impl Viewer {
         let cube = self.view_cube(ui, rect);
         self.turn(ui.ctx());
         self.update_cuts(ui.ctx());
+        let drawn = self.dirty;
         if self.dirty && self.layers.iter().any(|l| l.bind_group.is_some()) {
             let now = ui.input(|i| i.time);
             let moving = self.camera != before;
@@ -2475,7 +2671,22 @@ impl Viewer {
             ring(6.0, 1.5, egui::Color32::BLACK);
         }
         if self.measuring {
+            // Corners and lines within 12 points of the cursor attract it.
+            let turned = self.camera != before;
+            let at = resp.hover_pos().filter(|_| !turned && !self.coarse);
+            let at = at.map(|p| {
+                [
+                    (p.x - rect.min.x) / rect.width() * 2.0 - 1.0,
+                    1.0 - (p.y - rect.min.y) / rect.height() * 2.0,
+                ]
+            });
+            if drawn {
+                self.hovered = None;
+            }
+            self.update_hover(at, REACH * ppp);
             self.draw_measures(ui, rect);
+        } else {
+            self.update_hover(None, 0.0);
         }
         if let Some((r, fill, stroke)) = preview {
             ui.painter().rect(
@@ -2676,15 +2887,8 @@ mod tests {
         assert_eq!(length_text(-1.2), "-1,200 mm");
         assert_eq!(length_text(12.3456), "12,345.6 mm (12.35 m)");
         assert_eq!(length_text(-0.000001), "0 mm");
-        let hit = |point, z| Hit {
-            point,
-            normal: [0.0, 0.0, z],
-        };
-        let m = Measure {
-            a: hit([0.0; 3], 1.0),
-            b: hit([3.0, 0.0, 4.0], -1.0),
-        };
-        assert_eq!((m.distance(), m.gap()), (5.0, Some(4.0)));
+        assert_eq!(angle_text(90.0), "90°");
+        assert_eq!(angle_text(12.504), "12.5°");
     }
 
     #[test]
@@ -2936,6 +3140,15 @@ mod tests {
                     best.1 = best.1.min(start.elapsed().as_secs_f32());
                 }
                 v.render(false);
+                let start = std::time::Instant::now();
+                for k in 0..20 {
+                    let at = [k as f32 * 0.02 - 0.2, 0.05];
+                    v.target_at(at, REACH, Find::Any);
+                }
+                println!(
+                    "{:>30.1} ms per cursor move",
+                    start.elapsed().as_secs_f32() * 50.0
+                );
                 println!(
                     "{name:>10}, {how:>6}: {:7.1} ms, click {:7.1} ms, {:>9} triangles",
                     best.0 * 1e3,

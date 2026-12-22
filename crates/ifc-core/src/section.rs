@@ -114,6 +114,17 @@ fn triangles(g: &Geometry, part: Part, mut f: impl FnMut([DVec3; 3])) {
     }
 }
 
+/// All triangles of a geometry.
+pub(crate) fn all_triangles(g: &Geometry) -> Vec<[DVec3; 3]> {
+    let mut out = Vec::new();
+    for (_, parts) in by_product(g, |_| true) {
+        for part in parts {
+            triangles(g, part, |t| out.push(t));
+        }
+    }
+    out
+}
+
 /// Cuts all elements with the plane `normal · p = pos` (`normal` has length 1).
 pub fn cut(g: &Geometry, normal: [f64; 3], pos: f64) -> Vec<Cut> {
     cut_some(g, normal, pos, |_| true)
@@ -192,7 +203,7 @@ fn cut_some(
 }
 
 /// A little more than the rounding of the coordinates.
-fn tolerance(g: &Geometry) -> f64 {
+pub(crate) fn tolerance(g: &Geometry) -> f64 {
     let reach = g.bounds.iter().fold(0f32, |a, b| a.max(b.abs())) as f64;
     (reach * 1e-6).max(1e-9)
 }
@@ -459,7 +470,44 @@ pub fn hit_cut(c: &Cut, normal: [f64; 3], from: [f64; 3], dir: [f64; 3]) -> Opti
         .then(|| p.to_array())
 }
 
-type Edge = [[f64; 3]; 2];
+pub type Edge = [[f64; 3]; 2];
+
+/// Splits sides of triangles where other ones end on them. Where a body was cut, a long side can
+/// lie along several short ones; afterwards they have the same ends.
+pub(crate) fn split<T: Copy>(
+    points: &[DVec3],
+    sides: Vec<((u32, u32), T)>,
+    tol: f64,
+) -> Vec<((u32, u32), T)> {
+    let mut ends: Vec<u32> = sides.iter().flat_map(|((a, b), _)| [*a, *b]).collect();
+    ends.sort_unstable();
+    ends.dedup();
+    let at = |i: u32| points[i as usize];
+    ends.sort_by(|a, b| at(*a).x.total_cmp(&at(*b).x));
+    let mut out = Vec::with_capacity(sides.len());
+    for ((a, b), what) in sides {
+        let (p, q) = (at(a), at(b));
+        let along = q - p;
+        let from = ends.partition_point(|i| at(*i).x < p.x.min(q.x) - tol);
+        let mut on: Vec<(f64, u32)> = ends[from..]
+            .iter()
+            .take_while(|i| at(**i).x <= p.x.max(q.x) + tol)
+            .filter(|i| **i != a && **i != b)
+            .filter_map(|&i| {
+                let t = (at(i) - p).dot(along) / along.length_squared();
+                let on = (0.0..1.0).contains(&t) && (p + along * t).distance(at(i)) < tol;
+                on.then_some((t, i))
+            })
+            .collect();
+        on.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let mut last = a;
+        for i in on.into_iter().map(|x| x.1).chain([b]) {
+            out.push(((last.min(i), last.max(i)), what));
+            last = i;
+        }
+    }
+    out
+}
 
 /// The visible edges of an element: where its surface bends by more than 25 degrees, or ends.
 /// The lines between the facets of a round surface are left out.
@@ -468,8 +516,9 @@ pub fn edges(g: &Geometry, product: u32) -> Vec<Edge> {
     let key = |p: DVec3| (p / tol).round().as_i64vec3().to_array();
     let mut ids: FxHashMap<[i64; 3], u32> = FxHashMap::default();
     let mut points: Vec<DVec3> = Vec::new();
-    // Per edge: the direction the first triangle faces, and whether the edge is smooth.
-    let mut seen: FxHashMap<(u32, u32), (DVec3, bool)> = FxHashMap::default();
+    // Per edge: the direction the first triangle faces, whether the edge is smooth, and whether
+    // it has only one triangle.
+    let mut seen: FxHashMap<(u32, u32), (DVec3, bool, bool)> = FxHashMap::default();
     for (_, parts) in by_product(g, |p| p == product) {
         for part in parts {
             triangles(g, part, |t| {
@@ -485,18 +534,31 @@ pub fn edges(g: &Geometry, product: u32) -> Vec<Edge> {
                 for (a, b) in [(k[0], k[1]), (k[1], k[2]), (k[2], k[0])] {
                     if a != b {
                         seen.entry((a.min(b), a.max(b)))
-                            .and_modify(|e| e.1 = e.0.dot(n) > 0.906)
-                            .or_insert((n, false));
+                            .and_modify(|e| (e.1, e.2) = (e.0.dot(n) > 0.906, false))
+                            .or_insert((n, false, true));
                     }
                 }
             });
         }
     }
+    let open: Vec<((u32, u32), DVec3)> = seen
+        .iter()
+        .filter(|(_, e)| e.2)
+        .map(|(k, e)| (*k, e.0))
+        .collect();
     let mut out: Vec<(u32, u32)> = seen
         .into_iter()
-        .filter(|(_, (_, smooth))| !smooth)
+        .filter(|(_, (_, smooth, open))| !smooth && !open)
         .map(|(e, _)| e)
         .collect();
+    let mut pieces: FxHashMap<(u32, u32), (DVec3, bool)> = FxHashMap::default();
+    for (e, n) in split(&points, open, tol * 2.0) {
+        pieces
+            .entry(e)
+            .and_modify(|p| p.1 = p.0.dot(n) > 0.906)
+            .or_insert((n, false));
+    }
+    out.extend(pieces.into_iter().filter(|(_, p)| !p.1).map(|(e, _)| e));
     out.sort_unstable();
     out.into_iter()
         .map(|(a, b)| [a, b].map(|i| points[i as usize].to_array()))
@@ -516,6 +578,8 @@ pub fn cut_edges(c: &Cut) -> Vec<Edge> {
 pub struct Snap {
     pub point: [f64; 3],
     pub corner: bool,
+    /// Number of the edge (one of them at a corner).
+    pub edge: usize,
     /// Distance to the cursor on the screen.
     pub distance: f64,
 }
@@ -531,8 +595,8 @@ pub fn snaps(
     let c = DVec2::from(cursor);
     let mut out = Vec::new();
     // Ends of edges near the cursor, with the direction the edge leaves in.
-    let mut ends: Vec<(DVec3, DVec3, f64)> = Vec::new();
-    for e in edges {
+    let mut ends: Vec<(DVec3, DVec3, f64, usize)> = Vec::new();
+    for (edge, e) in edges.iter().enumerate() {
         let (Some((a, wa)), Some((b, wb))) = (project(e[0]), project(e[1])) else {
             continue;
         };
@@ -553,7 +617,7 @@ pub fn snaps(
         };
         for (end, dir, at) in [(p, dir, a), (q, -dir, b)] {
             if at.distance(c) <= reach {
-                ends.push((end, dir, at.distance(c)));
+                ends.push((end, dir, at.distance(c), edge));
             }
         }
         // The halfway point on the screen is not halfway in space.
@@ -561,6 +625,7 @@ pub fn snaps(
         out.push(Snap {
             point: (p + (q - p) * t).to_array(),
             corner: false,
+            edge,
             distance,
         });
     }
@@ -575,6 +640,7 @@ pub fn snaps(
             out.push(Snap {
                 point: at[0].0.to_array(),
                 corner: true,
+                edge: at[0].3,
                 distance: at[0].2,
             });
         }
