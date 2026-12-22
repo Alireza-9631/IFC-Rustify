@@ -168,6 +168,29 @@ enum Cmd {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Show the build sequence (tasks, dates, elements), or make one with a step for each value
+    /// of a property, and save a new file.
+    Schedule {
+        input: PathBuf,
+        /// A step for each value of this: "Tekla Commun.Phase", Storey, Class, ...
+        #[arg(long, requires = "output")]
+        by: Option<String>,
+        /// First day, e.g. 2027-01-04. Default: today.
+        #[arg(long)]
+        start: Option<String>,
+        /// Days for each step.
+        #[arg(long, default_value_t = 5)]
+        days: u32,
+        /// Work on Saturdays and Sundays too.
+        #[arg(long)]
+        weekends: bool,
+        /// Show how many elements are built on this date.
+        #[arg(long)]
+        on: Option<String>,
+        /// The new file; without --by: the list as .xlsx or .csv.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
     /// Show what changed between two versions of a model.
     Compare {
         old: PathBuf,
@@ -662,6 +685,88 @@ fn run(cli: Cli) -> Result<(), String> {
                 saved.len(),
                 start.elapsed().as_secs_f32()
             );
+        }
+        Cmd::Schedule {
+            input,
+            by,
+            start,
+            days,
+            weekends,
+            on,
+            output,
+        } => {
+            use ifc_core::query::Field;
+            use ifc_core::schedule::{date_text, parse_time, read, save_table};
+            use ifc_core::schedule::{Schedule, State, Timeline, Tree, DAY};
+            use ifc_core::split;
+            let m = open(&input)?;
+            let mut all = read(&m);
+            let day = |s: &str| parse_time(s).ok_or(format!("not a date: {s} (2027-01-31)"));
+            if let Some(by) = &by {
+                let first = match start {
+                    Some(s) => day(&s)? / DAY,
+                    None => {
+                        let now = std::time::SystemTime::now();
+                        let now = now.duration_since(std::time::UNIX_EPOCH);
+                        now.map_or(0, |d| d.as_secs() as i64) / DAY
+                    }
+                };
+                let parts = split::by_value(&m, &Field::parse(by), &[], &|_| false);
+                if parts.len() > Schedule::MOST {
+                    let n = parts.len();
+                    return Err(format!(
+                        "{n} different values of {by} are too many for steps"
+                    ));
+                }
+                let mut s = Schedule::new("Build sequence");
+                s.add_parts(&m, &Tree::new(&m), parts, first, days as i64, !weekends);
+                if s.steps.is_empty() {
+                    return Err(format!("no element has a value for {by}"));
+                }
+                all.push(s);
+            }
+            for s in &all {
+                println!("{}", s.name);
+                for (k, x) in s.steps.iter().enumerate() {
+                    let day = |t: i64| date_text(t.div_euclid(DAY));
+                    let dates = match (x.days(), s.span(k)) {
+                        (Some([a, b]), _) => format!("{}  {}", date_text(a), date_text(b)),
+                        (None, Some((a, b))) => format!("{}  {}", day(a), day(b - 1)),
+                        _ => format!("{:22}", "no dates"),
+                    };
+                    let indent = "  ".repeat(x.level as usize);
+                    println!("  {dates}  {:>8}  {indent}{}", x.elements.len(), x.name);
+                }
+                if let Some(on) = &on {
+                    let line = Timeline::new(&m, &Tree::new(&m), s);
+                    let states = line.states(&line.when(day(on)? + DAY / 2));
+                    let n = |f: &dyn Fn(&State) -> bool| states.iter().filter(|s| f(s)).count();
+                    println!(
+                        "On {on}: {} built, {} active, {} later, {} removed, {} in no step",
+                        n(&|s| matches!(s, State::Built(_) | State::There)),
+                        n(&|s| matches!(s, State::Active(_) | State::Leaving(_))),
+                        n(&|s| *s == State::Later),
+                        n(&|s| *s == State::Gone),
+                        n(&|s| *s == State::Free),
+                    );
+                }
+            }
+            if all.is_empty() {
+                println!("No build sequence in this file.");
+            }
+            match output {
+                Some(o) if by.is_some() => {
+                    let edits = [Edit::Schedules(std::sync::Arc::new(all))];
+                    save_as(&m, &ifc_core::plan(&m, &edits)?, &o, &mut |_| {})?;
+                    eprintln!("Saved {}", o.display());
+                }
+                Some(o) => {
+                    let s = all.first().ok_or("no build sequence to export")?;
+                    save_table(s, !weekends, &o)?;
+                    eprintln!("Saved {}", o.display());
+                }
+                None => {}
+            }
         }
         Cmd::Compare {
             old,

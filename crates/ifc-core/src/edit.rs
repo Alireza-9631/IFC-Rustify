@@ -46,6 +46,8 @@ pub enum Edit {
         /// See [`crate::color::pack`].
         color: u32,
     },
+    /// The build sequences are now these (see [`crate::schedule`]).
+    Schedules(std::sync::Arc<Vec<crate::schedule::Schedule>>),
 }
 
 /// A new record.
@@ -66,6 +68,8 @@ pub struct SavePlan {
     pub props_changed: usize,
     /// Elements that get another colour.
     pub colors_changed: usize,
+    /// Steps, dates or elements of a build sequence change.
+    pub schedule_changed: bool,
     pub warnings: Vec<String>,
 }
 
@@ -127,13 +131,17 @@ pub fn plan(m: &Model, edits: &[Edit]) -> Result<SavePlan, String> {
         }
     }
     let targets = protect(m, edits, &mut st.plan.warnings);
-    for t in targets {
+    for t in targets
+        .into_iter()
+        .chain(crate::schedule::removed(m, edits))
+    {
         st.delete(t);
     }
     st.run()?;
     let mut plan = st.plan;
     crate::props::apply(m, edits, &mut plan)?;
     crate::color::apply(m, edits, &mut plan)?;
+    crate::schedule::apply(m, edits, &mut plan)?;
     Ok(plan)
 }
 

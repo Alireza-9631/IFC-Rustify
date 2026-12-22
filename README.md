@@ -85,6 +85,15 @@ Open a file with **Open…**, by dropping it on the window, or by passing it on 
   each storey, class, material or value of any property. Every file has the project, building and
   storeys around its elements, their types, materials and properties, and your unsaved changes.
   The open file stays as it is, and files that are there already are not replaced.
+- **Tools > Build sequence…** plans the order of construction and shows the model on any date.
+  Select a group of elements and click **New step** (phase 1), then the next group (phase 2), or
+  make all steps at once from a property such as the Tekla phase. Each step has a start, a number
+  of days, and the steps it comes after; those move along when dates change. The slider and the
+  play button show what stands on a date, with what is being built in orange. A step can also
+  remove elements. Schedules that other software has put into the file can be read and edited too.
+  Everything is saved in the standard IFC way: `IfcWorkSchedule`, `IfcTask` with its dates,
+  `IfcRelSequence`, and `IfcRelAssignsToProcess` (for new elements in IFC4:
+  `IfcRelAssignsToProduct`).
 - **Tools > Compare two versions…** shows what was added (green), removed (red) and changed (yellow)
   between two open files, and faintly what stayed the same. Elements are recognised by their
   GlobalId, else by shape and place. Click one to see it, with its old and new values; **Export…**
@@ -213,6 +222,10 @@ ifc-rustify-cli import model.ifc changed.ifc table.xlsx
 ifc-rustify-cli split model.ifc beams.ifc --where "Class = IfcBeam"
 ifc-rustify-cli split model.ifc storeys --by Storey
 
+# Show the build sequence of a file, what stands on a date, or make a step for each phase
+ifc-rustify-cli schedule model.ifc --on 2027-03-15
+ifc-rustify-cli schedule model.ifc --by "Tekla Commun.Phase" --start 2027-01-04 --days 5 -o planned.ifc
+
 # What changed between two versions; which elements run into each other by more than 2 mm
 ifc-rustify-cli compare old.ifc new.ifc changes.xlsx
 ifc-rustify-cli clash steel.ifc pipes.ifc --tolerance 2 -o clashes.xlsx
@@ -316,6 +329,7 @@ cargo test --release
 - [x] Colouring elements, lists of values, several files together
 - [x] Merging files into one
 - [x] Splitting files; comparing versions; clash check; saved views
+- [x] Build sequences (IFC work schedules) with a time slider
 - [x] Faster drawing of huge models: what is off screen, cut away, hidden or smaller than a pixel
   is not drawn
 

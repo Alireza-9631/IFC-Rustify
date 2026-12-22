@@ -13,6 +13,7 @@ pub mod position;
 pub mod props;
 pub mod quantity;
 pub mod query;
+pub mod schedule;
 pub mod schema;
 pub mod section;
 pub mod sheet;

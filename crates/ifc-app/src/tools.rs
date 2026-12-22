@@ -9,12 +9,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// An element that is not shown while results are.
 pub const HIDE: u32 = NO_COLOR - 1;
+/// An element that looks as always.
+pub const KEEP: u32 = NO_COLOR - 2;
 
 const GREEN: u32 = 0x4bb543;
 const RED: u32 = 0x3c3ce6;
 const YELLOW: u32 = 0x28c8f5;
 
-fn color32(c: u32) -> egui::Color32 {
+pub fn color32(c: u32) -> egui::Color32 {
     egui::Color32::from_rgb(c as u8, (c >> 8) as u8, (c >> 16) as u8)
 }
 
@@ -34,6 +36,7 @@ pub enum Want {
     SplitAll,
     SaveVersions,
     SaveClashes,
+    SaveSteps,
 }
 
 /// Saving parts of the file.
@@ -90,14 +93,14 @@ pub struct Clashes {
 }
 
 /// Products of a file that are deleted.
-fn gone(d: &Doc) -> Vec<bool> {
+pub fn gone(d: &Doc) -> Vec<bool> {
     let plan = d.plan.as_ref().filter(|(g, _)| *g == d.generation);
     let plan = plan.map(|(_, p)| &**p);
     let m = d.model.iter().flat_map(|m| &m.products);
     m.map(|p| hidden(&d.user_deleted, plan, p.rec)).collect()
 }
 
-fn list_dialog(
+pub fn list_dialog(
     frame: &eframe::Frame,
     title: &str,
     name: String,
@@ -125,13 +128,13 @@ fn list_dialog(
 }
 
 /// Place and height for a window that leaves the 3D view free.
-fn over_table(ctx: &egui::Context) -> (egui::Pos2, f32) {
+pub fn over_table(ctx: &egui::Context) -> (egui::Pos2, f32) {
     let r = ctx.content_rect();
     let top = r.top() + r.height() * 0.59;
     (egui::pos2(r.left() + 335.0, top), r.bottom() - top - 75.0)
 }
 
-fn stem(m: &Model) -> String {
+pub fn stem(m: &Model) -> String {
     let s = m.path.file_stem().unwrap_or_default();
     s.to_string_lossy().into_owned()
 }
@@ -151,6 +154,14 @@ impl App {
                 self.load_find_names();
             }
             if ui
+                .button("Build sequence…")
+                .on_hover_text("Steps with dates and elements, and the model on any date")
+                .clicked()
+            {
+                self.open_sequence();
+                self.load_find_names();
+            }
+            if ui
                 .button("Compare two versions…")
                 .on_hover_text("Show what was added, removed and changed")
                 .clicked()
@@ -163,6 +174,7 @@ impl App {
                 .clicked()
                 && self.tools.clashes.is_none()
             {
+                self.close_sequence();
                 self.tools.clashes = Some(Clashes {
                     a: Set::All,
                     b: Set::All,
@@ -190,6 +202,7 @@ impl App {
             Some(Want::SplitAll) => self.split_all(frame),
             Some(Want::SaveVersions) => self.save_versions(frame),
             Some(Want::SaveClashes) => self.save_clashes(frame),
+            Some(Want::SaveSteps) => self.save_steps(frame),
             None => {}
         }
     }
@@ -198,7 +211,9 @@ impl App {
     pub fn clear_marks(&mut self) {
         for d in std::iter::once(&mut self.doc).chain(&mut self.others) {
             d.marks = None;
+            d.marks_filtered = false;
         }
+        self.sequence.resend();
         self.touch_3d();
     }
 
@@ -214,7 +229,7 @@ impl App {
     }
 
     /// Runs something in the background; `done` makes the message with its result.
-    fn work<T: Send + 'static>(
+    pub fn work<T: Send + 'static>(
         &mut self,
         what: &str,
         run: impl FnOnce(&(dyn Fn(f32) + Sync)) -> Result<T, String> + Send + 'static,
@@ -437,6 +452,7 @@ impl App {
         if self.tools.versions.is_some() {
             return;
         }
+        self.close_sequence();
         let keys: Vec<u64> = self.docs().iter().map(|d| d.key).collect();
         self.tools.versions = Some(Versions {
             old: keys.first().copied().unwrap_or_default(),

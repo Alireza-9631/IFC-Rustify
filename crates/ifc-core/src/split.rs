@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 /// What elements belong to, as product indices ([`NONE`]: nothing).
-struct Family {
+pub(crate) struct Family {
     /// The assembly (or other whole) an element is a part of.
     whole: Vec<u32>,
     /// The element that an opening or port belongs to.
@@ -18,7 +18,7 @@ struct Family {
 }
 
 impl Family {
-    fn new(m: &Model) -> Family {
+    pub(crate) fn new(m: &Model) -> Family {
         let mut f = Family {
             whole: vec![NONE; m.products.len()],
             host: vec![NONE; m.products.len()],
@@ -70,7 +70,7 @@ impl Family {
     }
 
     /// Everything `p` belongs to, nearest first.
-    fn above(&self, p: u32) -> impl Iterator<Item = u32> + '_ {
+    pub(crate) fn above(&self, p: u32) -> impl Iterator<Item = u32> + '_ {
         let next = |x: &u32| Some(self.up(*x)).filter(|&u| u != NONE);
         std::iter::successors(next(&p), next).take(64)
     }

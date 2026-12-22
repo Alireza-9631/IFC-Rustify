@@ -15,6 +15,7 @@ use std::sync::{mpsc, Arc};
 mod cull;
 mod lists;
 mod post;
+mod sequence;
 mod smooth;
 mod tools;
 mod viewer;
@@ -166,6 +167,14 @@ enum Msg {
         Vec<u64>,
         Result<Option<Vec<ifc_core::clash::Clash>>, String>,
     ),
+    /// A file and its build sequences.
+    Sequence(
+        u64,
+        Vec<ifc_core::schedule::Schedule>,
+        ifc_core::schedule::Tree,
+    ),
+    /// Elements for new steps of a file, the first day, and the days for each step.
+    Steps(u64, Vec<ifc_core::split::Part>, i64, i64),
     /// File, field, and the colours of its values per product.
     Colors(u64, String, Vec<u32>),
 }
@@ -557,6 +566,8 @@ struct Doc {
     /// Colours of results (a comparison, clashes), per product: NO_COLOR for elements that are
     /// only shown faintly, [`tools::HIDE`] for those that are not shown.
     marks: Option<Arc<Vec<u32>>>,
+    /// Elements that are hidden otherwise stay hidden whatever their mark is.
+    marks_filtered: bool,
     /// The values listed in the Find window.
     values: Option<ValueList>,
     state_sig: (u64, u64),
@@ -637,12 +648,13 @@ impl Doc {
                         .as_ref()
                         .is_some_and(|iso| !iso.contains(&(i as u32)));
                 let mark = self.marks.as_ref().and_then(|c| c.get(i).copied());
+                let mark = mark.filter(|&c| c != tools::KEEP);
                 let hide = match mark {
                     Some(tools::HIDE) => true,
                     Some(ifc_core::geometry::NO_COLOR) | None => hide,
                     Some(c) => {
                         s = c;
-                        hidden(&self.user_deleted, plan, p.rec)
+                        (hide && self.marks_filtered) || hidden(&self.user_deleted, plan, p.rec)
                     }
                 };
                 if hide {
@@ -727,6 +739,7 @@ struct App {
 
     tools: tools::Tools,
     views: views::Views,
+    sequence: sequence::Sequence,
 
     // Table.
     layout: lists::Layout,
@@ -792,6 +805,7 @@ impl App {
             saved: None,
             tools: Default::default(),
             views: Default::default(),
+            sequence: Default::default(),
             layout: lists::Layout::load(),
             import: None,
             find_open: false,
@@ -829,6 +843,7 @@ impl App {
         self.sections = Sections::default();
         self.close_dialogs();
         self.tools = Default::default();
+        self.sequence = Default::default();
         self.load(path, false);
     }
 
@@ -879,6 +894,7 @@ impl App {
             self.activate(next);
         }
         self.others.retain(|d| d.key != key);
+        self.sequence.forget(key);
         if let Some(v) = &mut self.viewer {
             v.remove_layer(key);
         }
@@ -929,7 +945,10 @@ impl App {
                         );
                     }
                 }
-                Edit::SetProp { .. } | Edit::AddProp { .. } | Edit::SetColor { .. } => {}
+                Edit::SetProp { .. }
+                | Edit::AddProp { .. }
+                | Edit::SetColor { .. }
+                | Edit::Schedules(_) => {}
             }
         }
         self.doc.new_colors = ifc_core::color::new_colors(&self.doc.edits)
@@ -1679,6 +1698,10 @@ impl App {
                 }
                 Msg::Parts(key, generation, by, parts) => {
                     self.parts_ready(key, generation, by, parts)
+                }
+                Msg::Sequence(key, all, tree) => self.sequence_ready(key, all, tree),
+                Msg::Steps(key, parts, first, length) => {
+                    self.steps_ready(key, parts, first, length)
                 }
                 Msg::Split(res) => self.split_ready(res),
                 Msg::Versions(files, res) => self.versions_ready(files, res),
@@ -2643,6 +2666,7 @@ impl App {
                 Edit::SetColor { targets, .. } => {
                     format!("Undid colouring {} element(s).", fmt_n(targets.len()))
                 }
+                Edit::Schedules(_) => "Undid a change of the build sequence.".into(),
                 Edit::SetProp { targets, name, .. } => {
                     format!(
                         "Undid setting {name} on {} element(s).",
@@ -4272,6 +4296,7 @@ impl eframe::App for App {
         }
         self.tools_dialogs(frame);
         self.tools_windows(&ctx);
+        self.sequence_window(&ctx);
         self.views_window(&ctx);
         self.dialogs(&ctx);
         self.layout_window(&ctx);
