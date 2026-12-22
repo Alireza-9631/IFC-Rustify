@@ -55,10 +55,16 @@ pub struct Geometry {
     pub bounds: [f32; 6],
     pub products_with_geometry: usize,
     pub triangles: usize,
+    /// Per product index: its colour from the file (styled items, or its material's style)
+    /// as sRGB 0xBBGGRR, or [`NO_COLOR`].
+    pub product_colors: Vec<u32>,
     /// Geometry item types that are not supported yet, with counts.
     pub unsupported: Vec<(String, usize)>,
     pub seconds: f32,
 }
+
+/// No colour in the file.
+pub const NO_COLOR: u32 = u32::MAX;
 
 /// Largest gap between a true circle and its polygon, in metres.
 const CIRCLE_TOLERANCE_M: f64 = 0.001;
@@ -129,6 +135,8 @@ pub fn build(m: &Model, progress: &(dyn Fn(f32) + Sync)) -> Geometry {
         }
     }
 
+    let colors = Colors::new(&cx);
+
     // Shared meshes for every representation map used by a mapped item.
     let map_recs: Vec<u32> = (0..m.len() as u32)
         .filter(|&i| m.type_name(i) == "IFCREPRESENTATIONMAP")
@@ -164,6 +172,7 @@ pub fn build(m: &Model, progress: &(dyn Fn(f32) + Sync)) -> Geometry {
     let total = products.len().max(1);
     struct Out {
         product: u32,
+        color: u32,
         inline: Option<MeshF>,
         instances: Vec<Instance>,
         bounds: Option<(DVec3, DVec3)>,
@@ -250,8 +259,10 @@ pub fn build(m: &Model, progress: &(dyn Fn(f32) + Sync)) -> Geometry {
                     rows: rows_of(&rel),
                 });
             }
+            let color = colors.of_product(&cx, rec);
             Out {
                 product: pi,
+                color,
                 inline,
                 instances,
                 bounds,
@@ -263,11 +274,13 @@ pub fn build(m: &Model, progress: &(dyn Fn(f32) + Sync)) -> Geometry {
     let mut g = Geometry {
         origin: origin.to_array(),
         product_bounds: vec![[f32::NAN; 6]; m.products.len()],
+        product_colors: vec![NO_COLOR; m.products.len()],
         ..Default::default()
     };
     let mut lo = DVec3::splat(f64::INFINITY);
     let mut hi = DVec3::splat(f64::NEG_INFINITY);
     for o in outs {
+        g.product_colors[o.product as usize] = o.color;
         for t in o.unsupported {
             *unsupported.entry(t).or_default() += 1;
         }
@@ -520,6 +533,141 @@ fn rect(w: f64, h: f64) -> Vec<DVec2> {
     ]
 }
 
+/// Colours from presentation styles.
+struct Colors {
+    /// Representation item → colour (IfcStyledItem).
+    item: FxHashMap<u32, u32>,
+    /// Material → colour (IfcMaterialDefinitionRepresentation).
+    material: FxHashMap<u32, u32>,
+    /// Product → material (IfcRelAssociatesMaterial).
+    product_material: FxHashMap<u32, u32>,
+}
+
+impl Colors {
+    fn new(cx: &Ctx) -> Colors {
+        let m = cx.m;
+        let mut c = Colors {
+            item: FxHashMap::default(),
+            material: FxHashMap::default(),
+            product_material: FxHashMap::default(),
+        };
+        // Styled items without an item belong to a material's styled representation.
+        let mut loose: FxHashMap<u32, u32> = FxHashMap::default();
+        let mut mat_defs = Vec::new();
+        let mut assoc = Vec::new();
+        for i in 0..m.len() as u32 {
+            match m.type_name(i) {
+                "IFCSTYLEDITEM" | "IFCOVERRIDINGSTYLEDITEM" => {
+                    let Some(p) = cx.params(i) else { continue };
+                    let Some(color) = cx
+                        .refs(cx.a(i, &p, "Styles"))
+                        .into_iter()
+                        .find_map(|s| cx.style_color(s, 0))
+                    else {
+                        continue;
+                    };
+                    match cx.a(i, &p, "Item").and_then(|v| cx.r(v)) {
+                        Some(item) => {
+                            c.item.entry(item).or_insert(color);
+                        }
+                        None => {
+                            loose.insert(i, color);
+                        }
+                    }
+                }
+                "IFCMATERIALDEFINITIONREPRESENTATION" => mat_defs.push(i),
+                "IFCRELASSOCIATESMATERIAL" => assoc.push(i),
+                _ => {}
+            }
+        }
+        for md in mat_defs {
+            let Some(p) = cx.params(md) else { continue };
+            let Some(mat) = cx.a(md, &p, "RepresentedMaterial").and_then(|v| cx.r(v)) else {
+                continue;
+            };
+            let color = cx
+                .refs(cx.a(md, &p, "Representations"))
+                .into_iter()
+                .flat_map(|rep| cx.refs(cx.attr(rep, "Items").as_ref()))
+                .find_map(|it| {
+                    loose.get(&it).copied().or_else(|| {
+                        cx.refs(cx.attr(it, "Styles").as_ref())
+                            .into_iter()
+                            .find_map(|s| cx.style_color(s, 0))
+                    })
+                });
+            if let Some(color) = color {
+                c.material.insert(mat, color);
+            }
+        }
+        if !c.material.is_empty() {
+            for r in assoc {
+                let Some(p) = cx.params(r) else { continue };
+                let Some(mat) = cx
+                    .a(r, &p, "RelatingMaterial")
+                    .and_then(|v| cx.r(v))
+                    .and_then(|x| cx.first_material(x, 0))
+                else {
+                    continue;
+                };
+                for o in cx.refs(cx.a(r, &p, "RelatedObjects")) {
+                    c.product_material.entry(o).or_insert(mat);
+                }
+            }
+        }
+        c
+    }
+
+    fn of_product(&self, cx: &Ctx, rec: u32) -> u32 {
+        let from_items = cx
+            .attr(rec, "Representation")
+            .and_then(|v| cx.r(&v))
+            .and_then(|pds| cx.best_representation(pds))
+            .and_then(|rep| self.of_representation(cx, rep, 0));
+        from_items
+            .or_else(|| {
+                self.product_material
+                    .get(&rec)
+                    .and_then(|mat| self.material.get(mat))
+                    .copied()
+            })
+            .unwrap_or(NO_COLOR)
+    }
+
+    fn of_representation(&self, cx: &Ctx, rep: u32, depth: u32) -> Option<u32> {
+        cx.refs(cx.attr(rep, "Items").as_ref())
+            .into_iter()
+            .find_map(|it| self.of_item(cx, it, depth))
+    }
+
+    fn of_item(&self, cx: &Ctx, item: u32, depth: u32) -> Option<u32> {
+        if let Some(&c) = self.item.get(&item) {
+            return Some(c);
+        }
+        if depth > 32 {
+            return None;
+        }
+        match cx.tn(item) {
+            "IFCMAPPEDITEM" => {
+                let (map, _) = cx.mapped(item)?;
+                let rep = cx
+                    .attr(map, "MappedRepresentation")
+                    .and_then(|v| cx.r(&v))?;
+                self.of_representation(cx, rep, depth + 1)
+            }
+            "IFCBOOLEANRESULT" | "IFCBOOLEANCLIPPINGRESULT" => {
+                let first = cx.attr(item, "FirstOperand").and_then(|v| cx.r(&v))?;
+                self.of_item(cx, first, depth + 1)
+            }
+            "IFCCSGSOLID" => {
+                let root = cx.attr(item, "TreeRootExpression").and_then(|v| cx.r(&v))?;
+                self.of_item(cx, root, depth + 1)
+            }
+            _ => None,
+        }
+    }
+}
+
 struct Ctx<'a> {
     m: &'a Model,
     angle_scale: f64,
@@ -613,6 +761,57 @@ impl<'a> Ctx<'a> {
             cx.unit = f;
         }
         cx
+    }
+
+    /// The surface colour of a presentation style (sRGB 0xBBGGRR).
+    fn style_color(&self, s: u32, depth: u32) -> Option<u32> {
+        if depth > 4 {
+            return None;
+        }
+        match self.tn(s) {
+            "IFCPRESENTATIONSTYLEASSIGNMENT" | "IFCSURFACESTYLE" => self
+                .refs(self.attr(s, "Styles").as_ref())
+                .into_iter()
+                .find_map(|x| self.style_color(x, depth + 1)),
+            "IFCSURFACESTYLERENDERING" | "IFCSURFACESTYLESHADING" => {
+                let rgb = self.attr(s, "SurfaceColour").and_then(|v| self.r(&v))?;
+                let p = self.params(rgb)?;
+                let ch = |name: &str| -> u32 {
+                    let v = self.f(rgb, &p, name).unwrap_or(0.7).clamp(0.0, 1.0);
+                    (v * 255.0).round() as u32
+                };
+                Some(ch("Red") | ch("Green") << 8 | ch("Blue") << 16)
+            }
+            _ => None,
+        }
+    }
+
+    /// The (first) IfcMaterial of a material select.
+    fn first_material(&self, x: u32, depth: u32) -> Option<u32> {
+        if depth > 4 {
+            return None;
+        }
+        let next = |attr: &str| -> Option<u32> {
+            let v = self.attr(x, attr)?;
+            match v.as_list() {
+                Some(_) => self.refs(Some(&v)).first().copied(),
+                None => self.r(&v),
+            }
+        };
+        let inner = match self.tn(x) {
+            "IFCMATERIAL" => return Some(x),
+            "IFCMATERIALLAYERSETUSAGE" => next("ForLayerSet"),
+            "IFCMATERIALLAYERSET" => next("MaterialLayers"),
+            "IFCMATERIALLAYER" | "IFCMATERIALPROFILE" | "IFCMATERIALCONSTITUENT" => {
+                next("Material")
+            }
+            "IFCMATERIALLIST" => next("Materials"),
+            "IFCMATERIALPROFILESETUSAGE" => next("ForProfileSet"),
+            "IFCMATERIALPROFILESET" => next("MaterialProfiles"),
+            "IFCMATERIALCONSTITUENTSET" => next("MaterialConstituents"),
+            _ => None,
+        }?;
+        self.first_material(inner, depth + 1)
     }
 
     /// Sides for a full circle of radius `r` in model units.

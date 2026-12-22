@@ -305,6 +305,26 @@ fn run(cli: Cli) -> Result<(), String> {
             for (t, n) in g.unsupported.iter().take(15) {
                 println!("  not supported yet: {t} ({n})");
             }
+            let mut by_color: std::collections::BTreeMap<u32, usize> = Default::default();
+            for &c in &g.product_colors {
+                if c != ifc_core::geometry::NO_COLOR {
+                    *by_color.entry(c).or_default() += 1;
+                }
+            }
+            if !by_color.is_empty() {
+                let list: Vec<String> = by_color
+                    .iter()
+                    .map(|(c, n)| {
+                        format!(
+                            "#{:02x}{:02x}{:02x} ({n})",
+                            c & 255,
+                            c >> 8 & 255,
+                            c >> 16 & 255
+                        )
+                    })
+                    .collect();
+                println!("  colours from the file: {}", list.join(", "));
+            }
             if let Some(path) = bounds_csv {
                 // Volume of each product's inline mesh (instanced geometry not counted).
                 let mut volume = vec![0.0f64; m.products.len()];

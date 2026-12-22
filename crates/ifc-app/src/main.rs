@@ -90,7 +90,7 @@ enum Msg {
     Planned(u64, Result<SavePlan, String>),
     Saved(Result<(PathBuf, u64, String), String>),
     GeomProgress(u64, f32),
-    Scene(u64, Box<GpuScene>),
+    Scene(u64, Box<GpuScene>, Vec<u32>),
     Found(u64, FindAction, String, Vec<bool>),
     Names(u64, Vec<String>),
 }
@@ -195,6 +195,10 @@ struct App {
     hidden_3d: HashSet<u32>,
     isolate_3d: Option<HashSet<u32>>,
     class_colors: Vec<u32>,
+    /// Per product: its colour from the file, or NO_COLOR.
+    file_colors: Vec<u32>,
+    /// Draw elements in their colours from the file (else by class).
+    use_file_colors: bool,
     state_sig: (u64, u64),
     /// Last colours and visibility sent to the viewer, per product.
     state_3d: Vec<u32>,
@@ -257,6 +261,8 @@ impl App {
             hidden_3d: HashSet::new(),
             isolate_3d: None,
             class_colors: Vec::new(),
+            file_colors: Vec::new(),
+            use_file_colors: true,
             state_sig: (u64::MAX, 0),
         }
     }
@@ -352,12 +358,13 @@ impl App {
         std::thread::spawn(move || {
             let tx2 = tx.clone();
             let ctx2 = ctx.clone();
-            let g = ifc_core::geometry::build(&m, &move |f| {
+            let mut g = ifc_core::geometry::build(&m, &move |f| {
                 tx2.send(Msg::GeomProgress(gen, f)).ok();
                 ctx2.request_repaint();
             });
+            let colors = std::mem::take(&mut g.product_colors);
             let scene = GpuScene::upload(&device, g);
-            tx.send(Msg::Scene(gen, Box::new(scene))).ok();
+            tx.send(Msg::Scene(gen, Box::new(scene), colors)).ok();
             ctx.request_repaint();
         });
     }
@@ -394,11 +401,17 @@ impl App {
             .into_par_iter()
             .map(|i| {
                 let p = &m.products[i];
-                let mut s = self
-                    .class_colors
-                    .get(p.class as usize)
+                let file = self
+                    .file_colors
+                    .get(i)
                     .copied()
-                    .unwrap_or(0xaaaaaa);
+                    .filter(|&c| self.use_file_colors && c != ifc_core::geometry::NO_COLOR);
+                let mut s = file.unwrap_or_else(|| {
+                    self.class_colors
+                        .get(p.class as usize)
+                        .copied()
+                        .unwrap_or(0xaaaaaa)
+                });
                 let space = m.type_name(p.rec).starts_with("IFCSPACE");
                 let hide = !in_filter[i]
                     || hidden(&self.user_deleted, plan, p.rec)
@@ -513,6 +526,16 @@ impl App {
             }
             ui.separator();
             if ui.checkbox(&mut self.show_spaces, "Spaces").changed() {
+                self.touch_3d();
+            }
+            if ui
+                .checkbox(&mut self.use_file_colors, "File colours")
+                .on_hover_text(
+                    "Colours from the file (styles of the shapes or their materials). \
+                     Off: colour by class.",
+                )
+                .changed()
+            {
                 self.touch_3d();
             }
             if ui
@@ -685,6 +708,7 @@ impl App {
                                 m.schema_id
                             );
                             let m = Arc::new(m);
+                            self.file_colors.clear();
                             self.class_colors = (0..m.type_names.len())
                                 .map(|t| viewer::class_color(m.class_name(t as u16)))
                                 .collect();
@@ -725,8 +749,9 @@ impl App {
                         self.geom_progress = Some(f);
                     }
                 }
-                Msg::Scene(gen, scene) => {
+                Msg::Scene(gen, scene, colors) => {
                     if gen == self.model_gen {
+                        self.file_colors = colors;
                         self.geom_progress = None;
                         let unsupported: usize = scene.unsupported.iter().map(|(_, n)| n).sum();
                         self.status = format!(

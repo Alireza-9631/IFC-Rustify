@@ -110,3 +110,21 @@ fn cuts_match_ifcopenshell() {
     }
     assert_eq!(n, 8);
 }
+
+/// Colours from the file: a styled item on a cut's first operand, and a wall coloured
+/// through its material layer set's styled representation. Others have none.
+#[test]
+fn colours_from_styles_and_materials() {
+    let m = Model::open(&data("cuts_ifc2x3.ifc"), &|_, _| {}).unwrap();
+    let g = geometry::build(&m, &|_| {});
+    let color_of = |name: &str| {
+        let pi = (0..m.products.len())
+            .find(|&i| &*m.products[i].name == name)
+            .unwrap_or_else(|| panic!("{name} not found"));
+        g.product_colors[pi]
+    };
+    // sRGB 0xBBGGRR
+    assert_eq!(color_of("Plate cut by pipe"), 0x00e5ff);
+    assert_eq!(color_of("Wall with opening"), 0x1a33cc);
+    assert_eq!(color_of("Union"), geometry::NO_COLOR);
+}

@@ -92,7 +92,18 @@ def add(cls, name, loc, items, rep_type="CSG"):
 plate = ext(rect(1000, 1000), 10)
 hollow = e(f"IFCCIRCLEHOLLOWPROFILEDEF(.AREA.,'PIPE864*10',{a2()},432.,10.)")
 pipe = ext(hollow, 300, a3((0, 0, -100)))
-add("IFCPLATE", "Plate cut by pipe", (0, 0, 0), [e(f"IFCBOOLEANRESULT(.DIFFERENCE.,{plate},{pipe})")])
+cut = e(f"IFCBOOLEANRESULT(.DIFFERENCE.,{plate},{pipe})")
+add("IFCPLATE", "Plate cut by pipe", (0, 0, 0), [cut])
+
+
+def surface_style(r, g, b):
+    rgb = e(f"IFCCOLOURRGB($,{r!r},{g!r},{b!r})")
+    rendering = e(f"IFCSURFACESTYLERENDERING({rgb},0.,$,$,$,$,$,$,.NOTDEFINED.)")
+    return e(f"IFCPRESENTATIONSTYLEASSIGNMENT(({e(f'IFCSURFACESTYLE($,.POSITIVE.,({rendering}))')}))")
+
+
+# Colour on the shape: the plate's first operand is styled (Tekla style).
+e(f"IFCSTYLEDITEM({plate},({surface_style(1.0, 0.898039215686275, 0.0)}),$)")
 
 # 2. A chain of 24 bolt holes, one boolean per hole.
 cur = ext(rect(1200, 300), 20)
@@ -127,6 +138,16 @@ op_rep = e(f"IFCSHAPEREPRESENTATION(#20,'Body','SweptSolid',({ext(rect(900, 200,
 op_pds = e(f"IFCPRODUCTDEFINITIONSHAPE($,$,({op_rep}))")
 opening = e(f"IFCOPENINGELEMENT('{guid()}',#5,'Opening',$,$,{op_place},{op_pds},$)")
 e(f"IFCRELVOIDSELEMENT('{guid()}',#5,$,$,{wall},{opening})")
+
+# Colour through the material: wall -> layer set usage -> material -> styled representation.
+brick = e("IFCMATERIAL('Brick')")
+layer = e(f"IFCMATERIALLAYER({brick},200.,$)")
+lset = e(f"IFCMATERIALLAYERSET(({layer}),'Wall 200')")
+usage = e(f"IFCMATERIALLAYERSETUSAGE({lset},.AXIS2.,.POSITIVE.,0.)")
+e(f"IFCRELASSOCIATESMATERIAL('{guid()}',#5,$,$,({wall}),{usage})")
+mat_item = e(f"IFCSTYLEDITEM($,({surface_style(0.8, 0.2, 0.1)}),$)")
+mat_rep = e(f"IFCSTYLEDREPRESENTATION(#20,'Style','Material',({mat_item}))")
+e(f"IFCMATERIALDEFINITIONREPRESENTATION($,$,({mat_rep}),{brick})")
 
 # 6. Intersection and union.
 ba = ext(rect(600, 600), 600)
