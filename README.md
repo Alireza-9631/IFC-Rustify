@@ -40,6 +40,8 @@ Open a file with **Open…**, by dropping it on the window, or by passing it on 
   **Parallel (P)** switches between perspective and parallel projection, as in drawings.
   **Best shading (Q)** adds better light, soft shadows and edge lines; its cost does not depend on
   the size of the model. Turn it off for slow graphics cards.
+  Only what can be seen is drawn. If a huge model still turns slowly, small elements are left out
+  while the view moves, and come back when it rests.
 - **Colour… (C):** gives the selected elements a colour and transparency. It is written into the IFC
   file on saving. Parts that share a shape with others are given their own record, so the others
   keep their colour.
@@ -247,7 +249,8 @@ cargo test --release
 - [x] Measuring distances
 - [x] View cube, parallel projection, better shading, pictures in high resolution
 - [x] Colouring elements, lists of values, several files together
-- [ ] Rendering performance work for huge models
+- [x] Faster drawing of huge models: what is off screen, cut away, hidden or smaller than a pixel
+  is not drawn
 
 ## Development helpers
 

@@ -1,12 +1,13 @@
 //! 3D viewer: uploads IFC geometry to the GPU, renders it into a texture shown by egui, and
 //! picks elements by rendering element ids.
 
+use crate::cull::{self, Draw, Eye, Groups, Pace, EMPTY, INLINE};
 use crate::post::{self, Post, COLOR_FORMAT, DEPTH_FORMAT, MSAA};
 use crate::smooth::smooth;
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 use glam::{DMat3, DMat4, DVec3, Mat4, Vec3, Vec4};
-use ifc_core::geometry::Geometry;
+use ifc_core::geometry::{Geometry, MeshF};
 use ifc_core::section;
 use rayon::prelude::*;
 use std::f32::consts::FRAC_PI_2;
@@ -15,6 +16,9 @@ use wgpu::util::DeviceExt;
 
 const MAX_CHUNK_VERTICES: usize = 4 << 20;
 const MAX_CHUNK_INSTANCES: usize = 1 << 20;
+/// Copies of a shared mesh with fewer triangles altogether become meshes of their own: drawing
+/// them separately takes longer.
+const FEW_TRIANGLES: usize = 2048;
 
 pub const HIDDEN: u32 = 1 << 24;
 pub const SELECTED: u32 = 1 << 25;
@@ -330,14 +334,13 @@ fn on_plane(p: vec3<f32>, id: u32, tag: u32, lift: f32, part: u32) -> COut {
 
 /// Geometry on the GPU. Built on a background thread.
 pub struct GpuScene {
-    inline: Vec<(wgpu::Buffer, wgpu::Buffer, u32)>,
+    inline: Vec<(wgpu::Buffer, wgpu::Buffer)>,
     shared_vb: Option<wgpu::Buffer>,
     shared_ib: Option<wgpu::Buffer>,
     /// (first index, index count, base vertex) per shared mesh.
     shared: Vec<(u32, u32, i32)>,
     instance_bufs: Vec<wgpu::Buffer>,
-    /// (instance buffer, shared mesh, first instance, count)
-    instance_draws: Vec<(u32, u32, u32, u32)>,
+    groups: Groups,
     /// Kept in memory for cutting and for finding points.
     pub geometry: Arc<Geometry>,
     pub product_bounds: Vec<[f32; 6]>,
@@ -357,13 +360,32 @@ impl GpuScene {
                 usage,
             })
         };
-        // Product meshes, packed into chunks.
+        // Copies of shared meshes: those to draw as copies, and those to draw as own meshes.
+        type Own<'a> = (u32, &'a MeshF, Option<[[f32; 4]; 3]>);
+        let mut own: Vec<Own> = g.inline.iter().map(|(p, m)| (*p, m, None)).collect();
+        let mut copies = Vec::new();
+        for some in g.instances.chunk_by(|a, b| a.shared == b.shared) {
+            let Some(m) = g.shared.get(some[0].shared as usize) else {
+                continue;
+            };
+            if m.indices.is_empty() {
+                continue;
+            }
+            if some.len() == 1 || m.triangles() * some.len() <= FEW_TRIANGLES {
+                own.extend(some.iter().map(|i| (i.product, m, Some(i.rows))));
+            } else {
+                copies.push(some);
+            }
+        }
+
+        // Own meshes, packed into chunks.
+        let mut groups = Groups::default();
         let mut inline = Vec::new();
         let mut verts: Vec<Vertex> = Vec::new();
         let mut idx: Vec<u32> = Vec::new();
         let flush = |verts: &mut Vec<Vertex>,
                      idx: &mut Vec<u32>,
-                     out: &mut Vec<(wgpu::Buffer, wgpu::Buffer, u32)>| {
+                     out: &mut Vec<(wgpu::Buffer, wgpu::Buffer)>| {
             if !idx.is_empty() {
                 out.push((
                     mk(
@@ -376,22 +398,50 @@ impl GpuScene {
                         bytemuck::cast_slice(idx),
                         wgpu::BufferUsages::INDEX,
                     ),
-                    idx.len() as u32,
                 ));
             }
             verts.clear();
             idx.clear();
         };
+        let boxes: Vec<[f32; 6]> = own
+            .par_iter()
+            .map(|(_, m, rows)| {
+                let at = |p: &[f32; 3]| rows.as_ref().map_or(*p, |r| placed(r, *p));
+                cull::bounds_of(m.positions.iter().map(at))
+            })
+            .collect();
+        let order = cull::order(&boxes, g.bounds);
         // Points within a tenth of a millimetre are the same.
         let grid = (1e-4 / g.unit.max(1e-9)) as f32;
-        for some in g.inline.chunks(8192) {
-            let round: Vec<_> = some.par_iter().map(|(_, m)| smooth(m, grid)).collect();
-            for ((pi, _), (v, i)) in some.iter().zip(round) {
+        for some in order.chunks(8192) {
+            let round: Vec<_> = some
+                .par_iter()
+                .map(|&i| match own[i as usize] {
+                    (_, m, None) => smooth(m, grid),
+                    (_, m, Some(rows)) => {
+                        let positions = m.positions.iter().map(|p| placed(&rows, *p)).collect();
+                        let indices = m.indices.clone();
+                        smooth(&MeshF { positions, indices }, grid)
+                    }
+                })
+                .collect();
+            for (&n, (v, i)) in some.iter().zip(round) {
+                if i.is_empty() {
+                    continue;
+                }
                 if verts.len() + v.len() > MAX_CHUNK_VERTICES {
                     flush(&mut verts, &mut idx, &mut inline);
                 }
+                let id = own[n as usize].0;
+                let draw = Draw {
+                    buffer: inline.len() as u32,
+                    mesh: INLINE,
+                    first: idx.len() as u32,
+                    count: i.len() as u32,
+                };
+                groups.add(id, boxes[n as usize], i.len() / 3, draw);
                 let base = verts.len() as u32;
-                verts.extend(v.into_iter().map(|(p, dir)| Vertex { p, id: *pi, dir }));
+                verts.extend(v.into_iter().map(|(p, dir)| Vertex { p, id, dir }));
                 idx.extend(i.into_iter().map(|i| base + i));
             }
         }
@@ -400,10 +450,13 @@ impl GpuScene {
         // Shared meshes in one buffer pair.
         let mut sv: Vec<SharedVertex> = Vec::new();
         let mut si: Vec<u32> = Vec::new();
-        let mut shared = Vec::with_capacity(g.shared.len());
-        let round: Vec<_> = g.shared.par_iter().map(|m| smooth(m, grid)).collect();
-        for (v, i) in round {
-            shared.push((si.len() as u32, i.len() as u32, sv.len() as i32));
+        let mut shared = vec![(0, 0, 0); g.shared.len()];
+        let round: Vec<_> = copies
+            .par_iter()
+            .map(|c| smooth(&g.shared[c[0].shared as usize], grid))
+            .collect();
+        for (c, (v, i)) in copies.iter().zip(round) {
+            shared[c[0].shared as usize] = (si.len() as u32, i.len() as u32, sv.len() as i32);
             sv.extend(v.into_iter().map(|(p, dir)| SharedVertex { p, dir }));
             si.extend(i);
         }
@@ -424,36 +477,45 @@ impl GpuScene {
             )
         };
 
-        // Instances (sorted by shared mesh), in chunks.
+        // The copies, in chunks.
         let mut instance_bufs = Vec::new();
-        let mut instance_draws = Vec::new();
-        for chunk in g.instances.chunks(MAX_CHUNK_INSTANCES) {
-            let raw: Vec<InstanceRaw> = chunk
-                .iter()
-                .map(|i| InstanceRaw {
+        let mut raw: Vec<InstanceRaw> = Vec::new();
+        for some in &copies {
+            let mesh = &g.shared[some[0].shared as usize];
+            let whole = cull::bounds_of(mesh.positions.iter().copied());
+            let boxes: Vec<[f32; 6]> = some
+                .par_iter()
+                .map(|i| {
+                    let corner = |c: usize| {
+                        std::array::from_fn(|k| whole[if c >> k & 1 == 0 { k } else { k + 3 }])
+                    };
+                    cull::bounds_of((0..8).map(|c| placed(&i.rows, corner(c))))
+                })
+                .collect();
+            for n in cull::order(&boxes, g.bounds) {
+                if raw.len() == MAX_CHUNK_INSTANCES {
+                    let data = bytemuck::cast_slice(&raw);
+                    instance_bufs.push(mk("instances", data, wgpu::BufferUsages::VERTEX));
+                    raw.clear();
+                }
+                let i = &some[n as usize];
+                let draw = Draw {
+                    buffer: instance_bufs.len() as u32,
+                    mesh: i.shared,
+                    first: raw.len() as u32,
+                    count: 1,
+                };
+                groups.add(i.product, boxes[n as usize], mesh.triangles(), draw);
+                raw.push(InstanceRaw {
                     rows: i.rows,
                     id: i.product,
                     _pad: [0; 3],
-                })
-                .collect();
-            let b = instance_bufs.len() as u32;
-            instance_bufs.push(mk(
-                "instances",
-                bytemuck::cast_slice(&raw),
-                wgpu::BufferUsages::VERTEX,
-            ));
-            let mut start = 0usize;
-            while start < chunk.len() {
-                let s = chunk[start].shared;
-                let mut end = start;
-                while end < chunk.len() && chunk[end].shared == s {
-                    end += 1;
-                }
-                if shared.get(s as usize).is_some_and(|m| m.1 > 0) {
-                    instance_draws.push((b, s, start as u32, (end - start) as u32));
-                }
-                start = end;
+                });
             }
+        }
+        if !raw.is_empty() {
+            let data = bytemuck::cast_slice(&raw);
+            instance_bufs.push(mk("instances", data, wgpu::BufferUsages::VERTEX));
         }
         GpuScene {
             inline,
@@ -461,7 +523,7 @@ impl GpuScene {
             shared_ib,
             shared,
             instance_bufs,
-            instance_draws,
+            groups,
             product_bounds: g.product_bounds.clone(),
             bounds: g.bounds,
             triangles: g.triangles,
@@ -473,7 +535,11 @@ impl GpuScene {
     }
 }
 
-#[derive(Clone, Copy)]
+fn placed(rows: &[[f32; 4]; 3], p: [f32; 3]) -> [f32; 3] {
+    rows.map(|r| r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3])
+}
+
+#[derive(Clone, Copy, PartialEq)]
 pub struct Camera {
     pub target: Vec3,
     pub dist: f32,
@@ -686,6 +752,8 @@ pub struct Layer {
     bind_group: Option<wgpu::BindGroup>,
     /// Some element is transparent.
     any_clear: bool,
+    /// What each group of elements has to show.
+    kinds: Vec<u8>,
     slots: [Slot; MAX_PLANES],
 }
 
@@ -732,15 +800,6 @@ impl Layer {
         self.planes().all(|c| dot(c.normal, p) <= c.pos + slack)
     }
 }
-
-const EMPTY: [f32; 6] = [
-    f32::INFINITY,
-    f32::INFINITY,
-    f32::INFINITY,
-    f32::NEG_INFINITY,
-    f32::NEG_INFINITY,
-    f32::NEG_INFINITY,
-];
 
 /// The box around two boxes; ones that are not finite don't count.
 pub fn join(a: [f32; 6], b: [f32; 6]) -> [f32; 6] {
@@ -907,6 +966,14 @@ pub struct Viewer {
     /// Better light, soft shadows and edge lines.
     quality: bool,
     dirty: bool,
+    /// Elements smaller than this many pixels are not drawn.
+    full_detail: f32,
+    pace: Pace,
+    /// The picture lacks small elements, because the view was moving; and when it last moved.
+    coarse: bool,
+    moved: f64,
+    /// Triangles in the last picture.
+    drawn: std::cell::Cell<usize>,
     /// Left drag draws a selection box instead of orbiting.
     pub box_mode: bool,
     light_background: bool,
@@ -1090,6 +1157,11 @@ impl Viewer {
             turning: None,
             quality: true,
             dirty: true,
+            full_detail: cull::FULL_DETAIL,
+            pace: Pace::default(),
+            coarse: false,
+            moved: f64::NEG_INFINITY,
+            drawn: Default::default(),
             box_mode: false,
             light_background: false,
             drag_from: None,
@@ -1128,6 +1200,7 @@ impl Viewer {
             state_buf: None,
             bind_group: None,
             any_clear: false,
+            kinds: Vec::new(),
             slots: Default::default(),
         });
         self.place_layers();
@@ -1688,6 +1761,7 @@ impl Viewer {
         let Some(l) = self.layers.iter_mut().find(|l| l.key == key) else {
             return;
         };
+        l.kinds = l.scene.groups.kinds(state, HIDDEN, FADED);
         l.any_clear = state.iter().any(|s| s >> 26 != 0 && s & HIDDEN == 0);
         let bytes: &[u8] = bytemuck::cast_slice(state);
         let fits = l
@@ -1754,7 +1828,8 @@ impl Viewer {
     }
 
     /// Prepares drawing the part of a picture of size `full` that starts at `origin`.
-    fn write_globals(&self, full: [u32; 2], origin: [u32; 2], size: [u32; 2]) {
+    /// From the view's coordinates to a part of a picture: `size` pixels from `origin` on.
+    fn part_of_view(&self, full: [u32; 2], origin: [u32; 2], size: [u32; 2]) -> Mat4 {
         let aspect = full[0] as f32 / full[1] as f32;
         let part = |k: usize| {
             let (f, o, s) = (full[k] as f32, origin[k] as f32, size[k] as f32);
@@ -1767,7 +1842,13 @@ impl Viewer {
             Vec4::new(0.0, 0.0, 1.0, 0.0),
             Vec4::new(tx, -ty, 0.0, 1.0),
         );
-        let view = tile * self.camera.view_proj(aspect);
+        tile * self.camera.view_proj(aspect)
+    }
+
+    /// Prepares drawing with the matrix `view` into a picture that is `height` pixels high as a
+    /// whole. Returns what to draw of each file, for elements of at least `detail` pixels.
+    fn write_globals(&self, view: Mat4, height: u32, detail: f32) -> Vec<Eye> {
+        let mut eyes = Vec::new();
         // For `nearer` in the shader.
         let shift = if self.camera.parallel {
             let (near, far) = self.camera.range();
@@ -1806,40 +1887,64 @@ impl Viewer {
             };
             self.queue
                 .write_buffer(&l.globals, 0, bytemuck::bytes_of(&g));
+            let c = &self.camera;
+            let across = c.height_at(1.0) / l.place.x_axis.truncate().length() as f32;
+            eyes.push(Eye::new(
+                view * l.place.as_mat4(),
+                l.slots
+                    .iter()
+                    .zip(planes)
+                    .filter_map(|(s, p)| s.plane.map(|_| p.into())),
+                height as f32 / across,
+                detail,
+            ));
         }
+        eyes
     }
 
-    fn draw<'p>(
-        &'p self,
-        layer: &'p Layer,
-        pass: &mut wgpu::RenderPass<'p>,
-        inline: &'p wgpu::RenderPipeline,
-        inst: &'p wgpu::RenderPipeline,
+    fn draw(
+        &self,
+        layer: &Layer,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipes: &Pipes,
+        eye: &Eye,
+        kinds: u8,
     ) {
         let (scene, Some(bg)) = (&layer.scene, &layer.bind_group) else {
             return;
         };
         pass.set_bind_group(0, bg, &[]);
-        pass.set_pipeline(inline);
-        for (vb, ib, n) in &scene.inline {
-            pass.set_vertex_buffer(0, vb.slice(..));
-            pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..*n, 0, 0..1);
-        }
-        if let (Some(svb), Some(sib)) = (&scene.shared_vb, &scene.shared_ib) {
-            pass.set_pipeline(inst);
-            pass.set_vertex_buffer(0, svb.slice(..));
-            pass.set_index_buffer(sib.slice(..), wgpu::IndexFormat::Uint32);
-            let mut bound = u32::MAX;
-            for &(b, s, first, count) in &scene.instance_draws {
-                if b != bound {
-                    pass.set_vertex_buffer(1, scene.instance_bufs[b as usize].slice(..));
-                    bound = b;
+        let (mut buffer, mut copies) = (u32::MAX, None);
+        let mut triangles = 0;
+        for d in scene.groups.seen(eye, &layer.kinds, kinds) {
+            let inst = d.mesh != INLINE;
+            if copies != Some(inst) {
+                pass.set_pipeline(if inst { &pipes.inst } else { &pipes.inline });
+                if let (true, Some(vb), Some(ib)) = (inst, &scene.shared_vb, &scene.shared_ib) {
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 }
-                let (fi, ic, bv) = scene.shared[s as usize];
-                pass.draw_indexed(fi..fi + ic, bv, first..first + count);
+                (buffer, copies) = (u32::MAX, Some(inst));
             }
+            if inst {
+                if d.buffer != buffer {
+                    pass.set_vertex_buffer(1, scene.instance_bufs[d.buffer as usize].slice(..));
+                }
+                let (first, n, base) = scene.shared[d.mesh as usize];
+                pass.draw_indexed(first..first + n, base, d.first..d.first + d.count);
+                triangles += n as usize / 3 * d.count as usize;
+            } else {
+                if d.buffer != buffer {
+                    let (vb, ib) = &scene.inline[d.buffer as usize];
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                }
+                pass.draw_indexed(d.first..d.first + d.count, 0, 0..1);
+                triangles += d.count as usize / 3;
+            }
+            buffer = d.buffer;
         }
+        self.drawn.set(self.drawn.get() + triangles);
     }
 
     /// Draws the cut surfaces, or their outlines. Those of an earlier plane position are left out.
@@ -1872,21 +1977,23 @@ impl Viewer {
         &'p self,
         pass: &mut wgpu::RenderPass<'p>,
         pipes: &'p [Pipes; 2],
-        only_clear: bool,
+        eyes: &[Eye],
+        kinds: u8,
     ) {
         let p = &pipes[self.sectioned() as usize];
-        for l in &self.layers {
-            if !l.visible || (only_clear && !l.any_clear) {
+        for (l, eye) in self.layers.iter().zip(eyes) {
+            if !l.visible || (kinds == cull::CLEAR && !l.any_clear) {
                 continue;
             }
-            self.draw(l, pass, &p.inline, &p.inst);
+            self.draw(l, pass, p, eye, kinds);
             if self.sectioned() {
                 self.draw_cuts(l, pass, &p.cap, false);
             }
         }
     }
 
-    fn render(&mut self) {
+    /// Draws the view. While it moves, small elements may be left out to keep it smooth.
+    fn render(&mut self, moving: bool) {
         let center = self.bounds();
         if center[0].is_finite() {
             let (a, b) = (
@@ -1896,13 +2003,35 @@ impl Viewer {
             self.camera.extent = ((a + b) * 0.5, (b - a).length() * 0.5);
         }
         if let Some((f, _)) = &self.target {
-            self.render_to(f, f.size, [0, 0], self.light_background);
+            let detail = if moving {
+                self.pace.detail()
+            } else {
+                self.full_detail
+            };
+            let start = std::time::Instant::now();
+            self.render_to(f, f.size, [0, 0], self.light_background, detail);
+            self.coarse = detail > self.full_detail;
+            if moving {
+                // Wait for the graphics card, to know how long it takes.
+                self.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+                let seconds = start.elapsed().as_secs_f32();
+                self.pace.took(seconds, self.drawn.get());
+            }
         }
     }
 
     /// Draws the part of a picture of size `full` that starts at `origin`.
-    fn render_to(&self, t: &post::Frame, full: [u32; 2], origin: [u32; 2], white: bool) {
-        self.write_globals(full, origin, t.size);
+    fn render_to(
+        &self,
+        t: &post::Frame,
+        full: [u32; 2],
+        origin: [u32; 2],
+        white: bool,
+        detail: f32,
+    ) {
+        self.drawn.set(0);
+        let view = self.part_of_view(full, origin, t.size);
+        let eyes = self.write_globals(view, full[1], detail);
         let mut enc = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1941,14 +2070,14 @@ impl Viewer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            self.draw_all(&mut pass, &self.solid, false);
+            self.draw_all(&mut pass, &self.solid, &eyes, cull::SOLID);
             if self.sectioned() {
                 for l in self.layers.iter().filter(|l| l.visible) {
                     self.draw_cuts(l, &mut pass, &self.cap_line, true);
                 }
             }
-            self.draw_all(&mut pass, &self.clear_depth, true);
-            self.draw_all(&mut pass, &self.clear_color, true);
+            self.draw_all(&mut pass, &self.clear_depth, &eyes, cull::CLEAR);
+            self.draw_all(&mut pass, &self.clear_color, &eyes, cull::CLEAR);
         }
         let c = &self.camera;
         let half = c.height_at(1.0) * 0.5 / if c.parallel { c.dist } else { 1.0 };
@@ -1993,7 +2122,7 @@ impl Viewer {
                     Some(f) => f,
                     None => self.post.frame(&self.device, want),
                 };
-                self.render_to(&f, size, start, white);
+                self.render_to(&f, size, start, white, self.full_detail);
                 let from = [x - start[0], y - start[1]];
                 let part = [inner.min(w - x), inner.min(h - y)];
                 let pixels = self
@@ -2101,13 +2230,15 @@ impl Viewer {
             return Some(Vec::new());
         }
         let (rw, rh) = (x1 - x0, y1 - y0);
-        self.write_globals([w, h], [0, 0], [w, h]);
+        // Only this part is drawn.
+        let view = self.part_of_view([w, h], [x0, y0], [rw, rh]);
+        let eyes = self.write_globals(view, h, self.full_detail);
         let mk = |format, usage| {
             self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("pick"),
                 size: wgpu::Extent3d {
-                    width: w,
-                    height: h,
+                    width: rw,
+                    height: rh,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
@@ -2152,10 +2283,10 @@ impl Viewer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            self.draw_all(&mut pass, &self.ids, false);
+            self.draw_all(&mut pass, &self.ids, &eyes, cull::SOLID | cull::CLEAR);
         }
         self.queue.submit([enc.finish()]);
-        let bytes = self.read(&ids, [x0, y0], [rw, rh])?;
+        let bytes = self.read(&ids, [0, 0], [rw, rh])?;
         let id = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
         Some(bytes.chunks_exact(4).map(id).collect())
     }
@@ -2169,6 +2300,7 @@ impl Viewer {
             ((rect.height() * ppp) as u32).max(1),
         ];
         self.ensure_target(size);
+        let before = self.camera;
         let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
 
         // Camera input.
@@ -2254,16 +2386,20 @@ impl Viewer {
                 }
             }
             let p = self.pivot.unwrap_or(self.camera.target);
-            self.camera.orbit(p, -delta.x * 0.008, delta.y * 0.008);
-            self.dirty = true;
+            if delta != egui::Vec2::ZERO {
+                self.camera.orbit(p, -delta.x * 0.008, delta.y * 0.008);
+                self.dirty = true;
+            }
         } else if resp.dragged_by(egui::PointerButton::Secondary)
             || resp.dragged_by(egui::PointerButton::Middle)
             || (resp.dragged_by(egui::PointerButton::Primary) && ui.input(|i| i.modifiers.shift))
         {
             let (right, up) = self.camera.basis();
             let scale = self.camera.height_at(self.camera.dist) / rect.height().max(1.0);
-            self.camera.target += (-right * delta.x + up * delta.y) * scale;
-            self.dirty = true;
+            if delta != egui::Vec2::ZERO {
+                self.camera.target += (-right * delta.x + up * delta.y) * scale;
+                self.dirty = true;
+            }
         }
         if resp.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
@@ -2293,8 +2429,24 @@ impl Viewer {
         self.turn(ui.ctx());
         self.update_cuts(ui.ctx());
         if self.dirty && self.layers.iter().any(|l| l.bind_group.is_some()) {
-            self.render();
+            let now = ui.input(|i| i.time);
+            let moving = self.camera != before;
+            if moving {
+                self.moved = now;
+            }
+            self.render(moving);
             self.dirty = false;
+        }
+        if self.coarse {
+            // Everything again, as soon as the view rests.
+            let rest = 0.15 - (ui.input(|i| i.time) - self.moved);
+            if rest <= 0.0 {
+                self.dirty = true;
+                ui.ctx().request_repaint();
+            } else {
+                let wait = std::time::Duration::from_secs_f64(rest);
+                ui.ctx().request_repaint_after(wait);
+            }
         }
         if let Some((_, id)) = &self.target {
             if !self.layers.is_empty() {
@@ -2543,5 +2695,305 @@ mod tests {
             .validate(&m)
             .unwrap();
         assert_eq!(std::mem::size_of::<Globals>(), 144 + 16 * MAX_PLANES);
+    }
+
+    /// A view without a window, or None on a computer that cannot draw.
+    fn view(size: [u32; 2]) -> Option<Viewer> {
+        let mut d = wgpu::InstanceDescriptor::new_without_display_handle();
+        d.backends = wgpu::Backends::PRIMARY;
+        let instance = wgpu::Instance::new(d);
+        let wait = wgpu::PollType::wait_indefinitely();
+        let adapter = ready(instance.request_adapter(&Default::default()))?.ok()?;
+        let limits = adapter.limits();
+        let (device, queue) = ready(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits: limits,
+            ..Default::default()
+        }))?
+        .ok()?;
+        device.poll(wait).ok()?;
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let renderer = egui_wgpu::Renderer::new(&device, format, Default::default());
+        let mut v = Viewer::new(&egui_wgpu::RenderState {
+            adapter,
+            available_adapters: Vec::new(),
+            instance,
+            device,
+            queue,
+            target_format: format,
+            renderer: Arc::new(egui::mutex::RwLock::new(renderer)),
+        });
+        v.ensure_target(size);
+        Some(v)
+    }
+
+    /// The result of something that does not really have to wait.
+    fn ready<T>(f: impl std::future::Future<Output = T>) -> Option<T> {
+        let mut f = std::pin::pin!(f);
+        let mut c = std::task::Context::from_waker(std::task::Waker::noop());
+        for _ in 0..1000 {
+            if let std::task::Poll::Ready(x) = f.as_mut().poll(&mut c) {
+                return Some(x);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        None
+    }
+
+    fn block(from: [f32; 3], to: [f32; 3], parts: usize) -> MeshF {
+        let mut m = MeshF::default();
+        for p in 0..parts {
+            let z = |t: f32| from[2] + (to[2] - from[2]) * (p as f32 + t) / parts as f32;
+            let first = m.positions.len() as u32;
+            for c in 0..8 {
+                let x = if c & 1 == 0 { from[0] } else { to[0] };
+                let y = if c & 2 == 0 { from[1] } else { to[1] };
+                m.positions
+                    .push([x, y, z(if c & 4 == 0 { 0.0 } else { 0.9 })]);
+            }
+            for f in [
+                [0, 1, 3, 2],
+                [4, 6, 7, 5],
+                [0, 4, 5, 1],
+                [2, 3, 7, 6],
+                [0, 2, 6, 4],
+                [1, 5, 7, 3],
+            ] {
+                m.indices
+                    .extend([f[0], f[1], f[2], f[0], f[2], f[3]].map(|i: u32| first + i));
+            }
+        }
+        m
+    }
+
+    /// `n` × `n` × 10 rooms, each with slabs, columns and small things; some of them are copies.
+    fn rooms(n: usize) -> Geometry {
+        use ifc_core::geometry::Instance;
+        let mut g = Geometry {
+            unit: 1.0,
+            shared: vec![
+                block([0.0; 3], [0.05, 0.05, 0.1], 4),
+                block([0.0; 3], [0.6, 0.6, 0.7], 6),
+                // Only used once.
+                block([0.0; 3], [2.0, 2.0, 9.0], 3),
+            ],
+            ..Default::default()
+        };
+        let mut add = |b: [f32; 6]| {
+            g.product_bounds.push(b);
+            g.bounds = if g.product_bounds.len() == 1 {
+                b
+            } else {
+                join(g.bounds, b)
+            };
+            g.product_bounds.len() as u32 - 1
+        };
+        let mut copies = [vec![], vec![], vec![]];
+        for i in 0..n * n * 10 {
+            let at = [
+                (i % n) as f32 * 5.0,
+                (i / n % n) as f32 * 5.0,
+                (i / n / n) as f32 * 3.0,
+            ];
+            let mut own = |a: [f32; 3], b: [f32; 3], parts| {
+                let (a, b): ([f32; 3], [f32; 3]) = (
+                    std::array::from_fn(|k| at[k] + a[k]),
+                    std::array::from_fn(|k| at[k] + b[k]),
+                );
+                let id = add([a[0], a[1], a[2], b[0], b[1], b[2]]);
+                g.inline.push((id, block(a, b, parts)));
+            };
+            own([0.0, 0.0, -0.2], [4.9, 4.9, 0.0], 1);
+            own([0.0; 3], [0.3, 0.3, 2.8], 4);
+            for k in 0..6 {
+                let x = 1.0 + 0.5 * k as f32;
+                own([x, 0.1, 2.5], [x + 0.04, 0.14, 2.7], 8);
+            }
+            for (kind, x) in [(0, 1.0), (0, 2.0), (0, 3.0), (1, 2.5)] {
+                let t = [at[0] + x, at[1] + 2.0, at[2]];
+                let id = add([t[0], t[1], t[2], t[0] + 0.6, t[1] + 0.6, t[2] + 0.7]);
+                copies[kind].push(copy(kind, id, t));
+            }
+        }
+        let id = add([-4.0, -4.0, 0.0, -2.0, -2.0, 9.0]);
+        copies[2].push(copy(2, id, [-4.0, -4.0, 0.0]));
+        fn copy(kind: usize, product: u32, t: [f32; 3]) -> Instance {
+            let row = |k: usize| {
+                std::array::from_fn(|j| if j == 3 { t[k] } else { (j == k) as u8 as f32 })
+            };
+            Instance {
+                shared: kind as u32,
+                product,
+                rows: [row(0), row(1), row(2)],
+            }
+        }
+        g.instances = copies.concat();
+        g.products_with_geometry = g.product_bounds.len();
+        g
+    }
+
+    /// Leaving out what cannot be seen must not change the picture, nor what a click finds.
+    #[test]
+    fn same_picture_when_leaving_out() {
+        let size = [500, 300];
+        let Some(mut v) = view(size) else {
+            println!("skipped: nothing to draw with");
+            return;
+        };
+        let g = rooms(6);
+        let n = g.product_bounds.len() as u32;
+        let scene = GpuScene::upload(&v.device, g);
+        v.add_layer(1, scene, Position::default());
+        // The same file again, turned.
+        let mut second = Position::default();
+        (second.at, second.turn) = ([45.0, 3.0, 1.0], [10.0, 20.0, 30.0]);
+        let scene = GpuScene::upload(&v.device, rooms(3));
+        v.add_layer(2, scene, second);
+        let state: Vec<u32> = (0..n)
+            .map(|i| {
+                let color = i.wrapping_mul(0x9e3779b1) >> 8 | 0x404040;
+                color | [0, 0, 0, 0, 0, HIDDEN, FADED, transparency(128)][(i / 7 % 8) as usize]
+            })
+            .collect();
+        v.set_state(1, &state);
+        v.set_state(2, &state);
+        let plane = Plane {
+            normal: [0.6, 0.0, 0.8],
+            pos: 20.0,
+        };
+        for (parallel, dist, yaw, cut) in [
+            (false, 60.0, 0.3, None),
+            (false, 6.0, 2.0, None),
+            (true, 9.0, 4.0, None),
+            (false, 25.0, 5.0, Some(plane)),
+            (true, 40.0, 1.0, Some(plane)),
+        ] {
+            v.camera.parallel = parallel;
+            (v.camera.dist, v.camera.yaw) = (dist, yaw);
+            let mut planes = [None; MAX_PLANES];
+            planes[2] = cut;
+            v.set_planes(planes);
+            let mut results = Vec::new();
+            for detail in [-1.0, 0.0] {
+                v.full_detail = detail;
+                v.render(false);
+                let all = v.pick_pixels(0, 0, size[0], size[1]).unwrap();
+                results.push((v.picture(size, false).unwrap(), all, v.drawn.get()));
+            }
+            let (all, some) = (&results[0], &results[1]);
+            let other = all.0.iter().zip(&some.0).filter(|(a, b)| a != b).count();
+            assert_eq!(other, 0, "other colours at distance {dist}");
+            assert!(all.1 == some.1, "other elements at distance {dist}");
+            assert!(all.1.iter().any(|&i| i != 0));
+            assert!(some.2 < all.2, "nothing was left out");
+            // A click draws only its surroundings.
+            for (x, y) in [(250, 150), (10, 280), (400, 40)] {
+                let one = v.pick_pixels(x, y, x + 1, y + 1).unwrap();
+                assert_eq!(
+                    one[0],
+                    some.1[(y * size[0] + x) as usize],
+                    "click at {x}, {y}"
+                );
+            }
+        }
+    }
+
+    /// cargo test --release -p ifc-app -- --ignored --nocapture how_fast
+    #[test]
+    #[ignore]
+    fn how_fast() {
+        let mut v = view([1400, 800]).unwrap();
+        let n = std::env::var("ROOMS").map_or(60, |n| n.parse().unwrap());
+        let g = rooms(n);
+        let count = g.product_bounds.len();
+        let start = std::time::Instant::now();
+        let scene = GpuScene::upload(&v.device, g);
+        println!(
+            "{count} elements, {} groups, sent in {:.1?}",
+            scene.groups.list.len(),
+            start.elapsed()
+        );
+        v.add_layer(1, scene, Position::default());
+        let start = std::time::Instant::now();
+        v.set_state(1, &vec![0x8090a0; count]);
+        println!("colours set in {:.1?}", start.elapsed());
+        let far = v.camera.dist;
+        for (name, dist) in [("everything", far), ("a part", far * 0.2), ("a room", 8.0)] {
+            v.camera.dist = dist;
+            for (how, detail) in [
+                ("before", -1.0),
+                ("now", cull::FULL_DETAIL),
+                ("moving", 4.0),
+            ] {
+                v.full_detail = detail;
+                let mut best = (f32::MAX, f32::MAX);
+                for _ in 0..3 {
+                    let start = std::time::Instant::now();
+                    v.render(false);
+                    v.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+                    best.0 = best.0.min(start.elapsed().as_secs_f32());
+                    let start = std::time::Instant::now();
+                    v.pick(700, 400);
+                    best.1 = best.1.min(start.elapsed().as_secs_f32());
+                }
+                v.render(false);
+                println!(
+                    "{name:>10}, {how:>6}: {:7.1} ms, click {:7.1} ms, {:>9} triangles",
+                    best.0 * 1e3,
+                    best.1 * 1e3,
+                    v.drawn.get()
+                );
+            }
+        }
+    }
+
+    /// On a slow computer small things may go missing while the view turns, but not after.
+    #[test]
+    #[ignore]
+    fn all_details_when_the_view_rests() {
+        let mut v = view([900, 500]).unwrap();
+        let g = rooms(40);
+        let count = g.product_bounds.len();
+        let scene = GpuScene::upload(&v.device, g);
+        v.add_layer(1, scene, Position::default());
+        v.set_state(1, &vec![0x8090a0; count]);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 500.0));
+        let mut frame = |time: f64, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| {
+                v.ui(ui);
+            });
+            (v.coarse, v.drawn.get(), v.pace.detail())
+        };
+        let press = |pressed, x| egui::Event::PointerButton {
+            pos: egui::pos2(x, 250.0),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let to = |x| egui::Event::PointerMoved(egui::pos2(x, 250.0));
+        let before = frame(0.0, vec![to(400.0)]);
+        frame(0.1, vec![press(true, 400.0)]);
+        let mut last = before;
+        for k in 1..8 {
+            last = frame(0.1 + k as f64 * 0.05, vec![to(400.0 + 15.0 * k as f32)]);
+            println!("{last:?}");
+        }
+        assert!(
+            last.0 && last.1 < before.1,
+            "slow, but nothing was left out"
+        );
+        let still = frame(0.5, vec![]);
+        assert!(still.0, "too early");
+        frame(0.7, vec![]);
+        let rest = frame(0.75, vec![]);
+        println!("{before:?} {rest:?}");
+        assert!(!rest.0 && rest.1 > last.1);
+        frame(0.8, vec![press(false, 505.0)]);
     }
 }
