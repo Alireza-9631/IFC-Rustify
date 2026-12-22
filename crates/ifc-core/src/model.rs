@@ -629,6 +629,7 @@ impl Model {
                     name: pname,
                     value: val,
                     edited: false,
+                    new: None,
                 });
             }
             out.push(PropertySet {
@@ -646,6 +647,11 @@ impl Model {
         let pick = |names: &[&str]| -> Option<String> {
             for n in names {
                 if let Some(v) = self.attr_index(idx, n).and_then(|i| p.get(i)) {
+                    // (A list of one choice reads as that choice.)
+                    let v = match v {
+                        Value::List(l) if l.len() == 1 => &l[0],
+                        v => v,
+                    };
                     if *v != Value::Null {
                         return Some(v.display());
                     }
@@ -666,7 +672,7 @@ impl Model {
             "NumberValue",
         ])
         .unwrap_or_else(|| match self.type_name(idx) {
-            "IFCPROPERTYSINGLEVALUE" => String::new(),
+            "IFCPROPERTYSINGLEVALUE" | "IFCPROPERTYENUMERATEDVALUE" => String::new(),
             _ => self.class_name(self.recs[idx as usize].ty).to_string(),
         })
     }
@@ -688,4 +694,6 @@ pub struct Prop {
     pub value: String,
     /// The value comes from an edit that is not saved yet.
     pub edited: bool,
+    /// A property that is not in the file yet (`rec` is [`NONE`]).
+    pub new: Option<crate::props::NewProp>,
 }

@@ -6,11 +6,15 @@
 //! - `Pset_BeamCommon.LoadBearing = TRUE`, `Profile = HEA200` (any property set),
 //!   `*.Weight > 100`, `Qto_BeamBaseQuantities.Length >= 6000`
 //! - `Pset_X.Fire rating exists`, `Material missing`
+//! - `Anything ~ HEA200`: in any attribute or property
+//! - `Changed exists`, `Changed = Tag`: elements with unsaved changes
 //!
 //! Text comparisons ignore case. `>`, `<`, `>=`, `<=` compare numbers. An instance's own
 //! property set value wins over its type's.
 
+use crate::edit::Edit;
 use crate::model::{flags, Model};
+use crate::props::{changed_names, pending_values};
 use crate::step::Value;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -25,11 +29,17 @@ pub const ATTRIBUTES: &[&str] = &[
     "GlobalId",
     "LongName",
     "PredefinedType",
+    "Anything",
+    "Changed",
 ];
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Field {
     Class,
+    /// Every attribute and property.
+    Any,
+    /// Names of what unsaved changes affect.
+    Changed,
     Attr(String),
     /// Property `name` in property sets named `pset` (None: any property set).
     Prop {
@@ -119,6 +129,12 @@ impl Field {
         if s.eq_ignore_ascii_case("class") {
             return Field::Class;
         }
+        if s.eq_ignore_ascii_case("anything") {
+            return Field::Any;
+        }
+        if s.eq_ignore_ascii_case("changed") {
+            return Field::Changed;
+        }
         if let Some(a) = ATTRIBUTES.iter().find(|a| a.eq_ignore_ascii_case(s)) {
             return Field::Attr(a.to_string());
         }
@@ -137,6 +153,8 @@ impl Field {
     pub fn text(&self) -> String {
         match self {
             Field::Class => "Class".into(),
+            Field::Any => "Anything".into(),
+            Field::Changed => "Changed".into(),
             Field::Attr(a) => a.clone(),
             Field::Prop {
                 pset: Some(p),
@@ -276,12 +294,18 @@ fn parse_num(s: &str) -> Option<f64> {
         .or_else(|| n.trim_end_matches(['e', 'E', '.']).parse().ok())
 }
 
-/// Which products (by index in `m.products`) satisfy all conditions. `progress` gets 0..1.
-pub fn matches(m: &Model, conds: &[Cond], progress: &(dyn Fn(f32) + Sync)) -> Vec<bool> {
+/// Which products (by index in `m.products`) satisfy all conditions, with `edits` applied.
+/// `progress` gets 0..1.
+pub fn matches(
+    m: &Model,
+    conds: &[Cond],
+    edits: &[Edit],
+    progress: &(dyn Fn(f32) + Sync),
+) -> Vec<bool> {
     let mut out = vec![true; m.products.len()];
     for (k, c) in conds.iter().enumerate() {
         let step = |f: f32| progress((k as f32 + f) / conds.len() as f32);
-        let r = eval(m, c, &step);
+        let r = eval(m, c, edits, &step);
         for (o, r) in out.iter_mut().zip(r) {
             *o &= r;
         }
@@ -290,7 +314,40 @@ pub fn matches(m: &Model, conds: &[Cond], progress: &(dyn Fn(f32) + Sync)) -> Ve
     out
 }
 
-fn eval(m: &Model, c: &Cond, progress: &(dyn Fn(f32) + Sync)) -> Vec<bool> {
+/// Unsaved values of the attributes: (record, attribute in lower case).
+fn edited_attrs(edits: &[Edit]) -> FxHashMap<(u32, String), String> {
+    let mut out = FxHashMap::default();
+    for e in edits {
+        if let Edit::SetAttr {
+            targets,
+            attr,
+            value,
+        } = e
+        {
+            let (attr, value) = (attr.to_ascii_lowercase(), value.display());
+            for &t in targets {
+                out.insert((t, attr.clone()), value.clone());
+            }
+        }
+    }
+    out
+}
+
+fn eval(m: &Model, c: &Cond, edits: &[Edit], progress: &(dyn Fn(f32) + Sync)) -> Vec<bool> {
+    // "Not" about several values: none of them does.
+    if matches!(c.field, Field::Any | Field::Changed) {
+        let op = match c.op {
+            Op::NotEquals => Some(Op::Equals),
+            Op::NotContains => Some(Op::Contains),
+            Op::Missing => Some(Op::Exists),
+            _ => None,
+        };
+        if let Some(op) = op {
+            let mut r = eval(m, &Cond { op, ..c.clone() }, edits, progress);
+            r.iter_mut().for_each(|x| *x = !*x);
+            return r;
+        }
+    }
     match &c.field {
         Field::Class => m
             .products
@@ -305,20 +362,71 @@ fn eval(m: &Model, c: &Cond, progress: &(dyn Fn(f32) + Sync)) -> Vec<bool> {
                 }
             })
             .collect(),
-        Field::Attr(a) => m
-            .products
-            .par_iter()
-            .map(|p| {
-                let text = match a.as_str() {
-                    "Name" => p.name.to_string(),
-                    "Tag" => p.tag.to_string(),
-                    "GlobalId" => p.guid.to_string(),
-                    _ => m.attr(p.rec, a).map(|v| v.display()).unwrap_or_default(),
-                };
-                c.test(&text)
-            })
-            .collect(),
-        Field::Prop { pset, name } => eval_prop(m, c, pset.as_deref(), name, progress),
+        Field::Attr(a) => {
+            let edited = edited_attrs(edits);
+            let low = a.to_ascii_lowercase();
+            m.products
+                .par_iter()
+                .map(|p| {
+                    if !edited.is_empty() {
+                        if let Some(v) = edited.get(&(p.rec, low.clone())) {
+                            return c.test(v);
+                        }
+                    }
+                    let text = match a.as_str() {
+                        "Name" => p.name.to_string(),
+                        "Tag" => p.tag.to_string(),
+                        "GlobalId" => p.guid.to_string(),
+                        _ => m.attr(p.rec, a).map(|v| v.display()).unwrap_or_default(),
+                    };
+                    c.test(&text)
+                })
+                .collect()
+        }
+        Field::Prop { pset, name } => eval_prop(m, c, edits, pset.as_deref(), Some(name), progress),
+        Field::Any => {
+            let mut hit = eval_prop(m, c, edits, None, None, progress);
+            let edited = edited_attrs(edits);
+            let attrs: Vec<&str> = ATTRIBUTES
+                .iter()
+                .copied()
+                .filter(|a| matches!(Field::parse(a), Field::Attr(_)))
+                .collect();
+            hit.par_iter_mut().zip(&m.products).for_each(|(h, p)| {
+                if *h {
+                    return;
+                }
+                let values = m.params(p.rec).unwrap_or_default();
+                *h = c.test(m.class_name(p.class))
+                    || attrs.iter().any(|a| {
+                        let new = (!edited.is_empty())
+                            .then(|| edited.get(&(p.rec, a.to_ascii_lowercase())))
+                            .flatten();
+                        match new {
+                            Some(v) => c.test(v),
+                            None => m
+                                .attr_index(p.rec, a)
+                                .and_then(|i| values.get(i))
+                                .is_some_and(|v| c.test(&v.display())),
+                        }
+                    });
+            });
+            hit
+        }
+        Field::Changed => {
+            let names = changed_names(edits);
+            m.products
+                .iter()
+                .map(|p| {
+                    names.get(&p.rec).is_some_and(|l| {
+                        l.iter().any(|n| {
+                            // "Pset.Property", and just "Property".
+                            c.test(n) || n.split_once('.').is_some_and(|(_, p)| c.test(p))
+                        })
+                    })
+                })
+                .collect()
+        }
     }
 }
 
@@ -326,8 +434,9 @@ fn eval(m: &Model, c: &Cond, progress: &(dyn Fn(f32) + Sync)) -> Vec<bool> {
 fn eval_prop(
     m: &Model,
     c: &Cond,
+    edits: &[Edit],
     pset: Option<&str>,
-    name: &str,
+    name: Option<&str>,
     progress: &(dyn Fn(f32) + Sync),
 ) -> Vec<bool> {
     let n = m.len();
@@ -426,12 +535,32 @@ fn eval_prop(
     for (o, s) in type_hits {
         merge(&mut from_type[o as usize], s);
     }
+    progress(0.9);
+    // 3. Unsaved values.
+    let status = |values: &[String]| {
+        let ok = |v: &String| match c.op {
+            Op::Exists | Op::Missing => !v.trim().is_empty(),
+            _ => c.test(v),
+        };
+        match values {
+            [] => 0,
+            v if v.iter().any(ok) => 1,
+            _ => 2,
+        }
+    };
+    for (e, (mine, its)) in pending_values(m, edits, pset, name) {
+        own[e as usize] = status(&mine);
+        from_type[e as usize] = status(&its);
+    }
     progress(0.95);
 
     m.products
         .iter()
         .map(|p| {
             let i = p.rec as usize;
+            if name.is_none() {
+                return own[i] == 1 || from_type[i] == 1;
+            }
             let s = if own[i] != 0 { own[i] } else { from_type[i] };
             match c.op {
                 // Not there, or there without a value.
@@ -444,7 +573,7 @@ fn eval_prop(
 }
 
 /// Status of one property set for the condition (see [`eval_prop`]).
-fn set_status(m: &Model, d: u32, c: &Cond, pset: Option<&str>, name: &str) -> u8 {
+fn set_status(m: &Model, d: u32, c: &Cond, pset: Option<&str>, name: Option<&str>) -> u8 {
     let Ok(p) = m.params(d) else { return 0 };
     if let Some(ps) = pset {
         let set_name = m
@@ -467,7 +596,7 @@ fn set_status(m: &Model, d: u32, c: &Cond, pset: Option<&str>, name: &str) -> u8
         let Some(pi) = v.as_ref_id().and_then(|id| m.idx_of(id)) else {
             continue;
         };
-        if !first_string_is(m, pi, name) {
+        if name.is_some_and(|n| !first_string_is(m, pi, n)) {
             continue;
         }
         let Ok(pp) = m.params(pi) else { continue };

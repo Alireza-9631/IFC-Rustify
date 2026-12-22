@@ -1,5 +1,7 @@
 //! Property editing: only the chosen elements change, whatever they share with others.
-use ifc_core::{pending_property_sets, plan, Edit, Model, SavePlan, Value};
+use ifc_core::{
+    pending_property_sets, plan, query, templates, Edit, Model, NewProp, SavePlan, Value,
+};
 use rayon::prelude::*;
 use std::collections::BTreeSet;
 
@@ -28,7 +30,8 @@ DATA;
 #35=IFCPROPERTYSINGLEVALUE('Grade',$,IFCLABEL('S235'),$);
 #36=IFCPROPERTYSINGLEVALUE('Weight',$,$,$);
 #37=IFCQUANTITYLENGTH('Length',$,$,6000.,$);
-#38=IFCPROPERTYENUMERATEDVALUE('Status',$,(IFCLABEL('NEW')),$);
+#38=IFCPROPERTYENUMERATEDVALUE('Status',$,(IFCLABEL('NEW')),#39);
+#39=IFCPROPERTYENUMERATION('Choices',(IFCLABEL('NEW'),IFCLABEL('S235')),$);
 #40=IFCPROPERTYSET('0000000000000000000040',#2,'Common',$,(#35,#30));
 #41=IFCPROPERTYSET('0000000000000000000041',#2,'Common',$,(#30,#31,#32,#33,#38));
 #42=IFCPROPERTYSET('0000000000000000000042',#2,'Other',$,(#30,#34,#36));
@@ -93,7 +96,7 @@ fn check(m: &Model, edits: &[Edit]) -> (Model, SavePlan) {
     let step = (m.products.len() / 3000).max(1);
     let mut edited = vec![false; m.len()];
     for e in edits {
-        if let Edit::SetProp { targets, .. } = e {
+        if let Edit::SetProp { targets, .. } | Edit::AddProp { targets, .. } = e {
             targets.iter().for_each(|&t| edited[t as usize] = true);
         }
     }
@@ -263,6 +266,35 @@ fn random_edits(m: &Model, rng: &mut Rng, max_targets: usize) -> Vec<Edit> {
             continue;
         }
         let (ps, n) = &props[rng.below(props.len())];
+        if rng.below(3) == 0 {
+            // New ones and existing ones, in new sets and in existing ones.
+            let kinds = [
+                ("IfcLabel", "x"),
+                ("IfcReal", "2.5"),
+                ("#Length", "7"),
+                ("=A|S235", "S235"),
+            ];
+            let (k, v) = kinds[rng.below(kinds.len())];
+            let ps = if rng.below(2) == 0 { ps } else { "Mine" };
+            let n = if rng.below(3) == 0 {
+                n
+            } else {
+                ["N1", "N2"][rng.below(2)]
+            };
+            out.push(Edit::add_prop(t, ps, n, NewProp::parse(k, v).unwrap()));
+            continue;
+        }
+        if rng.below(3) == 0 {
+            let ps = if rng.below(2) == 0 { ps } else { "Mine" };
+            out.push(Edit::set_prop(
+                m,
+                t,
+                ps,
+                ["N1", "N2"][rng.below(2)],
+                texts[rng.below(texts.len())],
+            ));
+            continue;
+        }
         out.push(Edit::set_prop(m, t, ps, n, texts[rng.below(texts.len())]));
     }
     out
@@ -294,4 +326,149 @@ fn random_edits_on_a_real_file() {
     for _ in 0..rounds {
         check(&m, &random_edits(&m, &mut rng, 400));
     }
+}
+
+fn add(m: &Model, ids: &[u64], pset: &str, name: &str, kind: &str, v: &str) -> Edit {
+    let t = ids.iter().map(|&i| m.idx_of(i).unwrap()).collect();
+    Edit::add_prop(t, pset, name, NewProp::parse(kind, v).unwrap())
+}
+
+#[test]
+fn adding_properties() {
+    let m = shared();
+    let all = [10, 11, 12, 13, 14, 20];
+    let e = [
+        add(&m, &all, "Mine", "Status", "=NEW|EXISTING", "existing"),
+        add(&m, &all, "Mine", "Zone", "IfcInteger", "4"),
+        add(&m, &[10], "Mine", "Long", "#Length", "2,5"),
+        // Into a set that 11, 13 and 14 share; and one that 10 only has from its type.
+        add(&m, &[12], "Common", "Zone", "IfcLabel", "A"),
+        add(&m, &[10], "Common", "Zone", "IfcLabel", "B"),
+        // 12 has it (it keeps its type), 10 inherits it.
+        add(&m, &[10, 12], "Common", "Phase", "IfcInteger", "8"),
+        set(&m, &all, "Mine", "Zone", Some("5")),
+        set(&m, &all, "Mine", "Zone", Some("five")),
+    ];
+    let (r, _) = check(&m, &e);
+    let of = |c: &str| {
+        let n = (0..r.len() as u32).filter(|&i| r.type_name(i) == c).count();
+        n - (0..m.len() as u32).filter(|&i| m.type_name(i) == c).count()
+    };
+    // One new set and relationship for all of them, not one each.
+    assert_eq!(
+        (of("IFCPROPERTYENUMERATEDVALUE"), of("IFCQUANTITYLENGTH")),
+        (1, 1)
+    );
+    for id in all {
+        assert_eq!(get(&r, id, "Mine", "Status").unwrap(), "EXISTING");
+        assert_eq!(get(&r, id, "Mine", "Zone").unwrap(), "5");
+    }
+    assert_eq!(get(&r, 12, "Common", "Zone").unwrap(), "A");
+    assert_eq!(get(&r, 11, "Common", "Zone"), None);
+    assert_eq!(get(&r, 10, "Common", "Phase").unwrap(), "8");
+    assert_eq!(get(&r, 20, "Common", "Phase").unwrap(), "1");
+    // The choice can be edited after saving.
+    let (r2, _) = check(&r, &[set(&r, &[12], "Mine", "Status", Some("NEW"))]);
+    assert_eq!(get(&r2, 12, "Mine", "Status").unwrap(), "NEW");
+    assert_eq!(get(&r2, 13, "Mine", "Status").unwrap(), "EXISTING");
+    for (k, v) in [
+        ("IfcReal", "x"),
+        ("IfcLabel", " "),
+        ("=A|B", "C"),
+        ("IfcWall", "1"),
+    ] {
+        assert!(NewProp::parse(k, v).is_err(), "{k} {v}");
+    }
+}
+
+#[test]
+fn standard_sets() {
+    let m = shared();
+    let at = |id| m.idx_of(id).unwrap();
+    let names =
+        |r: &[u32]| -> Vec<&str> { templates::fitting(&m, r).iter().map(|t| t.name).collect() };
+    let beam = names(&[at(10), at(12)]);
+    assert!(beam.contains(&"Pset_BeamCommon") && beam.contains(&"Qto_BeamBaseQuantities"));
+    assert!(!beam.contains(&"Pset_WallCommon"));
+    assert!(names(&[at(20)]).contains(&"Pset_BeamCommon"));
+    assert!(!names(&[at(10), at(1)]).contains(&"Pset_BeamCommon"));
+    let k = templates::kind_of(&m, "Pset_BeamCommon", "LoadBearing");
+    assert_eq!(k, Some("IfcBoolean"));
+    // Every kind in the lists can be written.
+    for f in ["IFC2X3", "IFC4", "IFC4X3_ADD2"] {
+        let m =
+            Model::from_bytes(SHARED.replace("'IFC4'", &format!("'{f}'")).into_bytes()).unwrap();
+        assert!(templates::all(&m).len() > 200);
+        for t in templates::all(&m) {
+            for (n, k) in &t.props {
+                let text = match *k {
+                    k if k.starts_with('=') => k[1..].split('|').next().unwrap(),
+                    "IfcBoolean" | "IfcLogical" => "yes",
+                    _ => "1",
+                };
+                assert!(NewProp::parse(k, text).is_ok(), "{f} {} {n} {k}", t.name);
+            }
+        }
+    }
+}
+
+/// Searching with unsaved changes finds what searching the saved file finds.
+fn check_search(m: &Model, edits: &[Edit], conds: &[&str]) {
+    let (r, p) = save(m, edits);
+    for c in conds {
+        let c = [query::Cond::parse(c).unwrap()];
+        let ids = |m: &Model, edits: &[Edit]| -> BTreeSet<u64> {
+            let hits = query::matches(m, &c, edits, &|_| {});
+            let hits = m.products.iter().zip(hits).filter(|x| x.1);
+            hits.map(|(p, _)| m.id(p.rec)).collect()
+        };
+        let mut now = ids(m, edits);
+        now.retain(|&i| !p.deleted[m.idx_of(i).unwrap() as usize]);
+        assert_eq!(now, ids(&r, &[]), "{} {edits:?}", c[0].text());
+    }
+}
+
+#[test]
+fn search_sees_unsaved_changes() {
+    let m = shared();
+    let conds = [
+        "Phase = 1",
+        "Common.phase = 2.5",
+        "Mine.N1 exists",
+        "N2 missing",
+        "*.N1 != x",
+        "Weight > 2",
+        "Anything = 2.5",
+        "Anything !~ S23",
+        "Anything ~ beam",
+        "Tag = T9",
+        "Tag missing",
+    ];
+    let mut rng = Rng(77);
+    for _ in 0..1500 {
+        let mut e = random_edits(&m, &mut rng, 4);
+        e.push(Edit::SetAttr {
+            targets: vec![m.idx_of(10 + rng.below(5) as u64).unwrap()],
+            attr: "Tag".into(),
+            value: Value::string("T9"),
+        });
+        check_search(&m, &e, &conds);
+    }
+    let e = [
+        set(&m, &[11, 12], "Common", "Phase", Some("2")),
+        add(&m, &[14], "Mine", "Zone", "IfcLabel", "A"),
+    ];
+    let n = |c: &str| {
+        let c = [query::Cond::parse(c).unwrap()];
+        let h = query::matches(&m, &c, &e, &|_| {});
+        h.iter().filter(|&&x| x).count()
+    };
+    assert_eq!(
+        (
+            n("Changed exists"),
+            n("Changed = Phase"),
+            n("Changed ~ mine.")
+        ),
+        (3, 2, 1)
+    );
 }

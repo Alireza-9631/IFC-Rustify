@@ -166,12 +166,47 @@ struct PropDialog {
     name: String,
     /// What the clicked element has: the value as saved (it tells the type) and as shown.
     old: Value,
+    /// The values it may have, if there is a list of them.
+    choices: Option<Vec<String>>,
     shown: String,
     text: String,
     error: String,
     /// The text field still needs the keyboard focus.
     fresh: bool,
 }
+
+/// The window that adds a property.
+#[derive(Default)]
+struct AddDialog {
+    /// Choose from the standard ones.
+    standard: bool,
+    pset: String,
+    name: String,
+    /// See [`ifc_core::NewProp::parse`].
+    kind: String,
+    text: String,
+    search: String,
+    error: String,
+    done: String,
+    /// The standard sets that fit the selection.
+    sets: Vec<&'static ifc_core::templates::Template>,
+    /// The selection they are for.
+    fits: Option<(usize, Option<u32>)>,
+}
+
+/// Value types offered for own properties.
+const KINDS: &[(&str, &str)] = &[
+    ("Text", "IfcLabel"),
+    ("Long text", "IfcText"),
+    ("Yes / no", "IfcBoolean"),
+    ("Whole number", "IfcInteger"),
+    ("Number", "IfcReal"),
+    ("Length", "IfcLengthMeasure"),
+    ("Area", "IfcAreaMeasure"),
+    ("Volume", "IfcVolumeMeasure"),
+    ("Mass", "IfcMassMeasure"),
+    ("Angle", "IfcPlaneAngleMeasure"),
+];
 
 /// Section planes of the 3D view and their controls.
 #[derive(Default)]
@@ -289,6 +324,7 @@ struct App {
     edit_value: String,
     edit_for: Option<(u32, String)>,
     prop_dialog: Option<PropDialog>,
+    add_dialog: Option<AddDialog>,
     guid_dialog: bool,
     guid_text: String,
     about: bool,
@@ -361,6 +397,7 @@ impl App {
             edit_value: String::new(),
             edit_for: None,
             prop_dialog: None,
+            add_dialog: None,
             guid_dialog: false,
             guid_text: String::new(),
             about: false,
@@ -370,8 +407,8 @@ impl App {
             saved: None,
             find_open: false,
             find_rows: vec![FindRow {
-                field: String::new(),
-                op: Op::Equals,
+                field: "Anything".into(),
+                op: Op::Contains,
                 value: String::new(),
             }],
             find_in_shown: true,
@@ -412,6 +449,7 @@ impl App {
         self.sections = Sections::default();
         self.edits.clear();
         self.prop_dialog = None;
+        self.add_dialog = None;
         self.edits_changed();
         self.selected.clear();
         self.focus = None;
@@ -458,7 +496,7 @@ impl App {
                         );
                     }
                 }
-                Edit::SetProp { .. } => {}
+                Edit::SetProp { .. } | Edit::AddProp { .. } => {}
             }
         }
         self.filter_dirty = true;
@@ -1268,10 +1306,11 @@ impl App {
             .join(" AND ");
         self.busy = Some(("Searching".into(), 0.0));
         let (tx, ctx, gen) = (self.tx.clone(), self.ctx.clone(), self.model_gen);
+        let edits = self.edits.clone();
         std::thread::spawn(move || {
             let tx2 = tx.clone();
             let ctx2 = ctx.clone();
-            let hits = ifc_core::query::matches(&m, &conds, &move |f| {
+            let hits = ifc_core::query::matches(&m, &conds, &edits, &move |f| {
                 tx2.send(Msg::Progress("Searching".into(), f)).ok();
                 ctx2.request_repaint();
             });
@@ -1497,13 +1536,30 @@ impl App {
                 if let Some(k) = remove {
                     self.find_rows.remove(k);
                 }
-                if ui.button("+ Add condition").clicked() {
-                    self.find_rows.push(FindRow {
-                        field: String::new(),
-                        op: Op::Equals,
-                        value: String::new(),
-                    });
-                }
+                ui.horizontal(|ui| {
+                    if ui.button("+ Add condition").clicked() {
+                        self.find_rows.push(FindRow {
+                            field: String::new(),
+                            op: Op::Equals,
+                            value: String::new(),
+                        });
+                    }
+                    if ui
+                        .add_enabled(
+                            idle && !self.edits.is_empty(),
+                            egui::Button::new("Select unsaved changes"),
+                        )
+                        .on_hover_text("Select every element with a changed attribute or property")
+                        .clicked()
+                    {
+                        self.find_rows = vec![FindRow {
+                            field: "Changed".into(),
+                            op: Op::Exists,
+                            value: String::new(),
+                        }];
+                        action = Some(FindAction::Select);
+                    }
+                });
                 ui.add_space(4.0);
                 ui.checkbox(&mut self.find_in_shown, "Only among the elements shown in the table");
                 ui.add_space(4.0);
@@ -1529,6 +1585,8 @@ impl App {
                 egui::CollapsingHeader::new("Examples").show(ui, |ui| {
                     for (f, o, v) in [
                         ("Class", "equals", "IfcBeam  (subtypes too: IfcBuildingElement)"),
+                        ("Anything", "contains", "HEA200  (every attribute and property)"),
+                        ("Changed", "contains", "Phase  (unsaved changes of that property)"),
                         ("Name", "contains", "HEA"),
                         ("Tag", "has no value", ""),
                         ("Pset_WallCommon.FireRating", "equals", "EI60"),
@@ -1652,6 +1710,12 @@ impl App {
                 Edit::SetProp { targets, name, .. } => {
                     format!(
                         "Undid setting {name} on {} element(s).",
+                        fmt_n(targets.len())
+                    )
+                }
+                Edit::AddProp { targets, name, .. } => {
+                    format!(
+                        "Undid adding {name} to {} element(s).",
                         fmt_n(targets.len())
                     )
                 }
@@ -1792,6 +1856,8 @@ impl App {
                             ui.selectable_value(&mut d.text, "U".into(), "Unknown");
                         }
                     });
+                } else if let Some(c) = &d.choices {
+                    choice_box(ui, "prop_choice", c.iter().map(String::as_str), &mut d.text);
                 } else {
                     let r = ui
                         .add(egui::TextEdit::singleline(&mut d.text).desired_width(f32::INFINITY));
@@ -1833,6 +1899,234 @@ impl App {
         }
         if open && !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.prop_dialog = Some(d);
+        }
+    }
+
+    /// Adds the property of the dialog to the selected elements.
+    fn apply_add(&mut self, d: &AddDialog) -> Result<String, String> {
+        let Some(m) = self.model.clone() else {
+            return Err("No model is open.".into());
+        };
+        let (pset, name) = (d.pset.trim(), d.name.trim());
+        if pset.is_empty() || name.is_empty() {
+            return Err("Fill in the property set and the name.".into());
+        }
+        let prop = ifc_core::NewProp::parse(&d.kind, &d.text)?;
+        let mut targets: Vec<u32> = self
+            .selected
+            .iter()
+            .map(|&i| m.products[i as usize].rec)
+            .collect();
+        targets.sort_unstable();
+        if targets.is_empty() {
+            return Err("No element is selected.".into());
+        }
+        let n = targets.len();
+        self.edits.push(Edit::add_prop(targets, pset, name, prop));
+        self.edits_changed();
+        let done = format!("Set {name} on {} element(s).", fmt_n(n));
+        self.status = format!("{done} Nothing is written until you save.");
+        Ok(done)
+    }
+
+    fn add_window(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.add_dialog.take() else {
+            return;
+        };
+        self.load_find_names();
+        let now = (self.selected.len(), self.focus);
+        if let (Some(m), true) = (&self.model, d.fits != Some(now)) {
+            let recs: Vec<u32> = self
+                .selected
+                .iter()
+                .map(|&i| m.products[i as usize].rec)
+                .collect();
+            d.sets = if recs.is_empty() {
+                Vec::new()
+            } else {
+                ifc_core::templates::fitting(m, &recs)
+            };
+            d.fits = Some(now);
+        }
+        // Names of the property sets of the shown element, then of the model.
+        let mut names: Vec<&str> = Vec::new();
+        let shown = self.focus_psets.iter().flat_map(|(_, s)| s.iter());
+        let model = self.find_names.iter().flatten();
+        for n in shown
+            .map(|s| s.name.as_str())
+            .chain(model.filter_map(|n| Some(n.split_once('.')?.0)))
+        {
+            if !n.is_empty() && names.last() != Some(&n) && !names.contains(&n) {
+                names.push(n);
+            }
+        }
+        let mut open = true;
+        let mut go = false;
+        egui::Window::new("Add property")
+            .open(&mut open)
+            .default_pos(ctx.content_rect().center() - egui::vec2(230.0, 220.0))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_width(440.0);
+                let was = d.standard;
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut d.standard, false, "Your own");
+                    ui.selectable_value(&mut d.standard, true, "Standard IFC")
+                        .on_hover_text(
+                            "The properties that buildingSMART defines for these elements",
+                        );
+                });
+                if d.standard != was {
+                    d = AddDialog {
+                        standard: d.standard,
+                        kind: "IfcLabel".into(),
+                        sets: std::mem::take(&mut d.sets),
+                        fits: d.fits,
+                        ..Default::default()
+                    };
+                }
+                ui.separator();
+                if d.standard {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut d.search)
+                            .hint_text("Search, e.g. fire, load, Pset_BeamCommon")
+                            .desired_width(f32::INFINITY),
+                    );
+                    let q = d.search.trim().to_lowercase();
+                    let has = |s: &str| s.to_lowercase().contains(&q);
+                    egui::ScrollArea::vertical()
+                        .max_height(240.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if d.sets.is_empty() {
+                                ui.weak("No standard property set fits all selected elements.");
+                            }
+                            for t in &d.sets {
+                                let whole = has(t.name);
+                                if !whole && !t.props.iter().any(|p| has(p.0)) {
+                                    continue;
+                                }
+                                egui::CollapsingHeader::new(t.name)
+                                    .id_salt(("std", t.name))
+                                    .open((!q.is_empty()).then_some(true))
+                                    .show(ui, |ui| {
+                                        for (n, kind) in
+                                            t.props.iter().filter(|p| whole || has(p.0))
+                                        {
+                                            let on = d.pset == t.name && d.name == *n;
+                                            if ui.selectable_label(on, *n).clicked() {
+                                                d.pset = t.name.to_string();
+                                                d.name = n.to_string();
+                                                d.kind = kind.to_string();
+                                                d.text.clear();
+                                                d.error.clear();
+                                                d.done.clear();
+                                            }
+                                        }
+                                    });
+                            }
+                        });
+                    ui.separator();
+                }
+                egui::Grid::new("add_prop").num_columns(2).show(ui, |ui| {
+                    ui.label("Property set");
+                    ui.horizontal(|ui| {
+                        ui.add_enabled(
+                            !d.standard,
+                            egui::TextEdit::singleline(&mut d.pset)
+                                .hint_text("e.g. My properties")
+                                .desired_width(280.0),
+                        );
+                        if !d.standard {
+                            ui.menu_button("…", |ui| {
+                                egui::ScrollArea::vertical()
+                                    .max_height(320.0)
+                                    .show(ui, |ui| {
+                                        for n in names.iter().take(500) {
+                                            if ui.button(*n).clicked() {
+                                                d.pset = n.to_string();
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                            })
+                            .response
+                            .on_hover_text("Property sets in this model");
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Name");
+                    ui.add_enabled(
+                        !d.standard,
+                        egui::TextEdit::singleline(&mut d.name)
+                            .hint_text("e.g. Status")
+                            .desired_width(280.0),
+                    );
+                    ui.end_row();
+                    ui.label("Type");
+                    let known = KINDS.iter().find(|k| k.1 == d.kind);
+                    if d.standard {
+                        ui.weak(match (known, d.kind.chars().next()) {
+                            (Some(k), _) => k.0,
+                            (_, Some('=')) => "Choice",
+                            (_, Some('#')) => &d.kind[1..],
+                            _ => &d.kind,
+                        });
+                    } else {
+                        egui::ComboBox::from_id_salt("add_kind")
+                            .selected_text(known.map_or("", |k| k.0))
+                            .width(160.0)
+                            .show_ui(ui, |ui| {
+                                for (label, kind) in KINDS {
+                                    ui.selectable_value(&mut d.kind, kind.to_string(), *label);
+                                }
+                            });
+                    }
+                    ui.end_row();
+                    ui.label("Value");
+                    if let Some(list) = d.kind.strip_prefix('=') {
+                        choice_box(ui, "add_choice", list.split('|'), &mut d.text);
+                    } else if matches!(d.kind.as_str(), "IfcBoolean" | "IfcLogical") {
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(&mut d.text, "T".into(), "True");
+                            ui.selectable_value(&mut d.text, "F".into(), "False");
+                        });
+                    } else {
+                        let r =
+                            ui.add(egui::TextEdit::singleline(&mut d.text).desired_width(280.0));
+                        go |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    }
+                    ui.end_row();
+                });
+                if !d.error.is_empty() {
+                    ui.colored_label(ui.visuals().error_fg_color, &d.error);
+                } else if !d.done.is_empty() {
+                    ui.weak(&d.done);
+                }
+                ui.add_space(4.0);
+                let n = self.selected.len();
+                go |= ui
+                    .add_enabled(
+                        n > 0,
+                        egui::Button::new(format!("Add to {} selected", fmt_n(n))),
+                    )
+                    .clicked();
+                ui.weak(
+                    "Elements that have this property already get the new value. \
+                     Lengths and other measures are in the units of the file.",
+                );
+            });
+        if go {
+            d.done.clear();
+            d.error.clear();
+            match self.apply_add(&d) {
+                Ok(s) => d.done = s,
+                Err(e) => d.error = e,
+            }
+        }
+        if open && !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.add_dialog = Some(d);
         }
     }
 
@@ -2264,6 +2558,18 @@ impl App {
             });
             ui.separator();
         }
+        if ui
+            .button("Add property…")
+            .on_hover_text(
+                "Give the selected elements a property of your own, or a standard IFC one",
+            )
+            .clicked()
+        {
+            self.add_dialog = Some(AddDialog {
+                kind: "IfcLabel".into(),
+                ..Default::default()
+            });
+        }
 
         let mut quick: Option<(String, Op, String, FindAction)> = None;
         let mut edit: Option<PropDialog> = None;
@@ -2349,7 +2655,10 @@ impl App {
                                     .show(ui, |ui| {
                                         for p in &ps.props {
                                             let (n, v) = (&p.name, &p.value);
-                                            let old = ifc_core::props::single_value(&m, p.rec);
+                                            let old = match &p.new {
+                                                Some(n) => Some(n.value.clone()),
+                                                None => ifc_core::props::single_value(&m, p.rec),
+                                            };
                                             let shown = if p.edited {
                                                 format!("{v}  (edited)")
                                             } else {
@@ -2398,6 +2707,11 @@ impl App {
                                                     pset: ps.name.clone(),
                                                     name: n.clone(),
                                                     old,
+                                                    choices: if p.new.is_some() {
+                                                        None
+                                                    } else {
+                                                        ifc_core::props::choices(&m, p.rec)
+                                                    },
                                                     shown: v.clone(),
                                                     text: v.clone(),
                                                     error: String::new(),
@@ -2412,9 +2726,6 @@ impl App {
                 }
             });
         ui.weak("Double-click a property to edit it; right-click to find the same value.");
-        if !self.edits.is_empty() {
-            ui.weak("Searches use the values in the file, not unsaved changes.");
-        }
         if edit.is_some() {
             self.prop_dialog = edit;
         }
@@ -2425,6 +2736,7 @@ impl App {
 
     fn dialogs(&mut self, ctx: &egui::Context) {
         self.prop_window(ctx);
+        self.add_window(ctx);
         if self.guid_dialog {
             let mut open = true;
             let mut go = false;
@@ -2547,12 +2859,13 @@ impl App {
         if open && self.busy.is_none() {
             self.pick_and_open();
         }
-        // Esc first cancels a started measurement or face choice.
-        let started = self.viewer.as_mut().and_then(|v| v.measure_from.take());
-        let picking = esc && std::mem::take(&mut self.sections.pick_face);
-        if let (false, Some(v)) = (esc, self.viewer.as_mut()) {
-            v.measure_from = started;
-        } else if started.is_none() && !picking {
+        if !esc {
+            return;
+        }
+        // Esc first closes a property window, or cancels a started measurement or face choice.
+        let window = self.prop_dialog.take().is_some() | self.add_dialog.take().is_some();
+        let mut measure = || self.viewer.as_mut()?.measure_from.take();
+        if !window && measure().is_none() && !std::mem::take(&mut self.sections.pick_face) {
             self.selected.clear();
             self.focus = None;
         }
@@ -2727,6 +3040,28 @@ fn find_menu(ui: &mut egui::Ui, field: &str, value: &str) -> Option<(Op, FindAct
         ui.close();
     }
     out
+}
+
+/// A list to choose one value from.
+fn choice_box<'a>(
+    ui: &mut egui::Ui,
+    id: &str,
+    choices: impl Iterator<Item = &'a str>,
+    text: &mut String,
+) {
+    let label = if text.is_empty() {
+        "Choose…".to_string()
+    } else {
+        text.clone()
+    };
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(label)
+        .width(280.0)
+        .show_ui(ui, |ui| {
+            for c in choices {
+                ui.selectable_value(text, c.to_string(), c);
+            }
+        });
 }
 
 fn fmt_n(n: usize) -> String {

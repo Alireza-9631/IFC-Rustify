@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 fn count(m: &Model, conds: &[&str]) -> usize {
     let c: Vec<Cond> = conds.iter().map(|s| Cond::parse(s).unwrap()).collect();
-    matches(m, &c, &|_| {}).iter().filter(|&&b| b).count()
+    matches(m, &c, &[], &|_| {}).iter().filter(|&&b| b).count()
 }
 
 #[test]

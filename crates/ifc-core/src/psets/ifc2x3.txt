@@ -1,0 +1,1681 @@
+Pset_ActionRequest	IfcActionRequest
+	RequestSourceType	=Email|Fax|Phone|Post|Verbal|Other|NotKnown|Unset
+	RequestSourceLabel	IfcLabel
+	RequestDescription	IfcText
+	RequestComments	IfcText
+	Status	=Hold|NoAction|Schedule|Urgent|Other|NotKnown|Unset
+Pset_ActorCommon	IfcActor
+	NumberOfActors	IfcCountMeasure
+	Category	IfcLabel
+	SkillLevel	IfcLabel
+Pset_ActuatorTypeCommon	IfcActuatorType
+	FailPosition	=FailOpen|FailClosed|NotKnown|Unset
+	ManualOverride	IfcBoolean
+Pset_ActuatorTypeElectricActuator	IfcActuatorType
+	ActuatorInputPower	IfcPowerMeasure
+	ElectricActuatorType	=MotorDrive|Magnetic|Other|NotKnown|Unset
+Pset_ActuatorTypeHydraulicActuator	IfcActuatorType
+	InputPressure	IfcPressureMeasure
+	InputFlowrate	IfcVolumetricFlowRateMeasure
+Pset_ActuatorTypeLinearActuation	IfcActuatorType
+	Force	IfcForceMeasure
+	Stroke	IfcLengthMeasure
+Pset_ActuatorTypePneumaticActuator	IfcActuatorType
+	InputPressure	IfcPressureMeasure
+	InputFlowrate	IfcVolumetricFlowRateMeasure
+Pset_ActuatorTypeRotationalActuation	IfcActuatorType
+	Torque	IfcTorqueMeasure
+	RangeAngle	IfcPlaneAngleMeasure
+Pset_AirSideSystemInformation	IfcSpatialStructureElement,IfcSystem
+	Name	IfcLabel
+	Description	IfcLabel
+	AirSideSystemType	=CONSTANTVOLUME|CONSTANTVOLUMESINGLEZONE|CONSTANTVOLUMEMULTIPLEZONEREHEAT|CONSTANTVOLUMEBYPASS|VARIABLEAIRVOLUME|VARIABLEAIRVOLUMEREHEAT|VARIABLEAIRVOLUMEINDUCTION|VARIABLEAIRVOLUMEFANPOWERED|VARIABLEAIRVOLUMEDUALCONDUIT|VARIABLEAIRVOLUMEVARIABLEDIFFUSERS|VARIABLEAIRVOLUMEVARIABLETEMPERATURE|OTHER|NOTKNOWN|UNSET
+
+	AirSideSystemDistributionType	=SINGLEDUCT|DUALDUCT|MULTIZONE|OTHER|NOTKNOWN|UNSET
+	TotalAirflow	IfcVolumetricFlowRateMeasure
+	EnergyGainTotal	IfcPowerMeasure
+	AirflowSensible	IfcVolumetricFlowRateMeasure
+	EnergyGainSensible	IfcPowerMeasure
+	EnergyLoss	IfcPowerMeasure
+	LightingDiversity	IfcPositiveRatioMeasure
+	InfiltrationDiversitySummer	IfcPositiveRatioMeasure
+	InfiltrationDiversityWinter	IfcPositiveRatioMeasure
+	ApplianceDiversity	IfcPositiveRatioMeasure
+	LoadSafetyFactor	IfcPositiveRatioMeasure
+	HeatingTemperatureDelta	IfcThermodynamicTemperatureMeasure
+	CoolingTemperatureDelta	IfcThermodynamicTemperatureMeasure
+	Ventilation	IfcVolumetricFlowRateMeasure
+	FanPower	IfcPowerMeasure
+Pset_AirTerminalBoxTypeCommon	IfcAirTerminalBoxType
+	NominalAirFlowRate	IfcVolumetricFlowRateMeasure
+	ArrangementType	=SINGLEDUCT|DUALDUCT|OTHER|NOTKNOWN|UNSET
+	ReheatType	=ELECTRICALREHEAT|WATERCOILREHEAT|STEAMCOILREHEAT|GASREHEAT|NONE|OTHER|NOTKNOWN|UNSET
+	HasSoundAttenuator	IfcBoolean
+	HasReturnAir	IfcBoolean
+	HasFan	IfcBoolean
+	NominalInletAirPressure	IfcPressureMeasure
+	NominalDamperDiameter	IfcPositiveLengthMeasure
+	HousingThickness	IfcLengthMeasure
+	Weight	IfcMassMeasure
+Pset_AirTerminalTypeCommon	IfcAirTerminalType
+	Shape	=ROUND|RECTANGULAR|SQUARE|SLOT|OTHER|NOTKNOWN|UNSET
+	FlowPattern	=LINEARSINGLE|LINEARDOUBLE|LINEARFOURWAY|RADIAL|SWIRL|DISPLACMENT|COMPACTJET|OTHER|NOTKNOWN|UNSET
+	DischargeDirection	=PARALLEL|PERPENDICULAR|ADJUSTABLE|OTHER|NOTKNOWN|UNSET
+	ThrowLength	IfcLengthMeasure
+	AirDiffusionPerformanceIndex	IfcReal
+	FinishType	=ANNODIZED|PAINTED|NONE|OTHER|NOTKNOWN|UNSET
+	FinishColor	IfcLabel
+	MountingType	=SURFACE|FLATFLUSH|LAYIN|OTHER|NOTKNOWN|UNSET
+	CoreType	=SHUTTERBLADE|CURVEDBLADE|REMOVABLE|REVERSIBLE|NONE|OTHER|NOTKNOWN|UNSET
+	CoreSetHorizontal	IfcPlaneAngleMeasure
+	CoreSetVertical	IfcPlaneAngleMeasure
+	HasIntegralControl	IfcBoolean
+	FlowControlType	=DAMPER|BELLOWS|NONE|OTHER|NOTKNOWN|UNSET
+	HasSoundAttenuator	IfcBoolean
+	HasThermalInsulation	IfcBoolean
+	NeckArea	IfcAreaMeasure
+	EffectiveArea	IfcAreaMeasure
+	Weight	IfcMassMeasure
+Pset_AirTerminalTypeRectangular	IfcAirTerminalType
+	FaceType	=FOURWAYPATTERN|SINGLEDEFLECTION|DOUBLEDEFLECTION|SIGHTPROOF|EGGCRATE|PERFORATED|LOUVERED|OTHER|NOTKNOWN|UNSET
+Pset_AirTerminalTypeRound	IfcAirTerminalType
+	FaceType	=FOURWAYPATTERN|SINGLEDEFLECTION|DOUBLEDEFLECTION|SIGHTPROOF|EGGCRATE|PERFORATED|LOUVERED|OTHER|NOTKNOWN|UNSET
+Pset_AirTerminalTypeSlot	IfcAirTerminalType
+	SlotWidth	IfcPositiveLengthMeasure
+	SlotLength	IfcPositiveLengthMeasure
+	NumberOfSlots	IfcInteger
+Pset_AirTerminalTypeSquare	IfcAirTerminalType
+	FaceType	=FOURWAYPATTERN|SINGLEDEFLECTION|DOUBLEDEFLECTION|SIGHTPROOF|EGGCRATE|PERFORATED|LOUVERED|OTHER|NOTKNOWN|UNSET
+Pset_AirToAirHeatRecoveryTypeCommon	IfcAirToAirHeatRecoveryType
+	HeatTransferTypeEnum	=SENSIBLE|LATENT|OTHER|NOTKNOWN|UNSET
+	HasDefrost	IfcBoolean
+	Weight	IfcMassMeasure
+Pset_AnalogInput	IfcDistributionControlElement
+	HighLimit	IfcReal
+	LowLimit	IfcReal
+	Deadband	IfcReal
+	HighLimitEnable	IfcBoolean
+	LowLimitEnable	IfcBoolean
+	EventEnable	=To-OffNormal|To-Fault|To-Normal|Other|NotKnown|Unset
+	NotifyType	=Alarm|Event|AcknowledgeNotification|Other|NotKnown|Unset
+Pset_AnalogOutput	IfcDistributionControlElement
+	HighLimit	IfcReal
+	LowLimit	IfcReal
+	Deadband	IfcReal
+	HighLimitEnable	IfcBoolean
+	LowLimitEnable	IfcBoolean
+	EventEnable	=To-OffNormal|To-Fault|To-Normal|Other|NotKnown|Unset
+	NotifyType	=Alarm|Event|AcknowledgeNotification|Other|NotKnown|Unset
+Pset_Asset	IfcAsset
+	AssetAccountingType	=Fixed|NonFixed|Other|NotKnown|Unset
+	AssetTaxType	=Capitalised|Expensed|Other|NotKnown|Unset
+	AssetInsuranceType	=Personal|Real|Other|NotKnown|Unset
+Pset_BeamCommon	IfcBeam
+	Reference	IfcIdentifier
+	Span	IfcPositiveLengthMeasure
+	Slope	IfcPlaneAngleMeasure
+	IsExternal	IfcBoolean
+	LoadBearing	IfcBoolean
+	FireRating	IfcLabel
+Pset_BinaryInput	IfcDistributionControlElement
+	Polarity	=Normal|Reverse|Other|NotKnown|Unset
+	InactiveText	IfcText
+	ActiveText	IfcText
+	FeedbackValue	=Active|Inactive|Other|NotKnown|Unset
+	EventEnable	=To-OffNormal|To-Fault|To-Normal|Other|NotKnown|Unset
+	AckedTransitions	=To-OffNormal|To-Fault|To-Normal|Other|NotKnown|Unset
+Pset_BinaryOutput	IfcDistributionControlElement
+	Polarity	=Normal|Reverse|Other|NotKnown|Unset
+	InactiveText	IfcText
+	ActiveText	IfcText
+	AlarmValue	=Active|Inactive|Other|NotKnown|Unset
+	EventEnable	=To-OffNormal|To-Fault|To-Normal|Other|NotKnown|Unset
+	AckedTransitions	=To-OffNormal|To-Fault|To-Normal|Other|NotKnown|Unset
+Pset_BoilerTypeCommon	IfcBoilerType
+	PressureRating	IfcPressureMeasure
+	OperatingMode	=FIXED|TWOSTEP|MODULATING|OTHER|NOTKNOWN|UNSET
+	HeatTransferSurfaceArea	IfcAreaMeasure
+	WaterStorageCapacity	IfcVolumeMeasure
+	IsWaterStorageHeater	IfcBoolean
+	Weight	IfcMassMeasure
+	NominalEnergyConsumption	IfcPowerMeasure
+Pset_BoilerTypeSteam	IfcBoilerType
+	MaximumOutletPressure	IfcPressureMeasure
+Pset_BuildingCommon	IfcBuilding
+	BuildingID	IfcIdentifier
+	IsPermanentID	IfcBoolean
+	MainFireUse	IfcLabel
+	AncillaryFireUse	IfcLabel
+	SprinklerProtection	IfcBoolean
+	SprinklerProtectionAutomatic	IfcBoolean
+	OccupancyType	IfcLabel
+	GrossPlannedArea	IfcAreaMeasure
+	NumberOfStoreys	IfcInteger
+	YearOfConstruction	IfcLabel
+	IsLandmarked	IfcLogical
+Pset_BuildingElementProxyCommon	IfcBuildingElementProxy
+	Reference	IfcIdentifier
+Pset_BuildingStoreyCommon	IfcBuildingStorey
+	EntranceLevel	IfcBoolean
+	AboveGround	IfcLogical
+	SprinklerProtection	IfcBoolean
+	SprinklerProtectionAutomatic	IfcBoolean
+	GrossAreaPlanned	IfcAreaMeasure
+	NetAreaPlanned	IfcAreaMeasure
+Pset_BuildingUse	IfcBuilding
+	MarketCategory	IfcLabel
+	MarketSubCategory	IfcLabel
+	PlanningControlStatus	IfcLabel
+	NarrativeText	IfcText
+	VacancyRateInCategoryNow	IfcPositiveRatioMeasure
+	VacancyRateInCategoryFuture	IfcPositiveRatioMeasure
+Pset_BuildingUseAdjacent	IfcBuilding
+	MarketCategory	IfcLabel
+	MarketSubCategory	IfcLabel
+	PlanningControlStatus	IfcLabel
+	NarrativeText	IfcText
+Pset_BuildingWaterStorage	IfcBuilding
+	WaterStorageRatePerPerson	IfcVolumeMeasure
+	OneDayPotableWater	IfcVolumeMeasure
+	OneDayEssentialWater	IfcVolumeMeasure
+	OneDayCoolingTowerMakeupWater	IfcVolumeMeasure
+	OneDayProcessOrProductionWater	IfcVolumeMeasure
+Pset_CableCarrierSegmentTypeCableLadderSegment	IfcCableCarrierSegmentType
+	NominalLength	IfcPositiveLengthMeasure
+	NominalWidth	IfcPositiveLengthMeasure
+	NominalHeight	IfcPositiveLengthMeasure
+	LadderConfiguration	IfcText
+Pset_CableCarrierSegmentTypeCableTraySegment	IfcCableCarrierSegmentType
+	NominalLength	IfcPositiveLengthMeasure
+	NominalWidth	IfcPositiveLengthMeasure
+	NominalHeight	IfcPositiveLengthMeasure
+	HasCover	IfcBoolean
+Pset_CableCarrierSegmentTypeCableTrunkingSegment	IfcCableCarrierSegmentType
+	NominalLength	IfcPositiveLengthMeasure
+	NominalWidth	IfcPositiveLengthMeasure
+	NominalHeight	IfcPositiveLengthMeasure
+	NumberOfCompartments	IfcInteger
+Pset_CableCarrierSegmentTypeConduitSegment	IfcCableCarrierSegmentType
+	NominalLength	IfcPositiveLengthMeasure
+	NominalWidth	IfcPositiveLengthMeasure
+	NominalHeight	IfcPositiveLengthMeasure
+	ConduitShapeType	=Circular|Oval|Other|NotKnown|Unset
+	IsRigid	IfcBoolean
+Pset_CableSegmentTypeCableSegment	IfcCableSegmentType
+	CrossSectionalArea	IfcAreaMeasure
+	NominalLength	IfcPositiveLengthMeasure
+	NominalWidthOrDiameter	IfcPositiveLengthMeasure
+	NominalHeight	IfcPositiveLengthMeasure
+	NormalOperatingTemperature	IfcThermodynamicTemperatureMeasure
+	MaxOperatingTemperature	IfcThermodynamicTemperatureMeasure
+	SheathColor	IfcLabel
+Pset_CableSegmentTypeConductorSegment	IfcCableSegmentType
+	CrossSectionalArea	IfcAreaMeasure
+	NominalLength	IfcPositiveLengthMeasure
+	ElectricalConductorFunction	=Phase|Neutral|ProtectiveGround|Other|NotKnown|Unset
+	PhaseReference	IfcIdentifier
+	MaximumOperatingTemperature	IfcThermodynamicTemperatureMeasure
+	IsFireResistant	IfcBoolean
+	SheathColor	IfcLabel
+Pset_ChillerTypeCommon	IfcChillerType
+	NominalCapacity	IfcPowerMeasure
+	NominalEfficiency	IfcReal
+	NominalCondensingTemperature	IfcThermodynamicTemperatureMeasure
+	NominalEvaporatingTemperature	IfcThermodynamicTemperatureMeasure
+	NominalHeatRejectionRate	IfcPowerMeasure
+	NominalPowerConsumption	IfcPowerMeasure
+Pset_CoilTypeCommon	IfcCoilType
+	NominalSensibleCapacity	IfcPowerMeasure
+	NominalLatentCapacity	IfcPowerMeasure
+	NominalUA	IfcReal
+Pset_CoilTypeHydronic	IfcCoilType
+	CoilCoolant	=WATER|BRINE|GLYCOL|OTHER|NOTKNOWN|UNSET
+	CoilConnectionDirection	=LEFT|RIGHT|OTHER|NOTKNOWN|UNSET
+	CoilFluidArrangement	=CROSSFLOW|CROSSCOUNTERFLOW|CROSSPARALLELFLOW|OTHER|NOTKNOWN|UNSET
+	CoilFaceArea	IfcAreaMeasure
+	HeatExchangeSurfaceArea	IfcAreaMeasure
+	PrimarySurfaceArea	IfcAreaMeasure
+	SecondarySurfaceArea	IfcAreaMeasure
+	BypassFactor	IfcPositiveRatioMeasure
+	SensibleHeatRatio	IfcReal
+	WetCoilFraction	IfcPositiveRatioMeasure
+Pset_ColumnCommon	IfcColumn
+	Reference	IfcIdentifier
+	Slope	IfcPlaneAngleMeasure
+	IsExternal	IfcBoolean
+	LoadBearing	IfcBoolean
+	FireRating	IfcLabel
+Pset_CompressorTypeCommon	IfcCompressorType
+	PowerSource	=MOTORDRIVEN|ENGINEDRIVEN|GASTURBINE|OTHER|NOTKNOWN|UNSET
+	RefrigerantClass	=CFC|HCFC|HFC|HYDROCARBONS|AMMONIA|CO2|H2O|OTHER|NOTKNOWN|UNSET
+	MinimumPartLoadRatio	IfcPositiveRatioMeasure
+	MaximumPartLoadRatio	IfcPositiveRatioMeasure
+	CompressorSpeed	IfcRotationalFrequencyMeasure
+	NominalCapacity	IfcPowerMeasure
+	IdealCapacity	IfcPowerMeasure
+	IdealShaftPower	IfcPowerMeasure
+	HasHotGasBypass	IfcBoolean
+Pset_CondenserTypeCommon	IfcCondenserType
+	RefrigerantClass	=CFC|HCFC|HFC|HYDROCARBONS|AMMONIA|CO2|H2O|OTHER|NOTKNOWN|UNSET
+	ExternalSurfaceArea	IfcAreaMeasure
+	InternalSurfaceArea	IfcAreaMeasure
+	InternalRefrigerantVolume	IfcVolumeMeasure
+	InternalWaterVolume	IfcVolumeMeasure
+	NominalHeatTransferArea	IfcAreaMeasure
+	NominalHeatTransferCoefficient	IfcThermalTransmittanceMeasure
+Pset_ControllerTypeCommon	IfcControllerType
+	ControlType	=Hysteresis|Constant|Divide|Integral|Subtract|Report|Absolute|Sum|Average|Maximum|Minimum|Modifier|Product|Split|RunningAverage|Inverse|Binary|LowerLimitControl|LowerLimitControl|Other|NotKnown|Unset
+	SignalOffset	IfcReal
+	SignalFactor	IfcReal
+	SignalTime	IfcTimeMeasure
+Pset_ControllerTypeProportional	IfcControllerType
+	ControlType	=Proportional|ProportionalIntegral|ExponentialDelay|Other|NotKnown|Unset
+	SignalFactor1	IfcReal
+	SignalFactor2	IfcReal
+	SignalTime1	IfcTimeMeasure
+	SignalTime2	IfcTimeMeasure
+Pset_ControllerTypeTwoPosition	IfcControllerType
+	ControlType	=Not|And|Or|Xor|LowerLimitSwitch|UpperLimitSwitch|LowerBandSwitch|UpperBandSwitch|Average|Other|NotKnown|Unset
+	BandWidth	IfcReal
+Pset_CooledBeamTypeActive	IfcCooledBeamType
+	AirFlowConfiguration	=BIDIRECTIONAL|UNIDIRECTIONALRIGHT|UNIDIRECTIONALLEFT|OTHER|NOTKNOWN|UNSET
+	SupplyAirConnectionType	=STRAIGHT|RIGHT|LEFT|TOP|OTHER|NOTKNOWN|UNSET
+	ConnectionSize	IfcLengthMeasure
+Pset_CooledBeamTypeCommon	IfcCooledBeamType
+	IsFreeHanging	IfcBoolean
+	WaterFlowControlSystemType	=NONE|ONOFFVALVE|2WAYVALVE|3WAYVALVE|OTHER|NOTKNOWN|UNSET
+	NominalCoolingCapacity	IfcPowerMeasure
+	NominalSurroundingTemperatureCooling	IfcThermodynamicTemperatureMeasure
+	NominalSurroundingHumidityCooling	IfcPositiveRatioMeasure
+	NominalSupplyWaterTemperatureCooling	IfcThermodynamicTemperatureMeasure
+	NominalReturnWaterTemperatureCooling	IfcThermodynamicTemperatureMeasure
+	NominalWaterFlowCooling	IfcVolumetricFlowRateMeasure
+	NominalHeatingCapacity	IfcPowerMeasure
+	NominalSurroundingTemperatureHeating	IfcThermodynamicTemperatureMeasure
+	NominalSupplyWaterTemperatureHeating	IfcThermodynamicTemperatureMeasure
+	NominalReturnWaterTemperatureHeating	IfcThermodynamicTemperatureMeasure
+	NominalWaterFlowHeating	IfcVolumetricFlowRateMeasure
+	IntegratedLightingType	=NONE|DIRECT|INDIRECT|DIRECTANDINDIRECT|OTHER|NOTKNOWN|UNSET
+
+	PipeConnectionEnum	=STRAIGHT|RIGHT|LEFT|TOP|OTHER|NOTKNOWN|UNSET
+	FinishColor	IfcLabel
+	Weight	IfcMassMeasure
+	CoilLength	IfcLengthMeasure
+	CoilWidth	IfcLengthMeasure
+	ConnectionSize	IfcLengthMeasure
+Pset_CoolingTowerTypeCommon	IfcCoolingTowerType
+	NominalCapacity	IfcPowerMeasure
+	CircuitType	=OPENCIRCUIT|CLOSEDCIRCUITWET|CLOSEDCIRCUITDRY|CLOSEDCIRCUITDRYWET|OTHER|NOTKNOWN|UNSET
+	FlowArrangement	=COUNTERFLOW|CROSSFLOW|PARALLELFLOW|OTHER|NOTKNOWN|UNSET
+	SprayType	=SPRAYFILLED|SPLASHTYPEFILL|FILMTYPEFILL|OTHER|NOTKNOWN|UNSET
+	CapacityControl	=FANCYCLING|TWOSPEEDFAN|VARIABLESPEEDFAN|DAMPERSCONTROL|BYPASSVALVECONTROL|MULTIPLESERIESPUMPS|TWOSPEEDPUMP|VARIABLESPEEDPUMP|OTHER|NOTKNOWN|UNSET
+	ControlStrategy	=FIXEDEXITINGWATERTEMP|WETBULBTEMPRESET|OTHER|NOTKNOWN|UNSET
+	NumberOfCells	IfcInteger
+	BasinReserveVolume	IfcVolumeMeasure
+	LiftElevationDifference	IfcPositiveLengthMeasure
+	WaterRequirement	IfcVolumetricFlowRateMeasure
+	OperationTemperatureRange	IfcThermodynamicTemperatureMeasure
+	Weight	IfcMassMeasure
+	AmbientDesignDryBulbTemperature	IfcThermodynamicTemperatureMeasure
+	AmbientDesignWetBulbTemperature	IfcThermodynamicTemperatureMeasure
+Pset_CoveringCeiling	IfcCovering
+	FragilityRating	IfcLabel
+	Permeability	IfcNormalisedRatioMeasure
+	TileLength	IfcPositiveLengthMeasure
+	TileWidth	IfcPositiveLengthMeasure
+Pset_CoveringCommon	IfcCovering,IfcCoveringType
+	Reference	IfcIdentifier
+	FireRating	IfcLabel
+	AcousticRating	IfcLabel
+	FlammabilityRating	IfcLabel
+	FragilityRating	IfcLabel
+	SurfaceSpreadOfFlame	IfcLabel
+	Material	IfcLabel
+	Combustible	IfcBoolean
+	TotalThickness	IfcPositiveLengthMeasure
+	Finish	IfcText
+Pset_CoveringFlooring	IfcCovering
+	HasNonSkidSurface	IfcBoolean
+	HasAntiStaticSurface	IfcBoolean
+Pset_CurtainWallCommon	IfcCurtainWall
+	Reference	IfcIdentifier
+	AcousticRating	IfcLabel
+	FireRating	IfcLabel
+	Combustible	IfcBoolean
+	SurfaceSpreadOfFlame	IfcLabel
+	ThermalTransmittance	IfcThermalTransmittanceMeasure
+	IsExternal	IfcBoolean
+Pset_DamperTypeCommon	IfcDamperType
+	Operation	=AUTOMATIC|MANUAL|OTHER|NOTKNOWN|UNSET
+	Orientation	=VERTICAL|HORIZONTAL|VERTICALORHORIZONTAL|OTHER|NOTKNOWN|UNSET
+	BladeThickness	IfcPositiveLengthMeasure
+	BladeAction	=FOLDINGCURTAIN|PARALLEL|OPPOSED|SINGLE|OTHER|NOTKNOWN|UNSET
+	BladeShape	=FLAT|FABRICATEDAIRFOIL|EXTRUDEDAIRFOIL|OTHER|NOTKNOWN|UNSET
+	BladeEdge	=CRIMPED|UNCRIMPED|OTHER|NOTKNOWN|UNSET
+	NumberofBlades	IfcInteger
+	FaceArea	IfcAreaMeasure
+	MaximumAirFlowRate	IfcVolumetricFlowRateMeasure
+	MaximumWorkingPressure	IfcPressureMeasure
+	TemperatureRating	IfcThermodynamicTemperatureMeasure
+	NominalAirFlowRate	IfcVolumetricFlowRateMeasure
+	OpenPressureDrop	IfcPressureMeasure
+	LeakageFullyClosed	IfcVolumetricFlowRateMeasure
+	FrameType	IfcLabel
+	FrameDepth	IfcPositiveLengthMeasure
+	FrameThickness	IfcPositiveLengthMeasure
+	CloseOffRating	IfcPressureMeasure
+Pset_DamperTypeControlDamper	IfcDamperType
+	ControlDamperOperation	=LINEAR|EXPONENTIAL|IFCPOLYLINE|OTHER|NOTKNOWN|UNSET
+Pset_DamperTypeFireDamper	IfcDamperType
+	ActuationType	=GRAVITY|SPRING|OTHER|NOTKNOWN|UNSET
+	ClosureRatingEnum	=DYNAMIC|STATIC|OTHER|NOTKNOWN|UNSET
+	FireResistanceRating	IfcLabel
+	FusibleLinkTemperature	IfcThermodynamicTemperatureMeasure
+Pset_DamperTypeFireSmokeDamper	IfcDamperType
+	ControlType	IfcLabel
+Pset_DamperTypeSmokeDamper	IfcDamperType
+	ControlType	IfcLabel
+Pset_DesignPoint	IfcDistributionPort
+	IsDesignPoint	IfcBoolean
+Pset_DiscreteAccessoryAnchorBolt	IfcDiscreteAccessory,IfcDiscreteAccessoryType
+	AnchorBoltLength	IfcPositiveLengthMeasure
+	AnchorBoltDiameter	IfcPositiveLengthMeasure
+	AnchorBoltThreadLength	IfcPositiveLengthMeasure
+	AnchorBoltProtrusionLength	IfcPositiveLengthMeasure
+Pset_DiscreteAccessoryColumnShoe	IfcDiscreteAccessory,IfcDiscreteAccessoryType
+	ColumnShoeBasePlateThickness	IfcPositiveLengthMeasure
+	ColumnShoeBasePlateWidth	IfcPositiveLengthMeasure
+	ColumnShoeBasePlateDepth	IfcPositiveLengthMeasure
+	ColumnShoeCasingHeight	IfcPositiveLengthMeasure
+	ColumnShoeCasingWidth	IfcPositiveLengthMeasure
+	ColumnShoeCasingDepth	IfcPositiveLengthMeasure
+Pset_DiscreteAccessoryCornerFixingPlate	IfcDiscreteAccessory,IfcDiscreteAccessoryType
+	CornerFixingPlateLength	IfcPositiveLengthMeasure
+	CornerFixingPlateThickness	IfcPositiveLengthMeasure
+	CornerFixingPlateFlangeWidthInPlaneZ	IfcPositiveLengthMeasure
+	CornerFixingPlateFlangeWidthInPlaneX	IfcPositiveLengthMeasure
+Pset_DiscreteAccessoryDiagonalTrussConnector	IfcDiscreteAccessory,IfcDiscreteAccessoryType
+	DiagonalTrussHeight	IfcPositiveLengthMeasure
+	DiagonalTrussLength	IfcPositiveLengthMeasure
+	DiagonalTrussCrossBarSpacing	IfcPositiveLengthMeasure
+	DiagonalTrussBaseBarDiameter	IfcPositiveLengthMeasure
+	DiagonalTrussSecondaryBarDiameter	IfcPositiveLengthMeasure
+	DiagonalTrussCrossBarDiameter	IfcPositiveLengthMeasure
+Pset_DiscreteAccessoryEdgeFixingPlate	IfcDiscreteAccessory,IfcDiscreteAccessoryType
+	EdgeFixingPlateLength	IfcPositiveLengthMeasure
+	EdgeFixingPlateThickness	IfcPositiveLengthMeasure
+	EdgeFixingPlateFlangeWidthInPlaneZ	IfcPositiveLengthMeasure
+	EdgeFixingPlateFlangeWidthInPlaneX	IfcPositiveLengthMeasure
+Pset_DiscreteAccessoryFixingSocket	IfcDiscreteAccessory,IfcDiscreteAccessoryType
+	FixingSocketHeight	IfcPositiveLengthMeasure
+	FixingSocketThreadDiameter	IfcPositiveLengthMeasure
+	FixingSocketThreadLength	IfcPositiveLengthMeasure
+Pset_DiscreteAccessoryLadderTrussConnector	IfcDiscreteAccessory,IfcDiscreteAccessoryType
+	LadderTrussHeight	IfcPositiveLengthMeasure
+	LadderTrussLength	IfcPositiveLengthMeasure
+	LadderTrussCrossBarSpacing	IfcPositiveLengthMeasure
+	LadderTrussBaseBarDiameter	IfcPositiveLengthMeasure
+	LadderTrussSecondaryBarDiameter	IfcPositiveLengthMeasure
+	LadderTrussCrossBarDiameter	IfcPositiveLengthMeasure
+Pset_DiscreteAccessoryStandardFixingPlate	IfcDiscreteAccessory,IfcDiscreteAccessoryType
+	StandardFixingPlateWidth	IfcPositiveLengthMeasure
+	StandardFixingPlateDepth	IfcPositiveLengthMeasure
+	StandardFixingPlateThickness	IfcPositiveLengthMeasure
+Pset_DiscreteAccessoryWireLoop	IfcDiscreteAccessory,IfcDiscreteAccessoryType
+	WireLoopBasePlateThickness	IfcPositiveLengthMeasure
+	WireLoopBasePlateWidth	IfcPositiveLengthMeasure
+	WireLoopBasePlateLength	IfcPositiveLengthMeasure
+	WireDiameter	IfcPositiveLengthMeasure
+	WireEmbeddingLength	IfcPositiveLengthMeasure
+	WireLoopLength	IfcPositiveLengthMeasure
+Pset_DistributionChamberElementTypeFormedDuct	IfcDistributionChamberElementType
+	ClearWidth	IfcPositiveLengthMeasure
+	ClearDepth	IfcPositiveLengthMeasure
+	WallThickness	IfcPositiveLengthMeasure
+	BaseThickness	IfcPositiveLengthMeasure
+	AccessCoverLoadRating	IfcText
+Pset_DistributionChamberElementTypeInspectionChamber	IfcDistributionChamberElementType
+	ChamberLengthOrRadius	IfcPositiveLengthMeasure
+	ChamberWidth	IfcPositiveLengthMeasure
+	InvertLevel	IfcLengthMeasure
+	SoffitLevel	IfcLengthMeasure
+	WallThickness	IfcPositiveLengthMeasure
+	BaseThickness	IfcPositiveLengthMeasure
+	WithBackdrop	IfcBoolean
+	AccessLengthOrRadius	IfcPositiveLengthMeasure
+	AccessWidth	IfcPositiveLengthMeasure
+	AccessCoverLoadRating	IfcText
+Pset_DistributionChamberElementTypeInspectionPit	IfcDistributionChamberElementType
+	Length	IfcPositiveLengthMeasure
+	Width	IfcPositiveLengthMeasure
+	Depth	IfcPositiveLengthMeasure
+Pset_DistributionChamberElementTypeManhole	IfcDistributionChamberElementType
+	InvertLevel	IfcLengthMeasure
+	SoffitLevel	IfcLengthMeasure
+	WallThickness	IfcPositiveLengthMeasure
+	BaseThickness	IfcPositiveLengthMeasure
+	IsShallow	IfcBoolean
+	HasSteps	IfcBoolean
+	WithBackdrop	IfcBoolean
+	AccessLengthOrRadius	IfcPositiveLengthMeasure
+	AccessWidth	IfcPositiveLengthMeasure
+	AccessCoverLoadRating	IfcText
+Pset_DistributionChamberElementTypeMeterChamber	IfcDistributionChamberElementType
+	ChamberLengthOrRadius	IfcPositiveLengthMeasure
+	ChamberWidth	IfcPositiveLengthMeasure
+	WallThickness	IfcPositiveLengthMeasure
+	BaseThickness	IfcPositiveLengthMeasure
+Pset_DistributionChamberElementTypeSump	IfcDistributionChamberElementType
+	Length	IfcPositiveLengthMeasure
+	Width	IfcPositiveLengthMeasure
+	InvertLevel	IfcPositiveLengthMeasure
+Pset_DistributionChamberElementTypeTrench	IfcDistributionChamberElementType
+	Width	IfcPositiveLengthMeasure
+	Depth	IfcPositiveLengthMeasure
+	InvertLevel	IfcLengthMeasure
+Pset_DistributionChamberElementTypeValveChamber	IfcDistributionChamberElementType
+	ChamberLengthOrRadius	IfcPositiveLengthMeasure
+	ChamberWidth	IfcPositiveLengthMeasure
+	WallThickness	IfcPositiveLengthMeasure
+	BaseThickness	IfcPositiveLengthMeasure
+Pset_DistributionFlowElementCommon	IfcDistributionFlowElement,IfcDistributionChamberElement,IfcEnergyConversionDevice,IfcFlowController,IfcFlowFitting,IfcFlowMovingDevice,IfcFlowSegment,IfcFlowStorageDevice,IfcFlowTerminal,IfcFlowTreatmentDevice
+	Reference	IfcIdentifier
+Pset_DistributionPortDuct	IfcDistributionPort
+	PortNumber	IfcInteger
+	ConnectionType	=BEADEDSLEEVE|COMPRESSION|CRIMP|DRAWBAND|DRIVESLIP|FLANGED|OUTSIDESLEEVE|SLIPON|SOLDERED|SSLIP|STANDINGSEAM|SWEDGE|WELDED|OTHER|NONE|USERDEFINED|NOTDEFINED
+Pset_DistributionPortPipe	IfcDistributionPort
+	PortNumber	IfcInteger
+	ConnectionType	=BRAZED|COMPRESSION|FLANGED|GROOVED|OUTSIDESLEEVE|SOLDERED|SWEDGE|THREADED|WELDED|OTHER|NONE|UNSET
+Pset_DoorCommon	IfcDoor
+	Reference	IfcIdentifier
+	FireRating	IfcLabel
+	AcousticRating	IfcLabel
+	SecurityRating	IfcLabel
+	IsExternal	IfcBoolean
+	Infiltration	IfcVolumetricFlowRateMeasure
+	ThermalTransmittance	IfcThermalTransmittanceMeasure
+	GlazingAreaFraction	IfcPositiveRatioMeasure
+	HandicapAccessible	IfcBoolean
+	FireExit	IfcBoolean
+	SelfClosing	IfcBoolean
+	SmokeStop	IfcBoolean
+Pset_DoorWindowGlazingType	IfcDoor,IfcWindow
+	GlassLayers	IfcCountMeasure
+	GlassThickness1	IfcPositiveLengthMeasure
+	GlassThickness2	IfcPositiveLengthMeasure
+	GlassThickness3	IfcPositiveLengthMeasure
+	FillGas	IfcLabel
+	GlassColor	IfcLabel
+	IsTempered	IfcBoolean
+	IsLaminated	IfcBoolean
+	IsCoated	IfcBoolean
+	IsWired	IfcBoolean
+	Translucency	IfcPositiveRatioMeasure
+	Reflectivity	IfcPositiveRatioMeasure
+	BeamRadiationTransmittance	IfcPositiveRatioMeasure
+	SolarHeatGainTransmittance	IfcPositiveRatioMeasure
+	ThermalTransmittanceSummer	IfcThermalTransmittanceMeasure
+	ThermalTransmittanceWinter	IfcThermalTransmittanceMeasure
+Pset_DoorWindowShadingType	IfcDoor,IfcWindow
+	ExternalShadingCoefficient	IfcPositiveRatioMeasure
+	InternalShadingCoefficient	IfcPositiveRatioMeasure
+	InsetShadingCoefficient	IfcPositiveRatioMeasure
+Pset_DrainageCatchment	IfcSite
+	AreaDrained	IfcAreaMeasure
+Pset_DrainageCulvert	IfcSystem
+	InternalWidth	IfcLengthMeasure
+	ClearDepth	IfcLengthMeasure
+Pset_DrainageOutfall	IfcProxy
+	InvertLevel	IfcLengthMeasure
+Pset_DrainageReserve	IfcSite
+	Width	IfcLengthMeasure
+Pset_Draughting	IfcElement,IfcSpatialStructureElement
+	LayerName	IfcIdentifier
+Pset_DuctDesignCriteria	IfcSystem
+	DesignName	IfcText
+	DuctSizingMethod	=CONSTANTFRICTION|CONSTANTPRESSURE|STATICREGAIN|OTHER|NOTKNOWN|UNSET
+	PressureClass	IfcPressureMeasure
+	LeakageClass	IfcPressureMeasure
+	FrictionLoss	IfcReal
+	ScrapFactor	IfcReal
+	MaximumVelocity	IfcLinearVelocityMeasure
+	AspectRatio	IfcReal
+	MinimumHeight	IfcPositiveLengthMeasure
+	MinimumWidth	IfcPositiveLengthMeasure
+Pset_DuctFittingTypeCommon	IfcDuctFittingType
+	SubType	IfcText
+	MaterialThickness	IfcPositiveLengthMeasure
+	PressureClass	IfcPressureMeasure
+	UnitWeight	IfcMassPerLengthMeasure
+Pset_DuctSegmentTypeCommon	IfcDuctSegmentType
+	Shape	=FLATOVAL|RECTANGULAR|ROUND|OTHER|NOTKNOWN|UNSET
+	MaterialThickness	IfcPositiveLengthMeasure
+	WorkingPressure	IfcPressureMeasure
+	UnitWeight	IfcMassMeasure
+	LongitudinalSeam	IfcText
+	Length	IfcPositiveLengthMeasure
+	Reinforcement	IfcLabel
+	ReinforcementSpacing	IfcPositiveLengthMeasure
+Pset_DuctSilencerTypeCommon	IfcDuctSilencerType
+	Shape	=FLATOVAL|RECTANGULAR|ROUND|OTHER|NOTKNOWN|UNSET
+	HydraulicDiameter	IfcLengthMeasure
+	Length	IfcLengthMeasure
+	Weight	IfcMassMeasure
+	HasExteriorInsulation	IfcBoolean
+Pset_ElectricDistributionPointCommon	IfcElectricDistributionPoint
+	IsMain	IfcBoolean
+	NumberOfDoors	IfcInteger
+	CaseWeight	IfcMassMeasure
+	NumberOfOpenings	IfcInteger
+Pset_ElectricGeneratorTypeCommon	IfcElectricGeneratorType
+	ElectricGeneratorEfficiency	IfcPositiveRatioMeasure
+	StartCurrentFactor	IfcReal
+	MaximumPowerOutput	IfcPowerMeasure
+Pset_ElectricHeaterTypeElectricalCableHeater	IfcElectricHeaterType
+	HeatOutputPerUnitLength	IfcPowerMeasure
+Pset_ElectricHeaterTypeElectricalMatHeater	IfcElectricHeaterType
+	HeatOutputPerUnitArea	IfcPowerMeasure
+Pset_ElectricHeaterTypeElectricalPointHeater	IfcElectricHeaterType
+	HeatOutput	IfcPowerMeasure
+Pset_ElectricalCircuit	IfcElectricalCircuit
+	Diversity	IfcPositiveRatioMeasure
+	NumberOfPhases	IfcInteger
+	MaximumAllowedVoltageDrop	IfcElectricVoltageMeasure
+	NetImpedance	IfcElectricResistanceMeasure
+Pset_ElectricalDeviceCommon	IfcDistributionElement
+	NominalCurrent	IfcElectricCurrentMeasure
+	UsageCurrent	IfcElectricCurrentMeasure
+	ElectricalDeviceNominalPower	IfcPowerMeasure
+	NumberOfPoles	IfcInteger
+	HasProtectiveEarth	IfcBoolean
+	PhaseAngle	IfcPositivePlaneAngleMeasure
+	IP_Code	IfcLabel
+	InsulationStandardClass	=Class0Appliance|Class0IAppliance|ClassIAppliance|ClassIIAppliance|ClassIIIAppliance|NotKnown|Unset
+	PhaseReference	IfcIdentifier
+Pset_ElementShading	IfcElement
+	ShadingDeviceType	=FIXED|MOVABLE|EXTERIOR|INTERIOR|OVERHANG|SIDEFIN|USERDEFINED|NOTDEFINED
+	Azimuth	IfcPositivePlaneAngleMeasure
+	Inclination	IfcPositivePlaneAngleMeasure
+	AverageSolarTransmittance	IfcPositiveRatioMeasure
+	AverageVisibleTransmittance	IfcPositiveRatioMeasure
+	Reflectance	IfcPositiveRatioMeasure
+	Roughness	IfcPositiveLengthMeasure
+	Color	IfcLabel
+Pset_EnergyConversionDeviceCoil	IfcEnergyConversionDevice
+	HasSoundAttentuation	IfcBoolean
+Pset_EnergyConversionDeviceSpaceHeaterPanel	IfcEnergyConversionDevice
+	NumberOfPanels	IfcInteger
+Pset_EnergyConversionDeviceSpaceHeaterSectional	IfcEnergyConversionDevice
+	NumberOfSections	IfcInteger
+Pset_EvaporativeCoolerTypeCommon	IfcEvaporativeCoolerType
+	FlowArrangement	=COUNTERFLOW|CROSSFLOW|PARALLELFLOW|OTHER|NOTKNOWN|UNSET
+	HeatExchangeArea	IfcAreaMeasure
+	Weight	IfcMassMeasure
+	WaterRequirement	IfcVolumetricFlowRateMeasure
+Pset_EvaporatorTypeCommon	IfcEvaporatorType
+	EvaporatorMediumType	=COLDLIQUID|COLDAIR|OTHER|NOTKNOWN|UNSET
+	EvaporatorCoolant	=WATER|BRINE|GLYCOL|OTHER|NOTKNOWN|UNSET
+	RefrigerantClass	=CFC|HCFC|HFC|HYDROCARBONS|AMMONIA|CO2|H2O|OTHER|NOTKNOWN|UNSET
+	ExternalSurfaceArea	IfcAreaMeasure
+	InternalSurfaceArea	IfcAreaMeasure
+	InternalRefrigerantVolume	IfcVolumeMeasure
+	InternalWaterVolume	IfcVolumeMeasure
+	NominalHeatTransferArea	IfcAreaMeasure
+	NominalHeatTransferCoefficient	IfcThermalTransmittanceMeasure
+Pset_FanTypeCommon	IfcFanType
+	MotorDriveType	=DIRECTDRIVE|BELTDRIVE|COUPLING|OTHER|NOTKNOWN|UNSET
+	CapacityControlType	=INLETVANE|VARIABLESPEEDDRIVE|BLADEPITCHANGLE|TWOSPEED|DISCHARGEDAMPER|OTHER|NOTKNOWN|UNSET
+	Weight	IfcMassMeasure
+	NominalAirFlowRate	IfcVolumetricFlowRateMeasure
+	NominalTotalPressure	IfcPressureMeasure
+	NominalStaticPressure	IfcPressureMeasure
+	NominalRotationSpeed	IfcRotationalFrequencyMeasure
+	NominalPowerRate	IfcPowerMeasure
+	OperationalCriteria	IfcTimeMeasure
+Pset_FanTypeSmokeControl	IfcFanType
+	OperationalCriteria	IfcTimeMeasure
+	MaximumDesignTemperature	IfcThermodynamicTemperatureMeasure
+	SmokeControlFlowrate	IfcVolumetricFlowRateMeasure
+Pset_FilterTypeAirParticleFilter	IfcFilterType
+	AirParticleFilterType	=COARSEMETALSCREEN|COARSECELLFOAMS|COARSESPUNGLASS|MEDIUMELECTRETFILTER|MEDIUMNATURALFIBERFILTER|HEPAFILTER|ULPAFILTER|MEMBRANEFILTERS|RENEWABLEMOVINGCURTIANDRYMEDIAFILTER|ELECTRICALFILTER|ROLLFORM|ADHESIVERESERVOIR|OTHER|NOTKNOWN|UNSET
+	SeparationType	=BAG|PLEAT|TREADSEPARATION|OTHER|NOTKNOWN|UNSET
+	DustHoldingCapacity	IfcMassMeasure
+	FaceSurfaceArea	IfcAreaMeasure
+	MediaExtendedArea	IfcAreaMeasure
+	NominalCountedEfficiency	IfcReal
+	NominalWeightedEfficiency	IfcReal
+Pset_FilterTypeCommon	IfcFilterType
+	Weight	IfcMassMeasure
+	InitialResistance	IfcPressureMeasure
+	FinalResistance	IfcPressureMeasure
+	NominalFilterFaceVelocity	IfcLinearVelocityMeasure
+	NominalMediaSurfaceVelocity	IfcLinearVelocityMeasure
+	NominalPressureDrop	IfcPressureMeasure
+	NominalFlowrate	IfcVolumetricFlowRateMeasure
+	NominalParticleGeometricMeanDiameter	IfcPositiveLengthMeasure
+	NominalParticleGeometricStandardDeviation	IfcReal
+Pset_FireRatingProperties	IfcSpatialStructureElement,IfcElement
+	FireResistanceRating	IfcLabel
+	IsCombustible	IfcBoolean
+	SurfaceSpreadOfFlame	IfcLabel
+Pset_FireSuppressionTerminalTypeBreechingInlet	IfcFireSuppressionTerminalType
+	BreechingInletType	=TWOWAY|FOURWAY|OTHER|USERDEFINED|NOTDEFINED
+	InletDiameter	IfcPositiveLengthMeasure
+	OutletDiameter	IfcPositiveLengthMeasure
+	CouplingType	=INSTANTANEOUS_FEMALE|INSTANTANEOUS_MALE|OTHER|USERDEFINED|NOTDEFINED
+	HasCaps	IfcBoolean
+Pset_FireSuppressionTerminalTypeFireHydrant	IfcFireSuppressionTerminalType
+	FireHydrantType	=DryBarrel|WetBarrel|Other|NotKnown|Unset
+	PumperConnectionSize	IfcPositiveLengthMeasure
+	NumberOfHoseConnections	IfcInteger
+	HoseConnectionSize	IfcPositiveLengthMeasure
+	DischargeFlowRate	IfcVolumetricFlowRateMeasure
+	FlowClass	IfcLabel
+	WaterIsPotable	IfcBoolean
+	PressureRating	IfcPressureMeasure
+	BodyColor	IfcText
+	CapColor	IfcText
+Pset_FireSuppressionTerminalTypeHoseReel	IfcFireSuppressionTerminalType
+	HoseReelType	=Rack|Reel|Other|NotKnown|Unset
+	HoseReelMountingType	=Cabinet_Recessed|Cabinet_SemiRecessed|Surface|Other|NotKnown|Unset
+	InletConnectionSize	IfcPositiveLengthMeasure
+	HoseDiameter	IfcPositiveLengthMeasure
+	HoseLength	IfcPositiveLengthMeasure
+	HoseNozzleType	=Fog|StraightStream|Other|NotKnown|Unset
+	ClassOfService	IfcLabel
+	ClassificationAuthority	IfcLabel
+Pset_FireSuppressionTerminalTypeSprinkler	IfcFireSuppressionTerminalType
+	SprinklerType	=Ceiling|Concealed|Cut-off|Pendant|RecessedPendant|Sidewall|Upright|Other|NotKnown|Unset
+	Activation	=Bulb|FusibleSolder|Other|NotKnown|Unset
+	Response	=Quick|Standard
+	ActivationTemperature	IfcThermodynamicTemperatureMeasure
+	CoverageArea	IfcAreaMeasure
+	HasDeflector	IfcBoolean
+	BulbLiquidColor	=Orange|Red|Yellow|Green|Blue|Mauve|Other|NotKnown|Unset
+	DischargeFlowRate	IfcVolumetricFlowRateMeasure
+	ResidualFlowingPressure	IfcPressureMeasure
+	DischargeCoefficient	IfcReal
+	MaximumWorkingPressure	IfcPressureMeasure
+	ConnectionSize	IfcPositiveLengthMeasure
+Pset_FlowControllerDamper	IfcFlowController
+	SizingMethod	=NOMINAL|EXACT|NOTKNOWN|UNSET
+Pset_FlowControllerFlowMeter	IfcFlowController
+	Purpose	=MASTER|SUBMASTER|SUBMETER|OTHER|NOTKNOWN|UNSET
+Pset_FlowFittingDuctFitting	IfcFlowFitting
+	AbsoluteRoughnessFactor	IfcPositiveLengthMeasure
+	HasLiner	IfcBoolean
+	Color	IfcLabel
+Pset_FlowFittingPipeFitting	IfcFlowFitting
+	InteriorRoughnessCoefficient	IfcPositiveLengthMeasure
+	Color	IfcLabel
+Pset_FlowInstrumentTypePressureGauge	IfcFlowInstrumentType
+	PressureGaugeType	=Dial|Digital|Manometer|Other|NotKnown|Unset
+	DisplaySize	IfcPositiveLengthMeasure
+Pset_FlowInstrumentTypeThermometer	IfcFlowInstrumentType
+	ThermometerType	=Dial|Digital|Stem|Other|NotKnown|Unset
+	DisplaySize	IfcPositiveLengthMeasure
+Pset_FlowMeterTypeCommon	IfcFlowMeterType
+	ReadOutType	=DIAL|DIGITAL|OTHER|NOTKNOWN|UNSET
+	RemoteReading	IfcBoolean
+	IsMain	IfcBoolean
+Pset_FlowMeterTypeEnergyMeter	IfcFlowMeterType
+	ConnectionSize	IfcPositiveLengthMeasure
+Pset_FlowMeterTypeGasMeter	IfcFlowMeterType
+	GasType	=COMMERCIALBUTANE|COMMERCIALPROPANE|LIQUEFIEDPETROLEUMGAS|NATURALGAS|OTHER|NOTKNOWN|UNSET
+	ConnectionSize	IfcPositiveLengthMeasure
+	MaximumFlowRate	IfcVolumetricFlowRateMeasure
+	MaximumPressureLoss	IfcPressureMeasure
+Pset_FlowMeterTypeOilMeter	IfcFlowMeterType
+	ConnectionSize	IfcPositiveLengthMeasure
+	MaximumFlowRate	IfcVolumetricFlowRateMeasure
+Pset_FlowMeterTypeWaterMeter	IfcFlowMeterType
+	Type	=COMPOUND|INFERENTIAL|PISTON|OTHER|NOTKNOWN|UNSET
+	ConnectionSize	IfcPositiveLengthMeasure
+	MaximumFlowRate	IfcVolumetricFlowRateMeasure
+	MaximumPressureLoss	IfcPressureMeasure
+	BackflowPreventerType	=NONE|ATMOSPHERICVACUUMBREAKER|ANTISIPHONVALVE|DOUBLECHECKBACKFLOWPREVENTER|PRESSUREVACUUMBREAKER|REDUCEDPRESSUREBACKFLOWPREVENTER|OTHER|NOTKNOWN|UNSET
+Pset_FlowMovingDeviceCompressor	IfcFlowMovingDevice
+	ImpellerDiameter	IfcPositiveLengthMeasure
+Pset_FlowMovingDeviceFan	IfcFlowMovingDevice
+	DischargeType	=DUCT|SCREEN|LOUVER|DAMPER|OTHER|NOTKNOWN|UNSET
+	ApplicationOfFan	=SUPPLY|RETURN|EXHAUST|COOLINGTOWER|OTHER|NOTKNOWN|UNSET
+	CoilPosition	=DRAWTHROUGH|BLOWTHROUGH|OTHER|NOTKNOWN|UNSET
+	MotorPosition	=INAIRSTREAM|OUTOFAIRSTREAM|OTHER|NOTKNOWN|UNSET
+	FanMountingType	=MANUFACTUREDCURB|FIELDERECTEDCURB|CONCRETEPAD|SUSPENDED|WALLMOUNTED|DUCTMOUNTED|OTHER|NOTKNOWN|UNSET
+	FractionOfMotorHeatToAirStream	IfcPositiveRatioMeasure
+	ImpellerDiameter	IfcPositiveLengthMeasure
+Pset_FlowMovingDeviceFanCentrifugal	IfcFlowMovingDevice
+	DischargePosition	=TOPHORIZONTAL|TOPANGULARDOWN|TOPANGULARUP|DOWNBLAST|BOTTOMANGULARDOWN|BOTTOMHORIZONTAL|BOTTOMANGULARUP|UPBLAST|OTHER|NOTKNOWN|UNSET
+	DirectionOfRotation	=CLOCKWISE|COUNTERCLOCKWISE|OTHER|NOTKNOWN|UNSET
+	Arrangement	=ARRANGEMENT1|ARRANGEMENT2|ARRANGEMENT3|ARRANGEMENT4|ARRANGEMENT7|ARRANGEMENT8|ARRANGEMENT9|ARRANGEMENT10|OTHER|NOTKNOWN|UNSET
+Pset_FlowMovingDevicePump	IfcFlowMovingDevice
+	ImpellerDiameter	IfcPositiveLengthMeasure
+	BaseType	=FRAME|BASE|NONE|OTHER|NOTKNOWN|UNSET
+	DriveConnectionType	=DIRECTDRIVE|BELTDRIVE|COUPLING|OTHER|NOTKNOWN|UNSET
+Pset_FlowSegmentDuctSegment	IfcFlowSegment
+	MaterialThickness	IfcPositiveLengthMeasure
+	InteriorRoughnessCoefficient	IfcPositiveLengthMeasure
+	HasLiner	IfcBoolean
+	Length	IfcPositiveLengthMeasure
+	Color	IfcLabel
+Pset_FlowSegmentPipeSegment	IfcFlowSegment
+	InteriorRoughnessCoefficient	IfcPositiveLengthMeasure
+	Length	IfcPositiveLengthMeasure
+	Color	IfcLabel
+	Gradient	IfcPositiveRatioMeasure
+	InvertElevation	IfcLengthMeasure
+Pset_FlowStorageDeviceTank	IfcFlowStorageDevice
+	TankComposition	=COMPLEX|ELEMENT|PARTIAL|NOTKNOWN|UNSET
+	HasLadder	IfcBoolean
+	HasVisualIndicator	IfcBoolean
+Pset_FlowTerminalAirTerminal	IfcFlowTerminal
+	AirflowType	=SUPPLYAIR|RETURNAIR|EXHAUSTAIR|OTHER|NOTKNOWN|UNSET
+	Location	=SIDEWALLHIGH|SIDEWALLLOW|CEILINGPERIMETER|CEILINGINTERIOR|FLOOR|SILL|OTHER|NOTKNOWN|UNSET
+Pset_FurnitureTypeChair	IfcFurnitureType
+	SeatingHeight	IfcPositiveLengthMeasure
+	HighestSeatingHeight	IfcPositiveLengthMeasure
+	LowestSeatingHeight	IfcPositiveLengthMeasure
+Pset_FurnitureTypeCommon	IfcFurnitureType
+	Description	IfcText
+	Style	IfcLabel
+	NominalHeight	IfcPositiveLengthMeasure
+	NominalLength	IfcPositiveLengthMeasure
+	NominalDepth	IfcPositiveLengthMeasure
+	MainColor	IfcLabel
+Pset_FurnitureTypeDesk	IfcFurnitureType
+	WorksurfaceArea	IfcAreaMeasure
+Pset_FurnitureTypeFileCabinet	IfcFurnitureType
+	WithLock	IfcBoolean
+Pset_FurnitureTypeTable	IfcFurnitureType
+	WorksurfaceArea	IfcAreaMeasure
+	NumberOfChairs	IfcInteger
+Pset_GasTerminalTypeGasAppliance	IfcGasTerminalType
+	GasApplianceType	=GASFIRE|GASCOOKER|OTHER|NOTKNOWN|UNSET
+	FlueType	=BALANCEDFLUE|FLUED|FLUELESS|OPENFLUED|ROOMSEALED|OTHER|NOTKNOWN|UNSET
+Pset_GasTerminalTypeGasBurner	IfcGasTerminalType
+	GasBurnerType	=FORCEDDRAFT|NATURALDRAFT|OTHER|NOTKNOWN|UNSET
+Pset_HeatExchangerTypeCommon	IfcHeatExchangerType
+	Arrangement	=COUNTERFLOW|CROSSFLOW|PARALLELFLOW|MULTIPASS|OTHER|NOTKNOWN|UNSET
+Pset_HeatExchangerTypePlate	IfcHeatExchangerType
+	NumberOfPlates	IfcInteger
+Pset_HumidifierTypeCommon	IfcHumidifierType
+	Application	=PORTABLE|FIXED|OTHER|NOTKNOWN|UNSET
+	Weight	IfcMassMeasure
+	NominalMoistureGain	IfcMassFlowRateMeasure
+	NominalAirFlowRate	IfcVolumetricFlowRateMeasure
+	InternalControl	=ONOFF|STEPPED|MODULATING|NONE|OTHER|NOTKNOWN|UNSET
+	WaterRequirement	IfcVolumetricFlowRateMeasure
+Pset_LampTypeCommon	IfcLampType
+	ContributedLuminousFlux	IfcLuminousFluxMeasure
+	LightEmitterNominalPower	IfcPowerMeasure
+	LampMaintenanceFactor	IfcReal
+	LampBallastType	=Conventional|Electronic|LowLoss|Other|NotKnown|Unset
+	LampCompensationType	=Capacitive|Inductive|Other|NotKnown|Unset
+	ColorAppearance	IfcLabel
+	ColorTemperature	IfcThermodynamicTemperatureMeasure
+	ColorRenderingIndex	IfcInteger
+Pset_LightFixtureTypeCommon	IfcLightFixtureType
+	NumberOfSources	IfcInteger
+	TotalWattage	IfcPowerMeasure
+	LightFixtureMountingType	=CableSpanned|FreeStanding|Pole_Side|Pole_Top|Recessed|Surface|Suspended|TrackMounted|Other|NotKnown|Unset
+	LightFixturePlacingType	=Ceiling|Floor|Furniture|Pole|Wall|Other|NotKnown|Unset
+	MaintenanceFactor	IfcReal
+	ManufacturersSpecificInformation	IfcText
+Pset_LightFixtureTypeExitSign	IfcLightFixtureType
+	MinimumTextHeight	IfcPositiveLengthMeasure
+	SelfTestFunction	=Central|Local|None|Other|NotKnown|Unset
+	BackupSupplySystem	=LocalBattery|CentralBattery|Other|NotKnown|Unset
+	PictogramEscapeDirection	=RightArrow|LeftArrow|DownArrow|UpArrow|Other|NotKnown|Unset
+	Addressablility	=Implemented|UpgradeableTo|NotImplemented|Other|NotKnown|Unset
+Pset_LightFixtureTypeThermal	IfcLightFixtureType
+	MaximumPlenumSensibleLoad	IfcPowerMeasure
+	MaximumSpaceSensibleLoad	IfcPowerMeasure
+	SensibleLoadToRadiant	IfcPositiveRatioMeasure
+Pset_ManufacturerOccurrence	IfcElement
+	BarCode	IfcIdentifier
+	SerialNumber	IfcIdentifier
+	BatchReference	IfcIdentifier
+Pset_ManufacturerTypeInformation	IfcElement
+	ArticleNumber	IfcIdentifier
+	ModelReference	IfcLabel
+	ModelLabel	IfcLabel
+	Manufacturer	IfcLabel
+	ProductionYear	IfcLabel
+Pset_MemberCommon	IfcMember
+	Reference	IfcIdentifier
+	Span	IfcPositiveLengthMeasure
+	Slope	IfcPlaneAngleMeasure
+	IsExternal	IfcBoolean
+	LoadBearing	IfcBoolean
+	FireRating	IfcLabel
+Pset_MultiStateInput	IfcDistributionControlElement
+	NumberOfStates	IfcInteger
+	EventEnable	=To-OffNormal|To-Fault|To-Normal|Other|NotKnown|Unset
+	NotifyType	=Alarm|Event|AcknowledgeNotification|Other|NotKnown|Unset
+Pset_MultiStateOutput	IfcDistributionControlElement
+	NumberOfStates	IfcInteger
+	EventEnable	=To-OffNormal|To-Fault|To-Normal|Other|NotKnown|Unset
+	NotifyType	=Alarm|Event|AcknowledgeNotification|Other|NotKnown|Unset
+Pset_OpeningElementCommon	IfcOpeningElement
+	Reference	IfcIdentifier
+	Purpose	IfcLabel
+	FireExit	IfcBoolean
+	ProtectedOpening	IfcBoolean
+	ParallelJambs	IfcBoolean
+Pset_OutletTypeCommon	IfcOutletType
+	IsPluggableOutlet	IfcLogical
+Pset_OutsideDesignCriteria	IfcBuilding
+	HeatingDryBulb	IfcThermodynamicTemperatureMeasure
+	HeatingWetBulb	IfcThermodynamicTemperatureMeasure
+	CoolingDryBulb	IfcThermodynamicTemperatureMeasure
+	CoolingWetBulb	IfcThermodynamicTemperatureMeasure
+	WeatherDataStation	IfcText
+	BuildingThermalExposure	=LIGHT|MEDIUM|HEAVY|NOTKNOWN|UNSET
+	PrevailingWindDirection	IfcPlaneAngleMeasure
+	PrevailingWindVelocity	IfcLinearVelocityMeasure
+Pset_PackingInstructions	IfcProduct
+	PackingCareType	=Fragile|HandleWithCare|Other|NotKnown|Unset
+	SpecialInstructions	IfcText
+Pset_Permit	IfcPermit
+	PermitType	=Access|Work|Other|NotKnown|Unset
+	EscortRequirement	IfcBoolean
+	SpecialRequirements	IfcText
+Pset_PipeConnectionFlanged	IfcDistributionElement
+	FlangeTable	IfcLabel
+	FlangeStandard	IfcLabel
+	BoreSize	IfcLengthMeasure
+	FlangeDiameter	IfcLengthMeasure
+	FlangeThickness	IfcLengthMeasure
+	NumberOfBoltholes	IfcInteger
+	BoltSize	IfcLengthMeasure
+	BoltholePitch	IfcLengthMeasure
+Pset_PipeFittingTypeCommon	IfcPipeFittingType
+	SubType	IfcLabel
+	PressureClass	IfcPressureMeasure
+	UnitWeight	IfcMassMeasure
+	FittingLossFactor	IfcReal
+Pset_PipeSegmentTypeCommon	IfcPipeSegmentType
+	WorkingPressure	IfcPressureMeasure
+	UnitWeight	IfcMassMeasure
+Pset_PipeSegmentTypeGutter	IfcPipeSegmentType
+	Slope	IfcPlaneAngleMeasure
+	FlowRating	IfcVolumetricFlowRateMeasure
+Pset_PlateCommon	IfcPlate
+	Reference	IfcIdentifier
+	IsExternal	IfcBoolean
+	LoadBearing	IfcBoolean
+	AcousticRating	IfcLabel
+	FireRating	IfcLabel
+	ThermalTransmittance	IfcThermalTransmittanceMeasure
+Pset_ProductRequirements	IfcProduct
+	Name	IfcLabel
+	Category	IfcLabel
+	GroupName	IfcLabel
+	DemandValue	IfcLabel
+	DemandThresholdValue	IfcLabel
+	DemandImportanceValue	IfcLabel
+	SupplyEvaluationValue	IfcLabel
+	GapValue	IfcLabel
+	GapValueWeighted	IfcLabel
+Pset_ProjectCommon	IfcProject
+	ConstructionMode	IfcLabel
+	BuildingPermitId	IfcIdentifier
+	GrossAreaPlanned	IfcAreaMeasure
+Pset_ProjectOrderChangeOrder	IfcProjectOrder
+	ChangeDescription	IfcText
+	ReasonForChange	IfcText
+	BudgetSource	IfcText
+Pset_ProjectOrderMaintenanceWorkOrder	IfcProjectOrder
+	ProductDescription	IfcText
+	ShortJobDescription	IfcText
+	LongJobDescription	IfcText
+	WorkTypeRequested	IfcText
+	ContractualType	IfcText
+	IfNotAccomplished	IfcText
+	MaintenaceType	=ConditionBased|Corrective|PlannedCorrective|Scheduled|Other|NotKnown|Unset
+	FaultPriorityType	=High|Medium|Low|Other|NotKnown|Unset
+	LocationPriorityType	=High|Medium|Low|Other|NotKnown|Unset
+	ScheduledFrequency	IfcTimeMeasure
+Pset_ProjectOrderMoveOrder	IfcProjectOrder
+	MoveDescription	IfcText
+	SpecialInstructions	IfcText
+Pset_ProjectOrderPurchaseOrder	IfcProjectOrder
+	IsFOB	IfcBoolean
+	ShipMethod	IfcText
+Pset_ProjectOrderWorkOrder	IfcProjectOrder
+	ProductDescription	IfcText
+	ShortJobDescription	IfcText
+	LongJobDescription	IfcText
+	WorkTypeRequested	IfcText
+	ContractualType	IfcText
+	IfNotAccomplished	IfcText
+Pset_PropertyAgreement	IfcSpatialStructureElement
+	AgreementType	=Assignment|Lease|Tenant|Other|NotKnown|Unset
+	Identifier	IfcIdentifier
+	Version	IfcLabel
+	PropertyName	IfcLabel
+	Duration	IfcTimeMeasure
+	Options	IfcText
+	ConditionCommencement	IfcText
+	Restrictions	IfcText
+	ConditionTermination	IfcText
+Pset_ProtectiveDeviceTypeCircuitBreaker	IfcProtectiveDeviceType
+	CircuitBreakerType	=ACB|MCB|MCCB|Vacuum|Other|NotKnown|Unset
+
+Pset_ProtectiveDeviceTypeCommon	IfcProtectiveDeviceType
+	RatedShortCircuitCurrent	IfcElectricCurrentMeasure
+	CutOffCurrent	IfcElectricCurrentMeasure
+	MaximumRatedVoltage	IfcElectricVoltageMeasure
+	LimitingTerminalSize	IfcAreaMeasure
+	SwitchingDuty	IfcInteger
+	ProtectiveTagType	IfcLabel
+	StandardUsed	IfcLabel
+Pset_ProtectiveDeviceTypeEarthFailureDevice	IfcProtectiveDeviceType
+	EarthFailureDeviceType	=Standard|TimeDelayed|Other|NotKnown|Unset
+
+	Sensitivity	IfcElectricCurrentMeasure
+Pset_ProtectiveDeviceTypeFuseDisconnector	IfcProtectiveDeviceType
+	FuseDisconnectorType	=EngineProtectionDevice|FusedSwitch|HRC|OverloadProtectionDevice|SwitchDisconnectorFuse|Other|NotKnown|Unset
+Pset_ProtectiveDeviceTypeResidualCurrentCircuitBreaker	IfcProtectiveDeviceType
+	Sensitivity	IfcElectricCurrentMeasure
+Pset_ProtectiveDeviceTypeResidualCurrentSwitch	IfcProtectiveDeviceType
+	Sensitivity	IfcElectricCurrentMeasure
+Pset_ProtectiveDeviceTypeVaristor	IfcProtectiveDeviceType
+	VaristorType	=MetalOxide|ZincOxide|Other|NotKnown|Unset
+Pset_PumpTypeCommon	IfcPumpType
+	ConnectionSize	IfcPositiveLengthMeasure
+	NetPositiveSuctionHead	IfcPressureMeasure
+	NominalRotationSpeed	IfcRotationalFrequencyMeasure
+Pset_QuantityTakeOff	IfcElement
+	Reference	IfcIdentifier
+	LocalContext	IfcText
+Pset_RailingCommon	IfcRailing
+	Reference	IfcIdentifier
+	Height	IfcPositiveLengthMeasure
+	Diameter	IfcPositiveLengthMeasure
+	IsExternal	IfcBoolean
+Pset_RampCommon	IfcRamp
+	Reference	IfcIdentifier
+	RequiredHeadroom	IfcPositiveLengthMeasure
+	RequiredSlope	IfcPlaneAngleMeasure
+	IsExternal	IfcBoolean
+	FireRating	IfcLabel
+	FireExit	IfcBoolean
+	HandicapAccessible	IfcBoolean
+	HasNonSkidSurface	IfcBoolean
+Pset_RampFlightCommon	IfcRampFlight
+	Reference	IfcIdentifier
+	Headroom	IfcPositiveLengthMeasure
+	Slope	IfcPlaneAngleMeasure
+Pset_ReinforcementBarCountOfIndependentFooting	IfcFooting
+	Description	IfcText
+	Reference	IfcLabel
+	XDirectionLowerBarCount	IfcInteger
+	YDirectionLowerBarCount	IfcInteger
+	XDirectionUpperBarCount	IfcInteger
+	YDirectionUpperBarCount	IfcInteger
+Pset_ReinforcementBarPitchOfBeam	IfcBeam
+	Description	IfcText
+	Reference	IfcLabel
+	StirrupBarPitch	IfcPositiveLengthMeasure
+	SpacingBarPitch	IfcPositiveLengthMeasure
+Pset_ReinforcementBarPitchOfColumn	IfcColumn
+	Description	IfcText
+	Reference	IfcLabel
+	ReinforcementBarType	=RING|SPIRAL|OTHER|USERDEFINED|NOTDEFINED
+	HoopBarPitch	IfcPositiveLengthMeasure
+	XDirectionTieHoopBarPitch	IfcPositiveLengthMeasure
+	XDirectionTieHoopCount	IfcInteger
+	YDirectionTieHoopBarPitch	IfcPositiveLengthMeasure
+	YDirectionTieHoopCount	IfcInteger
+Pset_ReinforcementBarPitchOfContinuousFooting	IfcFooting
+	Description	IfcText
+	Reference	IfcLabel
+	CrossingUpperBarPitch	IfcPositiveLengthMeasure
+	CrossingLowerBarPitch	IfcPositiveLengthMeasure
+Pset_ReinforcementBarPitchOfSlab	IfcSlab
+	Description	IfcText
+	Reference	IfcLabel
+	LongOutsideTopBarPitch	IfcPositiveLengthMeasure
+	LongInsideCenterTopBarPitch	IfcPositiveLengthMeasure
+	LongInsideEndTopBarPitch	IfcPositiveLengthMeasure
+	ShortOutsideTopBarPitch	IfcPositiveLengthMeasure
+	ShortInsideCenterTopBarPitch	IfcPositiveLengthMeasure
+	ShortInsideEndTopBarPitch	IfcPositiveLengthMeasure
+	LongOutsideLowerBarPitch	IfcPositiveLengthMeasure
+	LongInsideCenterLowerBarPitch	IfcPositiveLengthMeasure
+	LongInsideEndLowerBarPitch	IfcPositiveLengthMeasure
+	ShortOutsideLowerBarPitch	IfcPositiveLengthMeasure
+	ShortInsideCenterLowerBarPitch	IfcPositiveLengthMeasure
+	ShortInsideEndLowerBarPitch	IfcPositiveLengthMeasure
+Pset_ReinforcementBarPitchOfWall	IfcWall
+	Description	IfcText
+	Reference	IfcLabel
+	BarAllocationType	=SINGLE|DOUBLE|ALTERNATE|OTHER|USERDEFINED|NOTDEFINED
+	VerticalBarPitch	IfcPositiveLengthMeasure
+	HorizontalBarPitch	IfcPositiveLengthMeasure
+	SpacingBarPitch	IfcPositiveLengthMeasure
+Pset_ReinforcingBarBendingsBECCommon	IfcReinforcingBar,IfcReinforcingMesh
+	BECBarShapeCode	IfcLabel
+	BECCuttingLength	IfcPositiveLengthMeasure
+	BECShapeParameter_a	IfcPositiveLengthMeasure
+	BECShapeParameter_b	IfcPositiveLengthMeasure
+	BECShapeParameter_c	IfcPositiveLengthMeasure
+	BECShapeParameter_d	IfcPositiveLengthMeasure
+	BECShapeParameter_e	IfcPositiveLengthMeasure
+	BECShapeParameter_f	IfcPositiveLengthMeasure
+	BECShapeParameter_g	IfcPositiveLengthMeasure
+	BECShapeParameter_h	IfcPositiveLengthMeasure
+	BECShapeParameter_i	IfcPositiveLengthMeasure
+	BECShapeParameter_j	IfcPositiveLengthMeasure
+	BECShapeParameter_k	IfcPositiveLengthMeasure
+	BECShapeParameter_l	IfcPositiveLengthMeasure
+	BECBendingParameter_u	IfcPlaneAngleMeasure
+	BECBendingParameter_v	IfcPlaneAngleMeasure
+	BECBendingParameter_u1	IfcPlaneAngleMeasure
+	BECBendingParameter_v1	IfcPlaneAngleMeasure
+	BECShapeAid_x	IfcPositiveLengthMeasure
+	BECShapeAid_y	IfcPositiveLengthMeasure
+	BECRollerDiameter	IfcPositiveLengthMeasure
+Pset_ReinforcingBarBendingsBS8666Common	IfcReinforcingBar
+	BS8666ShapeCode	IfcLabel
+	BS8666ShapeParameter_A	IfcPositiveLengthMeasure
+	BS8666ShapeParameter_B	IfcPositiveLengthMeasure
+	BS8666ShapeParameter_C	IfcPositiveLengthMeasure
+	BS8666ShapeParameter_D	IfcPositiveLengthMeasure
+	BS8666ShapeParameter_E	IfcPositiveLengthMeasure
+	BS8666ShapeParameter_r	IfcPositiveLengthMeasure
+Pset_ReinforcingBarBendingsDIN135610Common	IfcReinforcingBar
+	DIN135610ShapeCode	IfcLabel
+	DIN135610ShapeParameter_a	IfcPositiveLengthMeasure
+	DIN135610ShapeParameter_b	IfcPositiveLengthMeasure
+	DIN135610ShapeParameter_c	IfcPositiveLengthMeasure
+	DIN135610ShapeParameter_d	IfcPositiveLengthMeasure
+	DIN135610ShapeParameter_e	IfcPositiveLengthMeasure
+	DIN135610ShapeParameter_z	IfcPositiveLengthMeasure
+Pset_ReinforcingBarBendingsISOCD3766Common	IfcReinforcingBar
+	ISOCD3766ShapeCode	IfcLabel
+	ISOCD3766ShapeParameter_a	IfcPositiveLengthMeasure
+	ISOCD3766ShapeParameter_b	IfcPositiveLengthMeasure
+	ISOCD3766ShapeParameter_c	IfcPositiveLengthMeasure
+	ISOCD3766ShapeParameter_d	IfcPositiveLengthMeasure
+	ISOCD3766ShapeParameter_e	IfcPositiveLengthMeasure
+	ISOCD3766ShapeParameter_R	IfcPositiveLengthMeasure
+	ISOCD3766BendingStartHook	IfcPlaneAngleMeasure
+	ISOCD3766BendingEndHook	IfcPlaneAngleMeasure
+Pset_Reliability	IfcProduct
+	MeanTimeBetweenFailure	IfcTimeMeasure
+Pset_Risk	IfcObject
+	RiskType	=Business|Hazard|HealthAndSafety|Insurance|Other|NotKnown|Unset
+	NatureOfRisk	IfcLabel
+	SubNatureOfRisk1	IfcLabel
+	SubNatureOfRisk2	IfcLabel
+	RiskCause	IfcText
+	AssessmentOfRisk	=AlmostCertain|VeryLikely|Likely|VeryPossible|Possible|SomewhatPossible|Unlikely|VeryUnlikely|Rare|Other|NotKnown|Unset
+
+	RiskConsequence	=Catastrophic|Severe|Major|Considerable|Moderate|Some|Minor|VeryLow|Insignificant|Other|NotKnown|Unset
+	RiskRating	=Critical|VeryHigh|High|Considerable|Moderate|Some|Low|VeryLow|Insignificant|Other|NotKnown|Unset
+	RiskOwner	=Designer|Specifier|Constructor|Installer|Maintainer|Other|NotKnown|Unset
+	AffectsSurroundings	IfcBoolean
+Pset_RoofCommon	IfcRoof
+	Reference	IfcIdentifier
+	FireRating	IfcLabel
+	IsExternal	IfcBoolean
+	ProjectedArea	IfcAreaMeasure
+	TotalArea	IfcAreaMeasure
+Pset_SanitaryTerminalTypeBath	IfcSanitaryTerminalType
+	BathType	=Domestic|DomesticCorner|Foot|Jacuzzi|Plunge|Sitz|Treatment|Whirlpool|Other|NotKnown|Unset
+
+	NominalLength	IfcPositiveLengthMeasure
+	NominalWidth	IfcPositiveLengthMeasure
+	NominalDepth	IfcPositiveLengthMeasure
+	MaterialThickness	IfcPositiveLengthMeasure
+	Color	IfcText
+	DrainSize	IfcPositiveLengthMeasure
+	HasGrabHandles	IfcBoolean
+Pset_SanitaryTerminalTypeBidet	IfcSanitaryTerminalType
+	BidetMounting	=BackToWall|Pedestal|CounterTop|WallHung|NotKnown|Unset
+	NominalLength	IfcPositiveLengthMeasure
+	NominalWidth	IfcPositiveLengthMeasure
+	NominalDepth	IfcPositiveLengthMeasure
+	Color	IfcText
+	SpilloverLevel	IfcPositiveLengthMeasure
+	DrainSize	IfcPositiveLengthMeasure
+Pset_SanitaryTerminalTypeCistern	IfcSanitaryTerminalType
+	CisternHeight	=HighLevel|LowLevel|None|Other|NotKnown|Unset
+	CisternCapacity	IfcVolumeMeasure
+	IsSingleFlush	IfcBoolean
+	FlushType	=Lever|Pull|Push|Sensor|Other|NotKnown|Unset
+
+	IsAutomaticFlush	IfcBoolean
+	CisternColor	IfcText
+Pset_SanitaryTerminalTypeSanitaryFountain	IfcSanitaryTerminalType
+	FountainType	=DrinkingWater|Eyewash|Other|NotKnown|Unset
+	Mounting	=BackToWall|Pedestal|CounterTop|WallHung|Other|NotKnown|Unset
+	NominalLength	IfcPositiveLengthMeasure
+	NominalWidth	IfcPositiveLengthMeasure
+	NominalDepth	IfcPositiveLengthMeasure
+	Color	IfcText
+	DrainSize	IfcPositiveLengthMeasure
+Pset_SanitaryTerminalTypeShower	IfcSanitaryTerminalType
+	ShowerType	=Drench|Individual|Tunnel|Other|NotKnown|Unset
+	HasTray	IfcBoolean
+	NominalLength	IfcPositiveLengthMeasure
+	NominalWidth	IfcPositiveLengthMeasure
+	NominalDepth	IfcPositiveLengthMeasure
+	MaterialThickness	IfcPositiveLengthMeasure
+	Color	IfcText
+	ShowerHeadDescription	IfcText
+	DrainSize	IfcPositiveLengthMeasure
+Pset_SanitaryTerminalTypeSink	IfcSanitaryTerminalType
+	SinkType	=Belfast|Bucket|Cleaners|Combination_Left|Combination_Right|Combination_Double|Drip|Laboratory|London|Plaster|Pot|Rinsing|Shelf|VegetablePreparation|Other|NotKnown|Unset
+	SinkMounting	=BackToWall|Pedestal|CounterTop|WallHung|Other|NotKnown|Unset
+	NominalLength	IfcPositiveLengthMeasure
+	NominalWidth	IfcPositiveLengthMeasure
+	NominalDepth	IfcPositiveLengthMeasure
+	Color	IfcText
+	DrainSize	IfcPositiveLengthMeasure
+Pset_SanitaryTerminalTypeToiletPan	IfcSanitaryTerminalType
+	ToiletType	=BedPanWasher|Chemical|CloseCoupled|LooseCoupled|SlopHopper|Other|NotKnown|Unset
+
+	ToiletPanType	=Siphonic|Squat|WashDown|WashOut|Other|NotKnown|Unset
+	PanMounting	=BackToWall|Pedestal|CounterTop|WallHung|Other|NotKnown|Unset
+	PanColor	IfcText
+	SpilloverLevel	IfcPositiveLengthMeasure
+	NominalLength	IfcPositiveLengthMeasure
+	NominalWidth	IfcPositiveLengthMeasure
+	NominalDepth	IfcPositiveLengthMeasure
+Pset_SanitaryTerminalTypeUrinal	IfcSanitaryTerminalType
+	UrinalType	=Bowl|Slab|Stall|Trough|Other|NotKnown|Unset
+	UrinalColor	IfcText
+	SpilloverLevel	IfcPositiveLengthMeasure
+	NominalLength	IfcPositiveLengthMeasure
+	NominalWidth	IfcPositiveLengthMeasure
+	NominalDepth	IfcPositiveLengthMeasure
+Pset_SanitaryTerminalTypeWCSeat	IfcSanitaryTerminalType
+	SeatType	=Extension|Inset|OpenFrontSeat|RingSeat|SelfRaising|None|Other|NotKnown|Unset
+
+	SeatHasCover	IfcBoolean
+	SeatColor	IfcText
+Pset_SanitaryTerminalTypeWashHandBasin	IfcSanitaryTerminalType
+	WashHandBasinType	=DentalCuspidor|HandRinse|Hospital|Tipup|Washfountain|WashingTrough|Other|NotKnown|Unset
+	WashHandBasinMounting	=BackToWall|Pedestal|CounterTop|WallHung|Other|NotKnown|Unset
+	NominalLength	IfcPositiveLengthMeasure
+	NominalWidth	IfcPositiveLengthMeasure
+	NominalDepth	IfcPositiveLengthMeasure
+	Color	IfcText
+	DrainSize	IfcPositiveLengthMeasure
+Pset_SensorTypeCO2Sensor	IfcSensorType
+	CoverageArea	IfcAreaMeasure
+	WashHandBasinSetPoint	IfcPositiveRatioMeasure
+	AccuracyOfCO2Sensor	IfcPositiveRatioMeasure
+	TimeConstant	IfcTimeMeasure
+Pset_SensorTypeFireSensor	IfcSensorType
+	FireSensorSetPoint	IfcThermodynamicTemperatureMeasure
+	AccuracyOfFireSensor	IfcThermodynamicTemperatureMeasure
+	TimeConstant	IfcTimeMeasure
+Pset_SensorTypeGasSensor	IfcSensorType
+	GasDetected	IfcLabel
+	GasSensorSetPoint	IfcPositiveRatioMeasure
+	AccuracyOfGasSensor	IfcPositiveRatioMeasure
+	TimeConstant	IfcTimeMeasure
+Pset_SensorTypeHeatSensor	IfcSensorType
+	CoverageArea	IfcAreaMeasure
+	HeatSensorSetPoint	IfcThermodynamicTemperatureMeasure
+	HeatSensorAccuracy	IfcThermodynamicTemperatureMeasure
+	TimeConstant	IfcTimeMeasure
+Pset_SensorTypeHumiditySensor	IfcSensorType
+	HumiditySetPoint	IfcPositiveRatioMeasure
+	AccuracyOfHumiditySensor	IfcPositiveRatioMeasure
+	TimeConstant	IfcTimeMeasure
+Pset_SensorTypeLightSensor	IfcSensorType
+	LightSensorSetPoint	IfcIlluminanceMeasure
+	LightSensorAccuracy	IfcIlluminanceMeasure
+	TimeConstant	IfcTimeMeasure
+Pset_SensorTypeMovementSensor	IfcSensorType
+	MovementSensingType	=PhotoElectricCell|PressurePad|Other|NotKnown|Unset
+	TimeConstant	IfcTimeMeasure
+Pset_SensorTypePressureSensor	IfcSensorType
+	PressureSensorSetPoint	IfcPressureMeasure
+	AccuracyOfPressureSensor	IfcPressureMeasure
+	TimeConstant	IfcTimeMeasure
+	IsSwitch	IfcBoolean
+Pset_SensorTypeSmokeSensor	IfcSensorType
+	CoverageArea	IfcAreaMeasure
+	PressureSensorSetPoint	IfcPositiveRatioMeasure
+	AccuracyOfSmokeSensor	IfcPositiveRatioMeasure
+	TimeConstant	IfcTimeMeasure
+	HasBuiltInAlarm	IfcBoolean
+Pset_SensorTypeSoundSensor	IfcSensorType
+	SoundSensorSetPoint	IfcSoundPressureMeasure
+	SoundSensorAccuracy	IfcSoundPressureMeasure
+	TimeConstant	IfcTimeMeasure
+Pset_SensorTypeTemperatureSensor	IfcSensorType
+	TemperatureSensorType	=HighLimit|LowLimit|OutsideTemperature|OperatingTemperature|RoomTemperature|Other|NotKnown|Unset
+	TemperatureSensorSetPoint	IfcThermodynamicTemperatureMeasure
+	AccuracyOfTemperatureSensor	IfcThermodynamicTemperatureMeasure
+	TimeConstant	IfcTimeMeasure
+Pset_SiteCommon	IfcSite
+	BuildableArea	IfcAreaMeasure
+	TotalArea	IfcAreaMeasure
+	BuildingHeightLimit	IfcPositiveLengthMeasure
+Pset_SlabCommon	IfcSlab
+	Reference	IfcIdentifier
+	AcousticRating	IfcLabel
+	FireRating	IfcLabel
+	Combustible	IfcBoolean
+	SurfaceSpreadOfFlame	IfcLabel
+	ThermalTransmittance	IfcThermalTransmittanceMeasure
+	IsExternal	IfcBoolean
+	LoadBearing	IfcBoolean
+	Compartmentation	IfcBoolean
+	PitchAngle	IfcPlaneAngleMeasure
+Pset_SpaceCommon	IfcSpace
+	Reference	IfcIdentifier
+	Category	IfcLabel
+	FloorCovering	IfcLabel
+	WallCovering	IfcLabel
+	CeilingCovering	IfcLabel
+	SkirtingBoard	IfcLabel
+	GrossPlannedArea	IfcAreaMeasure
+	NetPlannedArea	IfcAreaMeasure
+	PubliclyAccessible	IfcBoolean
+	HandicapAccessible	IfcBoolean
+	ConcealedFlooring	IfcBoolean
+	ConcealedCeiling	IfcBoolean
+Pset_SpaceFireSafetyRequirements	IfcSpace,IfcZone
+	MainFireUse	IfcLabel
+	AncillaryFireUse	IfcLabel
+	FireRiskFactor	IfcLabel
+	FireHazardFactor	IfcLabel
+	FlammableStorage	IfcBoolean
+	FireExit	IfcBoolean
+	SprinklerProtection	IfcBoolean
+	SprinklerProtectionAutomatic	IfcBoolean
+	AirPressurization	IfcBoolean
+Pset_SpaceHeaterTypeCommon	IfcSpaceHeaterType
+	TemperatureClassification	=LOWTEMPERATURE|HIGHTEMPERATURE|OTHER|NOTKNOWN|UNSET
+	HeatingSource	=FUEL|GAS|ELECTRICITY|HOTWATER|STEAM|OTHER|NOTKNOWN|UNSET
+	BodyMass	IfcMassMeasure
+	ThermalMassHeatCapacity	IfcReal
+	OutputCapacity	IfcPowerMeasure
+	ThermalEfficiency	IfcPositiveRatioMeasure
+Pset_SpaceHeaterTypeHydronic	IfcSpaceHeaterType
+	TubingLength	IfcLengthMeasure
+	WaterContent	IfcMassMeasure
+Pset_SpaceLightingRequirements	IfcSpace,IfcZone
+	ArtificialLighting	IfcBoolean
+	Illuminance	IfcIlluminanceMeasure
+Pset_SpaceOccupancyRequirements	IfcSpace,IfcZone
+	OccupancyType	IfcLabel
+	OccupancyNumber	IfcCountMeasure
+	OccupancyNumberPeak	IfcCountMeasure
+	OccupancyTimePerDay	IfcTimeMeasure
+	AreaPerOccupant	IfcAreaMeasure
+	MinimumHeadroom	IfcLengthMeasure
+	IsOutlookDesirable	IfcBoolean
+Pset_SpaceParking	IfcSpace
+	HandicapAccessible	IfcBoolean
+	ParkingUse	IfcLabel
+	ParkingUnits	IfcCountMeasure
+Pset_SpaceParkingAisle	IfcSpace
+	IsOneWay	IfcBoolean
+Pset_SpaceProgramCommon	IfcSpaceProgram
+	Location	IfcLabel
+	FunctionRequirement	IfcLabel
+	SecurityRequirement	IfcLabel
+	PrivacyRequirement	IfcLabel
+	LightingRequirement	IfcLabel
+	FFETypeRequirement	IfcLabel
+	EmployeeType	IfcLabel
+	OccupancyType	IfcLabel
+	OccupancyNumber	IfcCountMeasure
+Pset_SpaceThermalDesign	IfcSpace
+	CoolingDesignAirflow	IfcVolumetricFlowRateMeasure
+	HeatingDesignAirflow	IfcVolumetricFlowRateMeasure
+	TotalSensibleHeatGain	IfcPowerMeasure
+	TotalHeatGain	IfcPowerMeasure
+	TotalHeatLoss	IfcPowerMeasure
+	CoolingDryBulb	IfcThermodynamicTemperatureMeasure
+	CoolingRelativeHumidity	IfcPositiveRatioMeasure
+	HeatingDryBulb	IfcThermodynamicTemperatureMeasure
+	HeatingRelativeHumidity	IfcPositiveRatioMeasure
+	VentilationAirFlowrate	IfcVolumetricFlowRateMeasure
+	ExhaustAirFlowrate	IfcVolumetricFlowRateMeasure
+	CeilingRAPlenum	IfcBoolean
+	BoundaryAreaHeatLoss	IfcHeatFluxDensityMeasure
+Pset_SpaceThermalRequirements	IfcSpace,IfcZone
+	SpaceTemperatureMax	IfcThermodynamicTemperatureMeasure
+	SpaceTemperatureMin	IfcThermodynamicTemperatureMeasure
+	SpaceTemperatureSummerMax	IfcThermodynamicTemperatureMeasure
+	SpaceTemperatureSummerMin	IfcThermodynamicTemperatureMeasure
+	SpaceTemperatureWinterMax	IfcThermodynamicTemperatureMeasure
+	SpaceTemperatureWinterMin	IfcThermodynamicTemperatureMeasure
+	SpaceHumidity	IfcRatioMeasure
+	SpaceHumiditySummer	IfcRatioMeasure
+	SpaceHumidityWinter	IfcRatioMeasure
+	DiscontinuedHeating	IfcBoolean
+	NaturalVentilation	IfcBoolean
+	NaturalVentilationRate	IfcCountMeasure
+	MechanicalVentilationRate	IfcCountMeasure
+	AirConditioning	IfcBoolean
+	AirConditioningCentral	IfcBoolean
+Pset_StairCommon	IfcStair
+	Reference	IfcIdentifier
+	NumberOfRiser	IfcCountMeasure
+	NumberOfTreads	IfcCountMeasure
+	RiserHeight	IfcPositiveLengthMeasure
+	TreadLength	IfcPositiveLengthMeasure
+	RequiredHeadroom	IfcPositiveLengthMeasure
+	HandicapAccessible	IfcBoolean
+	IsExternal	IfcBoolean
+	FireRating	IfcLabel
+	FireExit	IfcBoolean
+	HasNonSkidSurface	IfcBoolean
+Pset_StairFlightCommon	IfcStairFlight
+	Reference	IfcIdentifier
+	NumberOfRiser	IfcCountMeasure
+	NumberOfTreads	IfcCountMeasure
+	RiserHeight	IfcPositiveLengthMeasure
+	TreadLength	IfcPositiveLengthMeasure
+	NosingLength	IfcLengthMeasure
+	WalkingLineOffset	IfcPositiveLengthMeasure
+	TreadLengthAtOffset	IfcPositiveLengthMeasure
+	TreadLengthAtInnerSide	IfcPositiveLengthMeasure
+	Headroom	IfcPositiveLengthMeasure
+	WaistThickness	IfcPositiveLengthMeasure
+Pset_SwitchingDeviceTypeCommon	IfcSwitchingDeviceType
+	NumberOfGangs	IfcInteger
+	SwitchFunction	=OnOffSwitch|IntermediateSwitch|DoubleThrowSwitch|Other|NotKnown|Unset
+	HasLock	IfcBoolean
+Pset_SwitchingDeviceTypeContactor	IfcSwitchingDeviceType
+	ContactorType	=CapacitorSwitching|LowCurrent|MagneticLatching|MechanicalLatching|Modular|Reversing|Standard|Other|NotKnown|Unset
+Pset_SwitchingDeviceTypeEmergencyStop	IfcSwitchingDeviceType
+	SwitchOperation	=Mushroom|Other|NotKnown|Unset
+Pset_SwitchingDeviceTypeStarter	IfcSwitchingDeviceType
+	StarterType	=AutoTransformer|Manual|DirectOnLine|Frequency|nStep|Rheostatic|StarDelta|Other|NotKnown|Unset
+
+Pset_SwitchingDeviceTypeSwitchDisconnector	IfcSwitchingDeviceType
+	SwitchDisconnectorType	=CenterBreak|DividedSupport|DoubleBreak|EarthingSwitch|Isolator|Other|NotKnown|Unset
+
+	LoadDisconnectionType	=OffLoad|OnLoad|Other|NotKnown|Unset
+
+	HasVisualIndication	IfcBoolean
+Pset_SwitchingDeviceTypeToggleSwitch	IfcSwitchingDeviceType
+	ToggleSwitchType	=BreakGlass|Changeover|Dimmer|KeyOperated|ManualPull|PushButton|Pullcord|Rocker|Selector|Twist|Other|NotKnown|Unset
+
+	SwitchUsage	=Emergency|Guard|Limit|Start|Stop|Other|NotKnown|Unset
+
+	SwitchActivation	=Actuator|Foot|Hand|Proximity|Sound|TwoHand|Wire|NotKnown|Unset
+	IsIlluminated	IfcBoolean
+	Legend	IfcLabel
+Pset_SystemFurnitureElementTypeCommon	IfcSystemFurnitureElementType
+	IsUsed	IfcBoolean
+	GroupCode	IfcIdentifier
+	NominalWidth	IfcPositiveLengthMeasure
+	NominalHeight	IfcPositiveLengthMeasure
+	Finishing	IfcLabel
+Pset_SystemFurnitureElementTypePanel	IfcSystemFurnitureElementType
+	HasOpening	IfcBoolean
+	FurniturePanelType	=Acoustical|Glazed|Horz_Seg|Monolithic|Open|Ends|Door|Screen|Other|NotKnown|Unset
+	NominalThickness	IfcPositiveLengthMeasure
+Pset_SystemFurnitureElementTypeWorkSurface	IfcSystemFurnitureElementType
+	UsePurpose	IfcLabel
+	SupportType	=Freestanding|Supported|Other|NotKnown|Unset
+	HangingHeight	IfcPositiveLengthMeasure
+	NominalThickness	IfcPositiveLengthMeasure
+	ShapeDescription	IfcLabel
+Pset_TankTypeCommon	IfcTankType
+	Type	=BREAKPRESSURE|EXPANSION|FEEDANDEXPANSION|GASSTORAGEBUTANE|GASSTORAGELIQUIFIEDPETROLEUMGAS|GASSTORAGEPROPANE|OILSERVICE|OILSTORAGE|PRESSUREVESSEL|WATERSTORAGEGENERAL|WATERSTORAGEPOTABLE|WATERSTORAGEPROCESS|WATERSTORAGECOOLINGTOWERMAKEUP|OTHER|NOTKNOWN|UNSET
+	AccessType	=NONE|LOOSECOVER|MANHOLE|SECUREDCOVER|SECUREDCOVERWITHMANHOLE|OTHER|NOTKNOWN|UNSET
+	NominalLengthOrDiameter	IfcPositiveLengthMeasure
+	NominalWidthOrDiameter	IfcPositiveLengthMeasure
+	NominalDepth	IfcPositiveLengthMeasure
+	NominalCapacity	IfcVolumeMeasure
+	EffectiveCapacity	IfcVolumeMeasure
+	OperatingWeight	IfcMassMeasure
+	MaterialThickness	IfcPositiveLengthMeasure
+Pset_TankTypeExpansion	IfcTankType
+	ChargePressure	IfcPressureMeasure
+	PressureRegulatorSetting	IfcPressureMeasure
+	ReliefValveSetting	IfcPressureMeasure
+Pset_TankTypePreformed	IfcTankType
+	PatternType	=HORIZONTALCYLINDER|VERTICALCYLINDER|RECTANGULAR|OTHER|NOTKNOWN|UNSET
+	EndShapeType	=CONCAVECONVEX|FLATCONVEX|CONVEXCONVEX|CONCAVEFLAT|FLATFLAT|OTHER|NOTKNOWN|UNSET
+
+	FirstCurvatureRadius	IfcPositiveLengthMeasure
+	SecondCurvatureRadius	IfcPositiveLengthMeasure
+Pset_TankTypePressureVessel	IfcTankType
+	ChargePressure	IfcPressureMeasure
+	PressureRegulatorSetting	IfcPressureMeasure
+	ReliefValveSetting	IfcPressureMeasure
+Pset_TankTypeSectional	IfcTankType
+	NumberOfSections	IfcInteger
+	SectionLength	IfcPositiveLengthMeasure
+	SectionWidth	IfcPositiveLengthMeasure
+Pset_ThermalLoadAggregate	IfcZone,IfcSpatialStructureElement,IfcSystem
+	TotalCoolingLoad	IfcPowerMeasure
+	TotalHeatingLoad	IfcPowerMeasure
+	LightingDiversity	IfcPositiveRatioMeasure
+	InfiltrationDiversitySummer	IfcPositiveRatioMeasure
+	InfiltrationDiversityWinter	IfcPositiveRatioMeasure
+	ApplianceDiversity	IfcPositiveRatioMeasure
+	LoadSafetyFactor	IfcPositiveRatioMeasure
+Pset_ThermalLoadDesignCriteria	IfcSpatialStructureElement,IfcSystem,IfcBuilding,IfcZone
+	OccupancyDiversity	IfcPositiveRatioMeasure
+	OutsideAirPerPerson	IfcVolumetricFlowRateMeasure
+	ReceptacleLoadIntensity	IfcReal
+	AppliancePercentLoadToRadiant	IfcPositiveRatioMeasure
+	LightingLoadIntensity	IfcReal
+	LightingPercentLoadToReturnAir	IfcPositiveRatioMeasure
+Pset_TransformerTypeCommon	IfcTransformerType
+	PrimaryVoltage	IfcElectricVoltageMeasure
+	SecondaryVoltage	IfcElectricVoltageMeasure
+	PrimaryCurrent	IfcElectricCurrentMeasure
+	SecondaryCurrent	IfcElectricCurrentMeasure
+	PrimaryFrequency	IfcFrequencyMeasure
+	SecondaryFrequency	IfcFrequencyMeasure
+	PrimaryApparentPower	IfcPowerMeasure
+	SecondaryApparentPower	IfcPowerMeasure
+	MaximumApparentPower	IfcPowerMeasure
+	SecondaryCurrentType	=AC|DC|NotKnown|Unset
+Pset_TransportElementCommon	IfcTransportElement
+	Reference	IfcIdentifier
+	FireExit	IfcBoolean
+Pset_TransportElementElevator	IfcTransportElement
+	ClearWidth	IfcPositiveLengthMeasure
+	ClearDepth	IfcPositiveLengthMeasure
+	ClearHeight	IfcPositiveLengthMeasure
+Pset_TubeBundleTypeCommon	IfcTubeBundleType
+	NumberOfRows	IfcInteger
+	StaggeredRowSpacing	IfcPositiveLengthMeasure
+	InLineRowSpacing	IfcPositiveLengthMeasure
+	NumberOfCircuits	IfcInteger
+	FoulingFactor	IfcThermalResistanceMeasure
+	ThermalConductivity	IfcThermalConductivityMeasure
+	Length	IfcPositiveLengthMeasure
+	Volume	IfcVolumeMeasure
+	NominalDiameter	IfcPositiveLengthMeasure
+	OutsideDiameter	IfcPositiveLengthMeasure
+	InsideDiameter	IfcPositiveLengthMeasure
+	HorizontalSpacing	IfcPositiveLengthMeasure
+	VerticalSpacing	IfcPositiveLengthMeasure
+	HasTurbulator	IfcBoolean
+Pset_TubeBundleTypeFinned	IfcTubeBundleType
+	Spacing	IfcPositiveLengthMeasure
+	Thickness	IfcPositiveLengthMeasure
+	ThermalConductivity	IfcThermalConductivityMeasure
+	Length	IfcPositiveLengthMeasure
+	Height	IfcPositiveLengthMeasure
+	Diameter	IfcPositiveLengthMeasure
+	FinCorrugatedType	IfcLabel
+	HasCoating	IfcBoolean
+Pset_UnitaryEquipmentTypeAirConditioningUnit	IfcUnitaryEquipmentType
+	SensibleCoolingCapacity	IfcPowerMeasure
+	LatentCoolingCapacity	IfcPowerMeasure
+	CoolingEfficiency	IfcPositiveRatioMeasure
+	HeatingCapacity	IfcPowerMeasure
+	HeatingEfficiency	IfcPositiveRatioMeasure
+	CondenserFlowrate	IfcVolumetricFlowRateMeasure
+	CondenserEnteringTemperature	IfcThermodynamicTemperatureMeasure
+	CondenserLeavingTemperature	IfcThermodynamicTemperatureMeasure
+	OutsideAirFlowrate	IfcVolumetricFlowRateMeasure
+Pset_UnitaryEquipmentTypeAirHandler	IfcUnitaryEquipmentType
+	AirHandlerConstruction	=MANUFACTUREDITEM|CONSTRUCTEDONSITE|OTHER|NOTKNOWN|UNSET
+	AirHandlerFanCoilArrangement	=BLOWTHROUGH|DRAWTHROUGH|OTHER|NOTKNOWN|UNSET
+	DualDeck	IfcBoolean
+Pset_ValveTypeAirRelease	IfcValveType
+	IsAutomatic	IfcBoolean
+Pset_ValveTypeCommon	IfcValveType
+	ValvePattern	=SINGLEPORT|ANGLED_2_PORT|STRAIGHT_2_PORT|STRAIGHT_3_PORT|CROSSOVER_4_PORT|OTHER|NOTKNOWN|UNSET
+	ValveOperation	=DROPWEIGHT|FLOAT|HYDRAULIC|LEVER|LOCKSHIELD|MOTORIZED|PNEUMATIC|SOLENOID|SPRING|THERMOSTATIC|WHEEL|OTHER|NOTKNOWN|UNSET
+	ValveMechanism	=BALL|BUTTERFLY|CONFIGUREDGATE|GLAND|GLOBE|LUBRICATEDPLUG|NEEDLE|PARALLELSLIDE|PLUG|WEDGEGATE|OTHER|NOTKNOWN|UNSET
+	Size	IfcPositiveLengthMeasure
+	TestPressure	IfcPressureMeasure
+	WorkingPressure	IfcPressureMeasure
+	FlowCoefficient	IfcReal
+	CloseOffRating	IfcPressureMeasure
+Pset_ValveTypeDrawOffCock	IfcValveType
+	HasHoseUnion	IfcBoolean
+Pset_ValveTypeFaucet	IfcValveType
+	FaucetType	=BIB|GLOBE|DIVERTER|DIVIDEDFLOWCOMBINATION|PILLAR|SINGLEOUTLETCOMBINATION|SPRAY|SPRAYMIXING|OTHER|NOTKNOWN|UNSET
+	FaucetOperation	=CERAMICDISC|LEVERHANDLE|NONCONCUSSIVESELFCLOSING|QUATERTURN|QUICKACTION|SCREWDOWN|SELFCLOSING|TIMEDSELFCLOSING|OTHER|NOTKNOWN|UNSET
+	FaucetFunction	=COLD|HOT|MIXED|OTHER|NOTKNOWN|UNSET
+	Finish	IfcText
+	FaucetTopDescription	IfcText
+Pset_ValveTypeFlushing	IfcValveType
+	FlushingRate	IfcVolumetricFlowRateMeasure
+	HasIntegralShutOffDevice	IfcBoolean
+	IsHighPressure	IfcBoolean
+Pset_ValveTypeGasTap	IfcValveType
+	HasHoseUnion	IfcBoolean
+Pset_ValveTypeIsolating	IfcValveType
+	IsNormallyOpen	IfcBoolean
+	IsolatingPurpose	=LANDING|LANDINGWITHPRESSUREREGULATION|OTHER|NOTKNOWN|UNSET
+Pset_ValveTypeMixing	IfcValveType
+	MixerControl	=MANUAL|PREDEFINED|THERMOSTATIC|OTHER|NOTKNOWN|UNSET
+	OutletConnectionSize	IfcPositiveLengthMeasure
+Pset_ValveTypePressureReducing	IfcValveType
+	UpstreamPressure	IfcPressureMeasure
+	DownstreamPressure	IfcPressureMeasure
+Pset_ValveTypePressureRelief	IfcValveType
+	ReliefPressure	IfcPressureMeasure
+Pset_VibrationIsolatorTypeCommon	IfcVibrationIsolatorType
+	VibrationTransmissibility	IfcPositiveRatioMeasure
+	IsolatorStaticDeflection	IfcLengthMeasure
+	IsolatorCompressibility	IfcRatioMeasure
+	Height	IfcPositiveLengthMeasure
+	MaximumSupportedWeight	IfcMassMeasure
+Pset_WallCommon	IfcWall,IfcWallStandardCase
+	Reference	IfcIdentifier
+	AcousticRating	IfcLabel
+	FireRating	IfcLabel
+	Combustible	IfcBoolean
+	SurfaceSpreadOfFlame	IfcLabel
+	ThermalTransmittance	IfcThermalTransmittanceMeasure
+	IsExternal	IfcBoolean
+	ExtendToStructure	IfcBoolean
+	LoadBearing	IfcBoolean
+	Compartmentation	IfcBoolean
+Pset_WasteTerminalTypeFloorTrap	IfcWasteTerminalType
+	NominalBodyLength	IfcPositiveLengthMeasure
+	NominalBodyWidth	IfcPositiveLengthMeasure
+	NominalBodyDepth	IfcPositiveLengthMeasure
+	IsForSullageWater	IfcBoolean
+	SpilloverLevel	IfcPositiveLengthMeasure
+	TrapType	=None|P_Trap|Q_Trap|S_Trap|Other|NotKnown|Unset
+	HasStrainer	IfcBoolean
+	OutletConnectionSize	IfcPositiveLengthMeasure
+	InletPatternType	=None|1|2|3|4|12|13|14|23|24|34|123|124|134|234|1234
+	InletConnectionSize	IfcPositiveLengthMeasure
+	CoverLength	IfcPositiveLengthMeasure
+	CoverWidth	IfcPositiveLengthMeasure
+Pset_WasteTerminalTypeFloorWaste	IfcWasteTerminalType
+	NominalBodyLength	IfcPositiveLengthMeasure
+	NominalBodyWidth	IfcPositiveLengthMeasure
+	NominalBodyDepth	IfcPositiveLengthMeasure
+	OutletConnectionSize	IfcPositiveLengthMeasure
+	CoverLength	IfcPositiveLengthMeasure
+	CoverWidth	IfcPositiveLengthMeasure
+Pset_WasteTerminalTypeGreaseInterceptor	IfcWasteTerminalType
+	NominalBodyLength	IfcPositiveLengthMeasure
+	NominalBodyWidth	IfcPositiveLengthMeasure
+	BodyDepth	IfcPositiveLengthMeasure
+	StrainerDiameter	IfcPositiveLengthMeasure
+	StrainerDepth	IfcPositiveLengthMeasure
+	InletConnectionSize	IfcPositiveLengthMeasure
+	OutletConnectionSize	IfcPositiveLengthMeasure
+	CoverLength	IfcPositiveLengthMeasure
+	CoverWidth	IfcPositiveLengthMeasure
+Pset_WasteTerminalTypeGullySump	IfcWasteTerminalType
+	NominalSumpLength	IfcPositiveLengthMeasure
+	NominalSumpWidth	IfcPositiveLengthMeasure
+	NominalSumpDepth	IfcPositiveLengthMeasure
+	GullyType	=Vertical|BackInlet|Other|NotKnown|Unset
+	TrapType	=None|P_Trap|Q_Trap|S_Trap|Other|NotKnown|Unset
+	OutletConnectionSize	IfcPositiveLengthMeasure
+	BackInletPatternType	=None|1|2|3|4|12|13|14|23|24|34|123|124|134|234|1234
+	InletConnectionSize	IfcPositiveLengthMeasure
+	CoverLength	IfcPositiveLengthMeasure
+	CoverWidth	IfcPositiveLengthMeasure
+Pset_WasteTerminalTypeGullyTrap	IfcWasteTerminalType
+	NominalBodyLength	IfcPositiveLengthMeasure
+	NominalBodyWidth	IfcPositiveLengthMeasure
+	NominalBodyDepth	IfcPositiveLengthMeasure
+	GullyType	=Vertical|BackInlet|Other|NotKnown|Unset
+	HasStrainer	IfcBoolean
+	TrapType	=None|P_Trap|Q_Trap|S_Trap|Other|NotKnown|Unset
+	OutletConnectionSize	IfcPositiveLengthMeasure
+	BackInletPatternType	=None|1|2|3|4|12|13|14|23|24|34|123|124|134|234|1234
+	InletConnectionSize	IfcPositiveLengthMeasure
+	CoverLength	IfcPositiveLengthMeasure
+	CoverWidth	IfcPositiveLengthMeasure
+Pset_WasteTerminalTypeOilInterceptor	IfcWasteTerminalType
+	NominalBodyLength	IfcPositiveLengthMeasure
+	NominalBodyWidth	IfcPositiveLengthMeasure
+	NominalBodyDepth	IfcPositiveLengthMeasure
+	InletConnectionSize	IfcPositiveLengthMeasure
+	OutletConnectionSize	IfcPositiveLengthMeasure
+	CoverLength	IfcPositiveLengthMeasure
+	CoverWidth	IfcPositiveLengthMeasure
+Pset_WasteTerminalTypePetrolInterceptor	IfcWasteTerminalType
+	NominalBodyLength	IfcPositiveLengthMeasure
+	NominalBodyWidth	IfcPositiveLengthMeasure
+	NominalBodyDepth	IfcPositiveLengthMeasure
+	InletConnectionSize	IfcPositiveLengthMeasure
+	OutletConnectionSize	IfcPositiveLengthMeasure
+	CoverLength	IfcPositiveLengthMeasure
+	CoverWidth	IfcPositiveLengthMeasure
+	VentilatingPipeSize	IfcPositiveLengthMeasure
+Pset_WasteTerminalTypeRoofDrain	IfcWasteTerminalType
+	NominalBodyLength	IfcPositiveLengthMeasure
+	NominalBodyWidth	IfcPositiveLengthMeasure
+	NominalBodyDepth	IfcPositiveLengthMeasure
+	OutletConnectionSize	IfcPositiveLengthMeasure
+	CoverLength	IfcPositiveLengthMeasure
+	CoverWidth	IfcPositiveLengthMeasure
+Pset_WasteTerminalTypeWasteDisposalUnit	IfcWasteTerminalType
+	DrainConnectionSize	IfcPositiveLengthMeasure
+	OutletConnectionSize	IfcPositiveLengthMeasure
+	NominalDepth	IfcPositiveLengthMeasure
+Pset_WasteTerminalTypeWasteTrap	IfcWasteTerminalType
+	WasteTrapType	=None|P_Trap|Q_Trap|S_Trap|Other|NotKnown|Unset
+	OutletConnectionSize	IfcPositiveLengthMeasure
+	InletConnectionSize	IfcPositiveLengthMeasure
+Pset_WindowCommon	IfcWindow
+	Reference	IfcIdentifier
+	FireRating	IfcLabel
+	AcousticRating	IfcLabel
+	SecurityRating	IfcLabel
+	IsExternal	IfcBoolean
+	Infiltration	IfcVolumetricFlowRateMeasure
+	ThermalTransmittance	IfcThermalTransmittanceMeasure
+	GlazingAreaFraction	IfcPositiveRatioMeasure
+	SmokeStop	IfcBoolean
+Pset_ZoneCommon	IfcZone
+	Reference	IfcIdentifier
+	Category	IfcLabel
+	GrossAreaPlanned	IfcAreaMeasure
+	NetAreaPlanned	IfcAreaMeasure
+	PubliclyAccessible	IfcBoolean
+	HandicapAccessible	IfcBoolean

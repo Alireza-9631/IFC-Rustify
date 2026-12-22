@@ -1,4 +1,4 @@
-//! Changing property values.
+//! Changing property values and adding properties.
 //!
 //! Property sets, and single properties inside them, are often shared by many elements. An edit
 //! must only affect the chosen ones, so a shared record is copied for them and left alone for the
@@ -6,7 +6,7 @@
 //! element's type is overridden on the element, as IFC prescribes: the type is not changed.
 
 use crate::edit::{Edit, SavePlan};
-use crate::model::{flags, Model, PropertySet};
+use crate::model::{flags, Model, Prop, PropertySet};
 use crate::query::bool_word;
 use crate::step::{ref_ids, Value};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -25,22 +25,149 @@ const QUANTITY_VALUES: &[&str] = &[
     "NumberValue",
 ];
 
-/// Where a property keeps its single value: (parameter, is a quantity). None if it does not have
-/// one value (lists, enumerations, tables, ...).
-fn value_slot(m: &Model, p: u32) -> Option<(usize, bool)> {
-    if m.type_name(p) == "IFCPROPERTYSINGLEVALUE" {
-        return m.attr_index(p, "NominalValue").map(|i| (i, false));
+#[derive(Clone, Copy, PartialEq)]
+enum Slot {
+    Plain,
+    Quantity,
+    /// An enumerated value: a list, used here when it holds one value at most.
+    Listed,
+}
+
+/// Where a property keeps its value. None if it does not have a single one (lists, tables, ...).
+fn value_slot(m: &Model, p: u32) -> Option<(usize, Slot)> {
+    match m.type_name(p) {
+        "IFCPROPERTYSINGLEVALUE" => m.attr_index(p, "NominalValue").map(|i| (i, Slot::Plain)),
+        "IFCPROPERTYENUMERATEDVALUE" => m
+            .attr_index(p, "EnumerationValues")
+            .map(|i| (i, Slot::Listed)),
+        _ => QUANTITY_VALUES
+            .iter()
+            .find_map(|n| m.attr_index(p, n))
+            .map(|i| (i, Slot::Quantity)),
     }
-    QUANTITY_VALUES
-        .iter()
-        .find_map(|n| m.attr_index(p, n))
-        .map(|i| (i, true))
 }
 
 /// The value of a property that has a single value (`Value::Null` when it is empty).
 pub fn single_value(m: &Model, p: u32) -> Option<Value> {
-    let (i, _) = value_slot(m, p)?;
-    m.params(p).ok()?.into_iter().nth(i)
+    let (i, slot) = value_slot(m, p)?;
+    let v = m.params(p).ok()?.into_iter().nth(i)?;
+    match (slot, v) {
+        (Slot::Listed, Value::List(l)) if l.len() < 2 => {
+            Some(l.into_iter().next().unwrap_or(Value::Null))
+        }
+        (Slot::Listed, Value::List(_)) => None,
+        (_, v) => Some(v),
+    }
+}
+
+/// The values an enumerated property may have, if the file says so.
+pub fn choices(m: &Model, p: u32) -> Option<Vec<String>> {
+    let e = m.attr(p, "EnumerationReference")?.as_ref_id()?;
+    let v = m.attr(m.idx_of(e)?, "EnumerationValues")?;
+    Some(v.as_list()?.iter().map(|x| x.display()).collect())
+}
+
+/// A property that is not in the file yet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewProp {
+    /// Class of the record, e.g. IFCPROPERTYSINGLEVALUE.
+    class: String,
+    pub value: Value,
+    /// The value as typed.
+    text: String,
+}
+
+impl NewProp {
+    /// `kind`: a value type (`IfcLabel`), choices (`=NEW|EXISTING`) or a quantity (`#Length`).
+    pub fn parse(kind: &str, text: &str) -> Result<NewProp, String> {
+        if text.trim().is_empty() {
+            return Err("enter a value".into());
+        }
+        let make = |class: &str, value| NewProp {
+            class: class.to_string(),
+            value,
+            text: text.to_string(),
+        };
+        if let Some(list) = kind.strip_prefix('=') {
+            let Some(v) = list
+                .split('|')
+                .find(|v| v.eq_ignore_ascii_case(text.trim()))
+            else {
+                return Err(format!("\"{text}\" is not one of the choices"));
+            };
+            let v = text_value("IFCLABEL", v);
+            return Ok(make("IFCPROPERTYENUMERATEDVALUE", v));
+        }
+        if let Some(q) = kind.strip_prefix('#') {
+            let old = match q {
+                "Count" => Value::Int(0),
+                _ => Value::Real(String::new()),
+            };
+            let class = format!("IFCQUANTITY{}", q.to_ascii_uppercase());
+            return Ok(make(&class, convert_inner("", &old, text)?));
+        }
+        let ty = kind.to_ascii_uppercase();
+        let old = match ty.as_str() {
+            "IFCLABEL" => return Ok(make("IFCPROPERTYSINGLEVALUE", text_value(&ty, text))),
+            "IFCTEXT" | "IFCIDENTIFIER" | "IFCDATE" | "IFCDATETIME" | "IFCTIME" | "IFCDURATION"
+            | "IFCURIREFERENCE" => Value::Str(String::new().into()),
+            "IFCBOOLEAN" | "IFCLOGICAL" => Value::Enum("T".into()),
+            "IFCINTEGER"
+            | "IFCPOSITIVEINTEGER"
+            | "IFCTIMESTAMP"
+            | "IFCCOUNTMEASURE"
+            | "IFCINTEGERCOUNTRATEMEASURE" => Value::Int(0),
+            t if t == "IFCREAL" || t.ends_with("MEASURE") => Value::Real(String::new()),
+            _ => return Err(format!("{kind} is not a known value type")),
+        };
+        let v = convert_inner(&ty, &old, text)?;
+        Ok(make(
+            "IFCPROPERTYSINGLEVALUE",
+            Value::Typed(ty, Box::new(v)),
+        ))
+    }
+
+    pub fn is_quantity(&self) -> bool {
+        self.class.starts_with("IFCQUANTITY")
+    }
+
+    /// The property after setting its value.
+    fn set(&self, text: Option<&str>, like: Option<&Value>) -> Result<NewProp, String> {
+        let value = match text {
+            None if self.is_quantity() => return Err("a quantity cannot be empty".into()),
+            None => Value::Null,
+            Some(t) => convert(&self.value, like, t)?,
+        };
+        Ok(NewProp {
+            value,
+            ..self.clone()
+        })
+    }
+
+    fn set_class(&self) -> &'static str {
+        if self.is_quantity() {
+            "IFCELEMENTQUANTITY"
+        } else {
+            "IFCPROPERTYSET"
+        }
+    }
+
+    fn params(&self, m: &Model, name: &str) -> Vec<Value> {
+        let e = m.schema.entity(&self.class);
+        let n = e.map_or(4, |e| m.schema.def(e).attrs.len());
+        let mut p = vec![Value::Null; n];
+        p[0] = Value::string(name);
+        match self.class.as_str() {
+            "IFCPROPERTYSINGLEVALUE" => p[2] = self.value.clone(),
+            "IFCPROPERTYENUMERATEDVALUE" => {
+                if self.value != Value::Null {
+                    p[2] = Value::List(vec![self.value.clone()]);
+                }
+            }
+            _ => p[3] = self.value.clone(),
+        }
+        p
+    }
 }
 
 /// `text` as a value of the same IFC type as `old`. An empty `old` has no type: then the type of
@@ -134,12 +261,22 @@ fn new_value(
     text: Option<&str>,
     like: Option<&Value>,
 ) -> Result<Option<Value>, String> {
-    let (i, quantity) = value_slot(m, p).ok_or("it does not hold a single value")?;
-    let old = m.params(p)?.into_iter().nth(i).unwrap_or(Value::Null);
+    let old = single_value(m, p).ok_or("it does not hold a single value")?;
+    let quantity = value_slot(m, p).is_some_and(|s| s.1 == Slot::Quantity);
     let new = match text {
         None if quantity => return Err("a quantity cannot be empty".into()),
         None => Value::Null,
-        Some(t) => convert(&old, like, t)?,
+        Some(t) => match choices(m, p) {
+            Some(c) => {
+                let v = c.iter().find(|v| v.eq_ignore_ascii_case(t.trim()));
+                convert(
+                    &old,
+                    like,
+                    v.ok_or(format!("\"{t}\" is not one of the choices"))?,
+                )?
+            }
+            None => convert(&old, like, t)?,
+        },
     };
     Ok((!same_value(&old, &new)).then_some(new))
 }
@@ -244,7 +381,8 @@ impl<'a> Lookup<'a> {
             .clone()
     }
 
-    fn find(&mut self, e: u32, pset: &str, name: &str, deleted: &[bool]) -> Found {
+    /// The element's own property sets, and its types.
+    fn own_and_types(&mut self, e: u32, deleted: &[bool]) -> (Vec<u32>, Vec<u32>) {
         let m = self.m;
         let mut own: Vec<u32> = Vec::new();
         let mut types: Vec<u32> = Vec::new();
@@ -270,6 +408,19 @@ impl<'a> Lookup<'a> {
         }
         own.sort_unstable();
         own.dedup();
+        (own, types)
+    }
+
+    /// The element's own set with this name and class.
+    fn own_set(&mut self, e: u32, pset: &str, class: &str, deleted: &[bool]) -> Option<u32> {
+        let (own, _) = self.own_and_types(e, deleted);
+        own.into_iter()
+            .find(|&d| self.m.type_name(d) == class && self.set(d).name == pset)
+    }
+
+    fn find(&mut self, e: u32, pset: &str, name: &str, deleted: &[bool]) -> Found {
+        let m = self.m;
+        let (own, types) = self.own_and_types(e, deleted);
         let mut hits = Vec::new();
         let mut named = None;
         for d in own {
@@ -332,75 +483,167 @@ impl Edit {
             like,
         }
     }
+
+    /// Gives `targets` the property `pset`.`name`. Elements that have it already keep its value
+    /// type and get the value.
+    pub fn add_prop(targets: Vec<u32>, pset: &str, name: &str, prop: NewProp) -> Edit {
+        Edit::AddProp {
+            targets,
+            pset: pset.trim().to_string(),
+            name: name.trim().to_string(),
+            prop,
+        }
+    }
+}
+
+/// What setting and adding a property have in common.
+#[derive(Clone, Copy)]
+struct Put<'e> {
+    targets: &'e [u32],
+    pset: &'e str,
+    name: &'e str,
+    text: Option<&'e str>,
+    like: Option<&'e Value>,
+    add: Option<&'e NewProp>,
+}
+
+fn put(e: &Edit) -> Option<Put<'_>> {
+    match e {
+        Edit::SetProp {
+            targets,
+            pset,
+            name,
+            value,
+            like,
+        } => Some(Put {
+            targets,
+            pset,
+            name,
+            text: value.as_deref(),
+            like: like.as_ref(),
+            add: None,
+        }),
+        Edit::AddProp {
+            targets,
+            pset,
+            name,
+            prop,
+        } => Some(Put {
+            targets,
+            pset,
+            name,
+            text: Some(&prop.text),
+            like: Some(&prop.value),
+            add: Some(prop),
+        }),
+        _ => None,
+    }
 }
 
 /// Property sets of one element as they will be after `edits`; changed values are marked.
 pub fn pending_property_sets(m: &Model, rec: u32, edits: &[Edit]) -> Vec<PropertySet> {
-    let mut sets = m.property_sets(rec);
-    // Values the element gets instead of its type's: (set, property).
-    let mut added: Vec<(usize, u32)> = Vec::new();
     let type_rec = m
         .referrers(rec)
         .iter()
         .filter(|&&r| m.type_name(r) == "IFCRELDEFINESBYTYPE")
         .filter_map(|&r| m.attr(r, "RelatingType")?.as_ref_id())
         .find_map(|id| m.idx_of(id).filter(|&t| t != rec));
-    for e in edits {
-        let Edit::SetProp {
-            targets,
-            pset,
-            name,
-            value,
-            like,
-        } = e
-        else {
-            continue;
+    let puts: Vec<Put> = edits.iter().filter_map(put).collect();
+    let has = |k: usize, r: u32| puts[k].targets.contains(&r);
+    after(m, rec, type_rec, m.property_sets(rec), &puts, &has)
+}
+
+/// `sets` after the edits. `has`: is a record a target of an edit?
+fn after(
+    m: &Model,
+    rec: u32,
+    type_rec: Option<u32>,
+    mut sets: Vec<PropertySet>,
+    puts: &[Put],
+    has: &dyn Fn(usize, u32) -> bool,
+) -> Vec<PropertySet> {
+    // Values the element gets instead of its type's: (set, property).
+    let mut added: Vec<(usize, u32)> = Vec::new();
+    // Changes the value of a property, if the text fits it.
+    let change = |p: &mut Prop, e: &Put| {
+        if let Some(n) = &p.new {
+            if let Ok(n) = n.set(e.text, e.like) {
+                p.value = n.value.display();
+                p.new = Some(n);
+            }
+        } else if let Ok(v) = new_value(m, p.rec, e.text, e.like) {
+            let old = || single_value(m, p.rec).map(|v| v.display());
+            p.edited = v.is_some();
+            p.value = v.map(|v| v.display()).or_else(old).unwrap_or_default();
+        }
+    };
+    let add = |sets: &mut Vec<PropertySet>, e: &Put, from_type: bool| {
+        let Some(n) = e.add else { return };
+        let class = m.schema.entity(n.set_class());
+        let class = class.map_or(n.set_class(), |c| &m.schema.def(c).name);
+        let p = Prop {
+            rec: crate::model::NONE,
+            name: e.name.to_string(),
+            value: n.value.display(),
+            edited: true,
+            new: Some(n.clone()),
         };
-        let new = |p: u32| -> Option<(String, bool)> {
-            let v = new_value(m, p, value.as_deref(), like.as_ref()).ok()?;
-            Some(match v {
-                Some(v) => (v.display(), true),
-                None => (single_value(m, p)?.display(), false),
-            })
-        };
-        if type_rec.is_some_and(|t| targets.contains(&t)) {
-            for s in sets.iter_mut().filter(|s| s.from_type && s.name == *pset) {
-                for p in s.props.iter_mut().filter(|p| p.name == *name) {
-                    if let Some((v, edited)) = new(p.rec) {
-                        (p.value, p.edited) = (v, edited);
-                    }
+        let at = sets
+            .iter_mut()
+            .find(|s| s.from_type == from_type && s.name == e.pset && s.class == class);
+        match at {
+            Some(s) => s.props.push(p),
+            None => sets.push(PropertySet {
+                rec: crate::model::NONE,
+                name: e.pset.to_string(),
+                class: class.to_string(),
+                from_type,
+                props: vec![p],
+            }),
+        }
+    };
+    for (k, e) in puts.iter().enumerate() {
+        // Changes the property wherever the element (or its type) has it.
+        let change_all = |sets: &mut Vec<PropertySet>, from_type: bool| {
+            let mut any = false;
+            for s in sets
+                .iter_mut()
+                .filter(|s| s.from_type == from_type && s.name == e.pset)
+            {
+                for p in s.props.iter_mut().filter(|p| p.name == e.name) {
+                    any = true;
+                    change(p, e);
                 }
             }
+            any
+        };
+        if type_rec.is_some_and(|t| has(k, t)) && !change_all(&mut sets, true) {
+            add(&mut sets, e, true);
         }
-        if !targets.contains(&rec) {
-            continue;
-        }
-        let mut own = false;
-        for s in sets.iter_mut().filter(|s| !s.from_type && s.name == *pset) {
-            for p in s.props.iter_mut().filter(|p| p.name == *name) {
-                own = true;
-                if let Some((v, edited)) = new(p.rec) {
-                    (p.value, p.edited) = (v, edited);
-                }
-            }
-        }
-        if own {
+        if !has(k, rec) || change_all(&mut sets, false) {
             continue;
         }
         // Inherited from the type: the element gets its own value.
         let found = sets
             .iter()
-            .filter(|s| s.from_type && s.name == *pset)
+            .filter(|s| s.from_type && s.name == e.pset)
             .find_map(|s| {
-                let p = s.props.iter().find(|p| p.name == *name)?;
+                let mut props = s.props.iter();
+                let p = props.find(|p| p.name == e.name && p.new.is_none())?;
                 Some((s.clone(), p.clone()))
             });
-        let Some((from, mut p)) = found else { continue };
-        let Some((v, _)) = new(p.rec) else { continue };
-        (p.value, p.edited) = (v, true);
+        let Some((from, mut p)) = found else {
+            add(&mut sets, e, false);
+            continue;
+        };
+        if new_value(m, p.rec, e.text, e.like).is_err() {
+            continue;
+        }
+        change(&mut p, e);
+        p.edited = true;
         let own = sets
             .iter()
-            .position(|s| !s.from_type && s.name == *pset && s.class == from.class);
+            .position(|s| !s.from_type && s.name == e.pset && s.class == from.class);
         added.push((own.unwrap_or(sets.len()), p.rec));
         match own {
             Some(i) => sets[i].props.push(p),
@@ -431,12 +674,126 @@ pub fn pending_property_sets(m: &Model, rec: u32, edits: &[Edit]) -> Vec<Propert
     sets
 }
 
+/// Values of a property after the edits, for the elements that edits of it reach: (own, from the
+/// type). None for `pset` or `name`: any. Names ignore case.
+pub(crate) fn pending_values(
+    m: &Model,
+    edits: &[Edit],
+    pset: Option<&str>,
+    name: Option<&str>,
+) -> FxHashMap<u32, (Vec<String>, Vec<String>)> {
+    let fits = |want: Option<&str>, n: &str| want.is_none_or(|w| w.eq_ignore_ascii_case(n));
+    let puts: Vec<Put> = edits
+        .iter()
+        .filter_map(put)
+        .filter(|e| fits(pset, e.pset) && fits(name, e.name))
+        .collect();
+    let targets: Vec<FxHashSet<u32>> = puts
+        .iter()
+        .map(|e| e.targets.iter().copied().collect())
+        .collect();
+    let mut reached: FxHashSet<u32> = targets.iter().flatten().copied().collect();
+    let types: Vec<u32> = reached
+        .iter()
+        .copied()
+        .filter(|&r| m.flags(r) & flags::TYPE_OBJECT != 0)
+        .collect();
+    for t in types {
+        for &r in m.referrers(t) {
+            if m.type_name(r) == "IFCRELDEFINESBYTYPE" {
+                reached.extend(idx_list(m, m.attr(r, "RelatedObjects").as_ref()));
+            }
+        }
+    }
+    // The matching properties of each set.
+    let mut cache: FxHashMap<u32, Rc<PropertySet>> = FxHashMap::default();
+    let mut look = Lookup::new(m);
+    let mut part = |look: &mut Lookup, d: u32, from_type: bool| -> Option<PropertySet> {
+        let s = cache
+            .entry(d)
+            .or_insert_with(|| {
+                let s = look.set(d);
+                let mut props = Vec::new();
+                if fits(pset, &s.name) {
+                    for (n, p) in s.props.iter().filter(|(n, _)| fits(name, n)) {
+                        let v = m.params(*p).map(|v| m.property_value_text(*p, &v));
+                        props.push(Prop {
+                            rec: *p,
+                            name: n.clone(),
+                            value: v.unwrap_or_default(),
+                            edited: false,
+                            new: None,
+                        });
+                    }
+                }
+                Rc::new(PropertySet {
+                    rec: d,
+                    name: s.name.clone(),
+                    class: m.class_name(m.recs[d as usize].ty).to_string(),
+                    from_type: false,
+                    props,
+                })
+            })
+            .clone();
+        (!s.props.is_empty()).then(|| PropertySet {
+            from_type,
+            ..(*s).clone()
+        })
+    };
+    let mut out = FxHashMap::default();
+    for e in reached {
+        let (own, types) = look.own_and_types(e, &[]);
+        let mut sets = Vec::new();
+        for d in own {
+            sets.extend(part(&mut look, d, false));
+        }
+        for &t in &types {
+            for &d in look.type_defs(t).iter() {
+                sets.extend(part(&mut look, d, true));
+            }
+        }
+        let has = |k: usize, r: u32| targets[k].contains(&r);
+        let sets = after(m, e, types.first().copied(), sets, &puts, &has);
+        let mut vals = (Vec::new(), Vec::new());
+        for s in sets {
+            let l = if s.from_type {
+                &mut vals.1
+            } else {
+                &mut vals.0
+            };
+            l.extend(s.props.into_iter().map(|p| p.value));
+        }
+        out.insert(e, vals);
+    }
+    out
+}
+
+/// Names of what the edits change (`Tag`, `Pset.Property`), per record.
+pub(crate) fn changed_names(edits: &[Edit]) -> FxHashMap<u32, Vec<String>> {
+    let mut out: FxHashMap<u32, Vec<String>> = FxHashMap::default();
+    for e in edits {
+        let (targets, name) = match (e, put(e)) {
+            (Edit::SetAttr { targets, attr, .. }, _) => (&targets[..], attr.clone()),
+            (_, Some(p)) => (p.targets, format!("{}.{}", p.pset, p.name)),
+            _ => continue,
+        };
+        for &t in targets {
+            let l = out.entry(t).or_default();
+            if !l.contains(&name) {
+                l.push(name.clone());
+            }
+        }
+    }
+    out
+}
+
 // ----- planning ------------------------------------------------------------------------------
 
 /// One change inside a property set.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct Change {
-    /// Property to replace, or to take as the model for an added one.
+    /// Property to replace, or to take as the model for an added one; from [`NEW`] on: a
+    /// property that is not in the file.
     prop: u32,
     /// Which edit gives the value.
     edit: u32,
@@ -452,6 +809,8 @@ enum At {
 
 /// References to new property records, until their final ids are known.
 const SLOT: u64 = 1 << 63;
+/// Numbers of new properties in a [`Change`].
+const NEW: u32 = 1 << 31;
 
 struct Build<'a, 'p> {
     m: &'a Model,
@@ -691,6 +1050,56 @@ impl Build<'_, '_> {
         Ok(())
     }
 
+    /// Gives elements a new property set, or quantity set.
+    fn new_set(
+        &mut self,
+        pset: &str,
+        class: &str,
+        changes: &[Change],
+        els: &[u32],
+    ) -> Result<(), String> {
+        let m = self.m;
+        // (IFC2X3 requires an owner history: that of the first element will do.)
+        let history = m.params(els[0])?.into_iter().nth(1).unwrap_or(Value::Null);
+        let list = Value::List(self.change_list(&[], changes, false));
+        let mut p = vec![
+            self.guids.next(),
+            history.clone(),
+            Value::string(pset),
+            Value::Null,
+        ];
+        if class == "IFCELEMENTQUANTITY" {
+            p.push(Value::Null);
+        }
+        p.push(list);
+        let i = self.add(class, p);
+        self.touched.push(At::Added(i));
+        let set = Value::Ref(self.plan.added[i].id);
+        let (types, objects): (Vec<u32>, Vec<u32>) = els
+            .iter()
+            .partition(|&&e| m.flags(e) & flags::TYPE_OBJECT != 0);
+        for t in types {
+            let ai = m.attr_index(t, "HasPropertySets").ok_or("bad type")?;
+            let v = self.params(At::Rec(t))?.get_mut(ai).ok_or("bad type")?;
+            match v {
+                Value::List(l) => l.push(set.clone()),
+                _ => *v = Value::List(vec![set.clone()]),
+            }
+        }
+        if !objects.is_empty() {
+            let rel = vec![
+                self.guids.next(),
+                history,
+                Value::Null,
+                Value::Null,
+                Value::List(objects.iter().map(|&e| Value::Ref(m.id(e))).collect()),
+                set,
+            ];
+            self.add("IFCRELDEFINESBYPROPERTIES", rel);
+        }
+        Ok(())
+    }
+
     /// Gives elements their own property set for values they had from their type.
     fn override_type(&mut self, d: u32, changes: &[Change], els: &[u32]) -> Result<(), String> {
         let m = self.m;
@@ -720,6 +1129,7 @@ pub(crate) fn apply(m: &Model, edits: &[Edit], plan: &mut SavePlan) -> Result<()
         key: u32,
         text: Option<&'e str>,
         like: Option<&'e Value>,
+        add: Option<&'e NewProp>,
         changed: usize,
         missing: usize,
         invalid: usize,
@@ -732,30 +1142,25 @@ pub(crate) fn apply(m: &Model, edits: &[Edit], plan: &mut SavePlan) -> Result<()
     let mut order: Vec<u32> = Vec::new();
     let mut todo: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
     // Equal edits share their new records.
-    let mut same: FxHashMap<(u32, Option<&str>, Option<String>), u32> = FxHashMap::default();
-    for e in edits {
-        let Edit::SetProp {
-            targets,
-            pset,
-            name,
-            value,
-            like,
-        } = e
-        else {
-            continue;
-        };
-        let key = *key_of.entry((pset, name)).or_insert_with(|| {
-            keys.push((pset, name));
+    type Same<'e> = (u32, Option<&'e str>, Option<String>, bool);
+    let mut same: FxHashMap<Same, u32> = FxHashMap::default();
+    for e in edits.iter().filter_map(put) {
+        let key = *key_of.entry((e.pset, e.name)).or_insert_with(|| {
+            keys.push((e.pset, e.name));
             keys.len() as u32 - 1
         });
-        let kind = like.as_ref().map(|l| format!("{l:?}"));
+        let kind = match e.add {
+            Some(n) => Some(format!("{n:?}")),
+            None => e.like.map(|l| format!("{l:?}")),
+        };
         let j = *same
-            .entry((key, value.as_deref(), kind))
+            .entry((key, e.text, kind, e.add.is_some()))
             .or_insert_with(|| {
                 jobs.push(Job {
                     key,
-                    text: value.as_deref(),
-                    like: like.as_ref(),
+                    text: e.text,
+                    like: e.like,
+                    add: e.add,
                     changed: 0,
                     missing: 0,
                     invalid: 0,
@@ -763,7 +1168,7 @@ pub(crate) fn apply(m: &Model, edits: &[Edit], plan: &mut SavePlan) -> Result<()
                 });
                 jobs.len() as u32 - 1
             });
-        for &t in targets {
+        for &t in e.targets {
             if plan.deleted[t as usize] {
                 continue;
             }
@@ -771,7 +1176,10 @@ pub(crate) fn apply(m: &Model, edits: &[Edit], plan: &mut SavePlan) -> Result<()
                 order.push(t);
                 Vec::new()
             });
-            l.retain(|&x| x != j);
+            // (The first time a property is added decides its value type.)
+            if e.add.is_none() {
+                l.retain(|&x| x != j);
+            }
             l.push(j);
         }
     }
@@ -784,11 +1192,17 @@ pub(crate) fn apply(m: &Model, edits: &[Edit], plan: &mut SavePlan) -> Result<()
     let mut values: FxHashMap<(u32, u32), Result<Option<Value>, String>> = FxHashMap::default();
     let mut by_set: FxHashMap<u32, FxHashMap<Vec<Change>, Vec<u32>>> = FxHashMap::default();
     let mut overrides: FxHashMap<(u32, Vec<Change>), Vec<u32>> = FxHashMap::default();
+    // New properties, and what a list of edits makes of a property that an element does not have:
+    // (new property, the edit that counts).
+    let mut news: Vec<(u32, NewProp)> = Vec::new();
+    let mut made: FxHashMap<Vec<u32>, Option<(u32, u32)>> = FxHashMap::default();
+    let mut fresh: FxHashMap<(&str, &str, Vec<Change>), Vec<u32>> = FxHashMap::default();
     for &e in &order {
         let list = &todo[&e];
         let mut done: Vec<u32> = Vec::new();
         let mut local: Vec<(u32, Change)> = Vec::new();
         let mut own_new: Vec<(u32, Change)> = Vec::new();
+        let mut added: Vec<(u32, u32)> = Vec::new();
         for &j in list.iter().rev() {
             let key = jobs[j as usize].key;
             if done.contains(&key) {
@@ -817,7 +1231,45 @@ pub(crate) fn apply(m: &Model, edits: &[Edit], plan: &mut SavePlan) -> Result<()
             };
             let (pset, name) = keys[key as usize];
             match look.find(e, pset, name, &plan.deleted) {
-                Found::Missing => jobs[j as usize].missing += 1,
+                Found::Missing => {
+                    let of_key = |j: &&u32| jobs[**j as usize].key == key;
+                    let l: Vec<u32> = list.iter().filter(of_key).copied().collect();
+                    let new = *made.entry(l).or_insert_with_key(|l| {
+                        let mut cur: Option<(NewProp, u32)> = None;
+                        for &j in l {
+                            let job = &mut jobs[j as usize];
+                            cur = match (cur, job.add) {
+                                (None, None) => None,
+                                (None, Some(n)) => Some((n.clone(), j)),
+                                (Some((c, was)), _) => match c.set(job.text, job.like) {
+                                    Ok(n) => Some((n, j)),
+                                    Err(why) => {
+                                        job.invalid += 1;
+                                        job.why = why;
+                                        Some((c, was))
+                                    }
+                                },
+                            };
+                        }
+                        let (n, j) = cur?;
+                        // Properties with the same name and value are written once.
+                        let same = |x: &(u32, NewProp)| {
+                            x.0 == key && x.1.class == n.class && x.1.value == n.value
+                        };
+                        let k = news.iter().position(same).unwrap_or_else(|| {
+                            news.push((key, n));
+                            news.len() - 1
+                        });
+                        Some((k as u32, j))
+                    });
+                    match new {
+                        Some((k, edit)) => {
+                            jobs[edit as usize].changed += 1;
+                            added.push((k, key));
+                        }
+                        None => jobs[j as usize].missing += 1,
+                    }
+                }
                 Found::Own(v) => {
                     let mut hit = None;
                     for (d, p) in v {
@@ -861,6 +1313,34 @@ pub(crate) fn apply(m: &Model, edits: &[Edit], plan: &mut SavePlan) -> Result<()
                     }
                 }
             }
+        }
+        // New properties go into the element's own set of that name, else into a new one.
+        let mut sets: Vec<(&str, &str, Vec<Change>)> = Vec::new();
+        for (k, key) in added {
+            let pset = keys[key as usize].0;
+            let class = news[k as usize].1.set_class();
+            let c = Change {
+                prop: NEW + k,
+                edit: 0,
+                add: true,
+            };
+            if let Some(d) = look.own_set(e, pset, class, &plan.deleted) {
+                local.push((d, c));
+                continue;
+            }
+            let same =
+                |d: u32, look: &mut Lookup| m.type_name(d) == class && look.set(d).name == pset;
+            if let Some(d) = own_new.iter().map(|x| x.0).find(|&d| same(d, &mut look)) {
+                own_new.push((d, c));
+            } else if let Some(s) = sets.iter_mut().find(|s| s.0 == pset && s.1 == class) {
+                s.2.push(c);
+            } else {
+                sets.push((pset, class, vec![c]));
+            }
+        }
+        for (pset, class, mut changes) in sets {
+            changes.sort_unstable();
+            fresh.entry((pset, class, changes)).or_default().push(e);
         }
         for (v, new) in [(&mut local, false), (&mut own_new, true)] {
             v.sort_unstable();
@@ -907,13 +1387,29 @@ pub(crate) fn apply(m: &Model, edits: &[Edit], plan: &mut SavePlan) -> Result<()
         b.override_type(d, &changes, &els)?;
     }
 
+    let mut fresh: Vec<_> = fresh.into_iter().collect();
+    fresh.sort_unstable();
+    for ((pset, class, changes), els) in fresh {
+        b.new_set(pset, class, &changes, &els)?;
+    }
+
     // 3. The properties: a property nobody uses any more is changed in place, others are copied.
     let mut ids = Vec::with_capacity(b.pool.len());
     let mut reused = FxHashSet::default();
     for (p, j) in std::mem::take(&mut b.pool) {
+        if p >= NEW {
+            let (key, n) = &news[(p - NEW) as usize];
+            let i = b.add(&n.class, n.params(m, keys[*key as usize].1));
+            ids.push(b.plan.added[i].id);
+            continue;
+        }
         let mut params = m.params(p)?;
-        if let (Some((i, _)), Some(Ok(Some(v)))) = (value_slot(m, p), values.remove(&(p, j))) {
-            params[i] = v;
+        if let (Some((i, slot)), Some(Ok(Some(v)))) = (value_slot(m, p), values.remove(&(p, j))) {
+            params[i] = match (slot, v) {
+                (Slot::Listed, Value::Null) => Value::Null,
+                (Slot::Listed, v) => Value::List(vec![v]),
+                (_, v) => v,
+            };
         }
         let used = m
             .referrers(p)

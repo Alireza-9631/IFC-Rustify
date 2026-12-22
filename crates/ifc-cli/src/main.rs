@@ -64,6 +64,11 @@ enum Cmd {
         #[arg(long, required_unless_present = "empty", conflicts_with = "empty")]
         #[arg(allow_hyphen_values = true)]
         value: Option<String>,
+        /// Add the property to elements that don't have it. Its type: text, integer, number,
+        /// boolean, length, area, volume, mass, angle or an IFC value type such as IfcLabel.
+        /// Without a type: that of the standard property, else text.
+        #[arg(long, num_args = 0..=1, default_missing_value = "auto", conflicts_with = "empty")]
+        add: Option<String>,
         /// Remove the value instead.
         #[arg(long)]
         empty: bool,
@@ -84,6 +89,7 @@ enum Cmd {
     ///   TAG <GlobalId> <new tag>
     ///   SET <GlobalId> <Attribute> <new text>
     ///   PROP <GlobalId> <Pset.Property> = <new value>
+    ///   ADD <GlobalId> <Pset.Property> = <value>   (also if the element does not have it)
     Edit {
         input: PathBuf,
         output: PathBuf,
@@ -136,13 +142,37 @@ fn find(m: &Model, conds: &[String]) -> Result<Vec<bool>, String> {
         .map(|s| ifc_core::query::Cond::parse(s))
         .collect::<Result<_, _>>()?;
     let t = Instant::now();
-    let hits = ifc_core::query::matches(m, &c, &|_| {});
+    let hits = ifc_core::query::matches(m, &c, &[], &|_| {});
     eprintln!(
         "Searched {} in {:.1}s",
         c.iter().map(|c| c.text()).collect::<Vec<_>>().join(" AND "),
         t.elapsed().as_secs_f32()
     );
     Ok(hits)
+}
+
+/// A property to add. `kind`: a type as the user writes it.
+fn new_prop(
+    m: &Model,
+    pset: &str,
+    name: &str,
+    kind: &str,
+    value: &str,
+) -> Result<ifc_core::NewProp, String> {
+    let kind = match kind.to_ascii_lowercase().as_str() {
+        "auto" => ifc_core::templates::kind_of(m, pset, name).unwrap_or("IfcLabel"),
+        "text" => "IfcLabel",
+        "integer" => "IfcInteger",
+        "number" => "IfcReal",
+        "boolean" => "IfcBoolean",
+        "length" => "IfcLengthMeasure",
+        "area" => "IfcAreaMeasure",
+        "volume" => "IfcVolumeMeasure",
+        "mass" => "IfcMassMeasure",
+        "angle" => "IfcPlaneAngleMeasure",
+        _ => kind,
+    };
+    ifc_core::NewProp::parse(kind, value)
 }
 
 /// Elements of the given classes, with the given GlobalIds, or matching all the conditions.
@@ -263,6 +293,7 @@ fn run(cli: Cli) -> Result<(), String> {
             output,
             prop,
             value,
+            add,
             empty: _,
             classes,
             guids,
@@ -272,7 +303,12 @@ fn run(cli: Cli) -> Result<(), String> {
             let (pset, name) = split_prop(&prop)?;
             let m = open(&input)?;
             let targets = select(&m, &classes, &guids, &conds)?;
-            let e = Edit::set_prop(&m, targets, pset, name, value.as_deref());
+            let e = match (add, value) {
+                (Some(kind), Some(v)) => {
+                    Edit::add_prop(targets, pset, name, new_prop(&m, pset, name, &kind, &v)?)
+                }
+                (_, v) => Edit::set_prop(&m, targets, pset, name, v.as_deref()),
+            };
             finish(&m, vec![e], &output, yes)?;
         }
         Cmd::Find {
@@ -346,9 +382,15 @@ fn run(cli: Cli) -> Result<(), String> {
                             value: Value::string(val),
                         });
                     }
-                    "PROP" => {
+                    "PROP" | "ADD" => {
                         let parsed = tail.split_once('=').ok_or("no \"=\"".to_string());
                         match parsed.and_then(|(p, v)| Ok((split_prop(p)?, v.trim()))) {
+                            Ok(((pset, name), v)) if cmd == "ADD" => {
+                                match new_prop(&m, pset, name, "auto", v) {
+                                    Ok(p) => edits.push(Edit::add_prop(vec![rec], pset, name, p)),
+                                    Err(e) => eprintln!("Line {}: {e}, skipped", ln + 1),
+                                }
+                            }
                             Ok(((pset, name), v)) => {
                                 edits.push(Edit::set_prop(&m, vec![rec], pset, name, Some(v)))
                             }

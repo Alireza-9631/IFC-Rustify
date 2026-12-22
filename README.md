@@ -56,11 +56,12 @@ Open a file with **Open…**, by dropping it on the window, or by passing it on 
   elements fully inside the box (hidden ones behind included); dragging to the left also selects
   visible elements the box touches. Hold Ctrl to add to the selection, Alt to remove.
 - **Find by data… (Ctrl+F):** combine conditions on Class, Name, Tag, ObjectType, Description,
-  GlobalId or any property, then **Select**, **Add to selection**, **Remove from selection** or
+  GlobalId, any property, or **Anything** (every attribute and property at once), then **Select**, **Add to selection**, **Remove from selection** or
   **Show only these** (filters the table and 3D view). Properties are written `Pset.Property`
   (`Pset_WallCommon.FireRating`), `*.Property` or just `Property` for any property set; the **…**
   button lists the properties in the model. Text comparisons ignore case; `>` and `<` compare
-  numbers; a type's property values count for its instances.
+  numbers; a type's property values count for its instances. Searches see unsaved changes, and
+  **Select unsaved changes** (or the field **Changed**) finds the elements you changed.
 - **Right-click a value** in the Properties panel to select (or show only) every element with the
   same value, a different value, or that has the property at all.
 - **Double-click a property** (or right-click, **Edit value…**) to change it on every
@@ -68,6 +69,11 @@ Open a file with **Open…**, by dropping it on the window, or by passing it on 
   without the property are skipped. Elements that share the property set but are not selected keep
   their value. A value that comes from the element's type is overridden on the element; the type
   does not change. Values marked "(edited)" are not saved yet.
+
+- **Add property…** gives every selected element a property: **Your own** (property set, name, type
+  and value), or one of the **Standard IFC** ones that buildingSMART defines for those elements in
+  the file's IFC version. To add it by class, name or any other data, select with **Find by data…**
+  first. Elements that have the property already get the new value.
 
 Deleting and editing only change the list of pending changes; the bottom bar shows how many
 records will be removed. Nothing is written until **Save as…**, which always writes a new file.
@@ -109,6 +115,9 @@ ifc-rustify-cli delete model.ifc out.ifc --where "Pset_Status.Phase = Demolish"
 # Set a property on elements (chosen with --class, --guid or --where)
 ifc-rustify-cli set model.ifc out.ifc --prop "Pset_Status.Phase" --value 2 --where "Name ~ HEA"
 
+# The same, and add the property to the elements that don't have it
+ifc-rustify-cli set model.ifc out.ifc --prop "My data.Zone" --value A --add text --class IfcBeam
+
 # Delete specific elements by GlobalId
 ifc-rustify-cli delete model.ifc out.ifc --guid 2O2Fr$t4X7Zf8NOew3FLOH --guid 1hOSvn6df7F8_7GcBWlRGQ
 
@@ -130,11 +139,12 @@ DELETE 2O2Fr$t4X7Zf8NOew3FLOH
 TAG    3cUkl32yn9qRSPvBJVyWX5 NEW-TAG-123
 SET    3cUkl32yn9qRSPvBJVyWX5 Name Kitchen table
 PROP   3cUkl32yn9qRSPvBJVyWX5 Pset_Status.Phase = 2
+ADD    3cUkl32yn9qRSPvBJVyWX5 My data.Zone = A
 ```
 
 Conditions are `Field Op Value`. Fields: `Class` (subtypes included), `Name`, `Tag`, `ObjectType`,
 `Description`, `GlobalId`, `LongName`, `PredefinedType`, or a property (`Pset.Property`,
-`*.Property`, `Property`). Operators: `=`, `!=`, `~` (contains), `!~`, `^=` (starts with), `>`,
+`*.Property`, `Property`), or `Anything`. Operators: `=`, `!=`, `~` (contains), `!~`, `^=` (starts with), `>`,
 `>=`, `<`, `<=`, `exists`, `missing`.
 
 Before writing, the tool shows how many records will be removed and asks for confirmation.
@@ -151,15 +161,17 @@ Add `-y` to skip the question.
 | Save | Streams the original file to a new one: untouched records are copied, deleted ones skipped, changed ones rewritten, new ones added at the end. |
 | Properties | A property set or property that only the chosen elements use is changed in place. One that others share is copied for the chosen elements, which move to the copy. |
 
-The schema tables in `crates/ifc-core/schema/` are generated from IfcOpenShell's schema
+The lists of standard property sets in `crates/ifc-core/src/psets/` are made with
+`tools/gen_psets.py`. The schema tables in `crates/ifc-core/schema/` are generated from IfcOpenShell's schema
 definitions with `tools/gen_schema.py`. That is a dev-only step; the app has no Python dependency.
 
 ## 3D geometry
 
 `ifc-core::geometry` turns IFC shapes into triangles on all CPU cores. Shared geometry
 (`IfcMappedItem`) is built once and drawn many times by the GPU. Coordinates are stored relative to
-a model origin, so georeferenced models keep their precision. The viewer derives shading from the
-screen instead of storing normals, which halves the GPU memory per vertex. Clicking renders element
+a model origin, so georeferenced models keep their precision. Triangles that meet at a small angle
+are shaded as one round surface; flat surfaces get their shading from the screen, so they need no
+normals and can share vertices. Clicking renders element
 ids to an off-screen buffer and reads back the pixel under the cursor.
 
 On a 2 GB test file (1 million elements, 11.5 million triangles) the geometry is ready about 2 s
@@ -170,7 +182,7 @@ including Tekla's cut and bolt-hole chains, half-space clipping, intersections a
 computed with a built-in BSP solid modeller (`ifc-core::csg`). Faces split by a cut are merged back
 afterwards, so a plate with a hole stays a few dozen triangles. A cut is about 0.1 ms; an operand
 with more than 20,000 triangles is shown uncut. Circles get more sides the larger they are (at most
-1 mm from the true circle), so large pipes look round and small bolts stay light.
+0.3 mm from the true circle), so large pipes look round and small bolts stay light.
 
 Not supported yet: advanced B-reps with curved (NURBS) surfaces are skipped.
 `ifc-rustify-cli geom` lists any shape types in your file that aren't supported yet.
@@ -202,7 +214,8 @@ cargo test --release
 - [x] Boolean cuts: openings, differences, half-space clipping, intersections, unions
 - [ ] Advanced B-reps (NURBS), IfcSectionedSolid, more curve types
 - [x] Box select, find and filter by class, attributes and property values
-- [x] Bulk property editing
+- [x] Bulk property editing, adding properties (own and standard ones)
+- [x] Transparency
 - [x] Section planes with filled cut surfaces
 - [x] Measuring distances
 - [ ] Rendering performance work for huge models

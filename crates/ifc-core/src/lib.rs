@@ -9,9 +9,10 @@ pub mod query;
 pub mod schema;
 pub mod section;
 pub mod step;
+pub mod templates;
 
 pub use edit::{plan, save_as, Edit, SavePlan};
 pub use model::{Model, Product, Prop, PropertySet, SpatialNode, NONE};
-pub use props::pending_property_sets;
+pub use props::{pending_property_sets, NewProp};
 pub use schema::Schema;
 pub use step::Value;

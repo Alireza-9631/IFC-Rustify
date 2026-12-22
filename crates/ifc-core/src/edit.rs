@@ -32,6 +32,13 @@ pub enum Edit {
         /// Gives the value type where the property is empty.
         like: Option<Value>,
     },
+    /// Give these elements a property (see [`Edit::add_prop`]).
+    AddProp {
+        targets: Vec<u32>,
+        pset: String,
+        name: String,
+        prop: crate::props::NewProp,
+    },
 }
 
 /// A new record.
