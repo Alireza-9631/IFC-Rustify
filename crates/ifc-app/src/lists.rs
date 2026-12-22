@@ -358,20 +358,8 @@ impl App {
         let grouped = !self.layout.by.is_empty();
         let ready = self.regroup();
         ui.horizontal_wrapped(|ui| {
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut self.doc.search)
-                    .hint_text("Search name, tag, GlobalId or class")
-                    .desired_width(260.0),
-            );
-            if r.changed() {
-                self.doc.filter_dirty = true;
-            }
-            if !self.doc.search.is_empty() && ui.small_button("x").clicked() {
-                self.doc.search.clear();
-                self.doc.filter_dirty = true;
-            }
             if ui
-                .button("Columns and groups…")
+                .button("Columns and totals…")
                 .on_hover_text(
                     "Choose what the table shows, group it by properties, and see totals",
                 )
@@ -379,46 +367,12 @@ impl App {
             {
                 self.layout.open = !self.layout.open;
             }
-            let idle = self.busy.is_none();
-            if ui
-                .add_enabled(idle, egui::Button::new("Export…"))
-                .on_hover_text("Save this table for Excel (.xlsx) or as CSV")
-                .clicked()
-            {
-                self.layout.want_export = true;
-            }
-            if ui
-                .add_enabled(idle, egui::Button::new("Import…"))
-                .on_hover_text(
-                    "Take over names, tags and properties that you changed in an exported table",
-                )
-                .clicked()
-            {
-                self.layout.want_import = true;
-            }
             ui.label(format!(
                 "{} shown · {} selected",
                 fmt_n(self.doc.filtered.len()),
                 fmt_n(self.doc.selected.len())
             ));
             self.totals(ui);
-            let mut clear = false;
-            if let Some((desc, _)) = &self.doc.data_filter {
-                ui.separator();
-                ui.label(
-                    egui::RichText::new(format!("Only: {desc}"))
-                        .color(egui::Color32::from_rgb(120, 180, 255)),
-                );
-                clear = ui
-                    .small_button("x")
-                    .on_hover_text("Remove this filter")
-                    .clicked();
-            }
-            if clear {
-                self.doc.data_filter = None;
-                self.doc.filter_dirty = true;
-                self.touch_3d();
-            }
         });
         ui.separator();
         if grouped && !ready {
@@ -438,6 +392,9 @@ impl App {
             Remove(usize),
         }
         let mut clicked: Option<(usize, u32)> = None;
+        // The row of a menu, and what was chosen in it.
+        let (mut about, mut act) = (None, None);
+        let phase = self.phase_field();
         let mut toggled: Option<u32> = None;
         let mut title: Option<Title> = None;
         let columns = &self.layout.columns;
@@ -574,11 +531,25 @@ impl App {
                             });
                         }
                     }
-                    if row.response().clicked() {
+                    let r = row.response();
+                    if r.clicked() {
                         clicked = Some((ri, pi));
                     }
+                    if r.secondary_clicked() {
+                        about = Some(pi);
+                    }
+                    r.context_menu(|ui| act = explore::act_menu(ui, true, phase.as_deref()));
                 });
             });
+        if let Some(p) = about {
+            if !self.doc.selected.contains(&p) {
+                self.doc.selected = [p].into();
+            }
+            self.doc.focus = Some(p);
+        }
+        if let Some(a) = act {
+            self.act(a);
+        }
         match title {
             Some(Title::Group(c)) => {
                 if !self.layout.by.contains(&c) {

@@ -1,0 +1,302 @@
+//! The first page, help, and the question before unsaved changes are lost.
+
+use super::*;
+
+/// What waits for an answer about unsaved changes.
+pub enum Leave {
+    Quit,
+    Open(PathBuf),
+}
+
+const RECENT: &str = "recent.txt";
+
+/// The files opened last, newest first.
+pub fn recent() -> Vec<PathBuf> {
+    let text = setting_path(RECENT).and_then(|p| std::fs::read_to_string(p).ok());
+    let text = text.unwrap_or_default();
+    text.lines().map(PathBuf::from).collect()
+}
+
+fn remember(list: &[PathBuf]) {
+    let Some(to) = setting_path(RECENT) else {
+        return;
+    };
+    let lines: Vec<String> = list.iter().map(|p| p.display().to_string()).collect();
+    let res = std::fs::create_dir_all(to.parent().unwrap_or(&to))
+        .and_then(|_| std::fs::write(&to, lines.join("\n")));
+    if let Err(e) = res {
+        log(&format!("could not save the list of recent files: {e}"));
+    }
+}
+
+fn file_name(p: &std::path::Path) -> String {
+    p.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+const TASKS: &[(&str, &str)] = &[
+    (
+        "Delete a kind of element (for example furniture)",
+        "On the left choose Organise by Class and “Selects it”. Click the class, then Delete on \
+         the right. Save as… writes a new file; your original never changes.",
+    ),
+    (
+        "See only one material, storey or phase",
+        "Choose Material, Structure or Phase on the left (More… has every property), and “Shows \
+         only it” or “Fades others”. Click a group; tick several to see them together. Then \
+         choose another property to narrow it down further.",
+    ),
+    (
+        "Get everything back",
+        "Click Show everything (left, or above the 3D view). The line above the 3D view tells \
+         what is filtered or hidden.",
+    ),
+    (
+        "Colour the model by a property",
+        "Organise by it and tick Colours. This is only for viewing. To change the colour in the \
+         file, select elements and click Colour….",
+    ),
+    (
+        "Find something",
+        "Type a name, tag or GlobalId in the search box on the left. Advanced search combines \
+         conditions, for example Length > 6000.",
+    ),
+    (
+        "Change a name, tag or property",
+        "Select one or more elements. On the right, type the new value and click Apply, or \
+         double-click a property.",
+    ),
+    (
+        "Change many values in Excel",
+        "Excel > Export the table… , change it in Excel, then Excel > Import changes….",
+    ),
+    (
+        "Measure or cut the model",
+        "Use Measure and Section above the 3D view. Click the button again to stop.",
+    ),
+    (
+        "Plan the build order",
+        "Tools > Build sequence. Select elements, click New step, and move the time slider.",
+    ),
+    (
+        "Undo a mistake",
+        "Ctrl+Z, as often as you need; Ctrl+Y does it again.",
+    ),
+];
+
+const KEYS: &[(&str, &str)] = &[
+    ("Drag", "Turn the view"),
+    ("Right-drag, or Shift+drag", "Move the view"),
+    ("Wheel", "Zoom"),
+    ("Click / Ctrl+click", "Select / select more"),
+    ("Right-click", "What you can do with an element"),
+    ("F", "Zoom to the selection, or to everything"),
+    ("H", "Hide the selected elements"),
+    ("I", "Show only the selected elements"),
+    ("T", "Fade everything but the selection"),
+    ("Shift+H", "Show everything"),
+    ("C", "Colour the selected elements"),
+    ("Del", "Delete the selected elements"),
+    ("Esc", "Deselect, or cancel"),
+    ("B", "Select with a box"),
+    ("M", "Measure"),
+    ("X", "Section"),
+    ("V", "Saved views"),
+    ("P", "Parallel view"),
+    ("Q", "Best shading"),
+    ("Ctrl+F", "Search"),
+    ("Ctrl+Shift+F", "Advanced search"),
+    ("Ctrl+A", "Select everything that is shown"),
+    ("Ctrl+Z / Ctrl+Y", "Undo / redo"),
+    ("Ctrl+O / Ctrl+S", "Open / save as"),
+    ("Ctrl+P", "Save a picture"),
+];
+
+impl Doc {
+    /// Are there changes that were not saved?
+    pub fn unsaved(&self) -> bool {
+        !self.edits.is_empty() && self.saved_generation != Some(self.generation)
+    }
+}
+
+impl App {
+    pub fn opened(&mut self, path: &std::path::Path) {
+        let path = std::path::absolute(path).unwrap_or(path.to_path_buf());
+        self.recent.retain(|p| *p != path);
+        self.recent.insert(0, path);
+        self.recent.truncate(8);
+        remember(&self.recent);
+    }
+
+    /// Opens a file instead of the open ones; asks first if changes would be lost.
+    pub fn replace_file(&mut self, path: PathBuf) {
+        if self.docs().iter().any(|d| d.unsaved()) {
+            self.leaving = Some(Leave::Open(path));
+        } else {
+            self.open_file(path);
+        }
+    }
+
+    /// Keeps the window open while there is something to lose.
+    pub fn watch_close(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.viewport().close_requested()) || self.quit {
+            return;
+        }
+        let writing = |b: &(String, f32)| b.0 == "Saving" || b.0 == "Merging";
+        if self.busy.as_ref().is_some_and(writing) {
+            self.status = "Still saving: please wait a moment.".into();
+        } else if self.docs().iter().any(|d| d.unsaved()) {
+            self.leaving = Some(Leave::Quit);
+        } else {
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+    }
+
+    pub fn leave_window(&mut self, ctx: &egui::Context) {
+        if self.leaving.is_none() {
+            return;
+        }
+        let docs = self.docs();
+        let files = docs.iter().filter(|d| d.unsaved());
+        let files: Vec<String> = files
+            .map(|d| format!("{}: {} change(s)", d.name(), fmt_n(d.changes())))
+            .collect();
+        let (mut save, mut go, mut stay) = (false, false, false);
+        let shown = egui::Modal::new(egui::Id::unique("unsaved")).show(ctx, |ui| {
+            ui.heading("Changes are not saved");
+            ui.add_space(4.0);
+            for f in &files {
+                ui.label(f);
+            }
+            ui.label("They are lost if you go on without saving.");
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                save = ui.button("Save as…").clicked();
+                go = ui.button("Go on without saving").clicked();
+                stay = ui.button("Cancel").clicked();
+            });
+        });
+        stay |= shown.should_close();
+        if save {
+            // The file with changes, if it is another one.
+            let key = self.docs().iter().find(|d| d.unsaved()).map(|d| d.key);
+            if let Some(k) = key.filter(|&k| k != self.doc.key) {
+                self.activate(k);
+            }
+            self.want_save = true;
+        }
+        if save || stay {
+            self.leaving = None;
+        } else if go {
+            match self.leaving.take() {
+                Some(Leave::Quit) => {
+                    self.quit = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Some(Leave::Open(p)) => self.open_file(p),
+                None => {}
+            }
+        }
+    }
+
+    pub fn recent_menu(&mut self, ui: &mut egui::Ui) {
+        let mut open = None;
+        for p in &self.recent {
+            if ui
+                .button(file_name(p))
+                .on_hover_text(p.display().to_string())
+                .clicked()
+            {
+                open = Some(p.clone());
+            }
+        }
+        if let Some(p) = open {
+            self.replace_file(p);
+        }
+    }
+
+    /// The page without a file.
+    pub fn start_page(&mut self, ui: &mut egui::Ui) {
+        let mut open = None;
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space((ui.available_height() * 0.12).max(10.0));
+                    ui.label(egui::RichText::new("IFC-Rustify").size(30.0).strong());
+                    ui.label("View and edit large IFC models");
+                    ui.add_space(20.0);
+                    if let Some((stage, f)) = &self.busy {
+                        let bar = egui::ProgressBar::new(*f).desired_width(360.0);
+                        ui.add(bar.text(format!("{stage}… {:.0}%", f * 100.0)));
+                        return;
+                    }
+                    let b = egui::RichText::new("Open an IFC file…").size(18.0);
+                    let b = egui::Button::new(b).min_size(egui::vec2(260.0, 46.0));
+                    if ui.add(b).clicked() {
+                        self.pick_and_open();
+                    }
+                    ui.add_space(4.0);
+                    ui.weak("or drop a file on this window");
+                    if !self.recent.is_empty() {
+                        ui.add_space(20.0);
+                        ui.strong("Opened before");
+                        for p in &self.recent {
+                            let r = ui.link(file_name(p));
+                            if r.on_hover_text(p.display().to_string()).clicked() {
+                                open = Some(p.clone());
+                            }
+                        }
+                    }
+                    ui.add_space(24.0);
+                    for t in [
+                        "Left: find elements and choose what is shown",
+                        "Middle: the model; right-click an element to see what you can do",
+                        "Right: data of the selected elements, to change or delete them",
+                        "Save as… writes a new file. Your original never changes.",
+                    ] {
+                        ui.weak(t);
+                    }
+                    ui.add_space(10.0);
+                    if ui.button("How do I…?").clicked() {
+                        self.help = true;
+                    }
+                });
+            });
+        if let Some(p) = open {
+            self.open_file(p);
+        }
+    }
+
+    pub fn help_window(&mut self, ctx: &egui::Context) {
+        let height = ctx.content_rect().height() - 160.0;
+        egui::Window::new("Help")
+            .open(&mut self.help)
+            .default_size([560.0, height.min(620.0)])
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.heading("How do I…");
+                    for (k, (task, how)) in TASKS.iter().enumerate() {
+                        egui::CollapsingHeader::new(*task)
+                            .default_open(k < 3)
+                            .show(ui, |ui| ui.label(*how));
+                    }
+                    ui.add_space(8.0);
+                    ui.heading("Mouse and keys");
+                    egui::Grid::new("keys").striped(true).show(ui, |ui| {
+                        for (key, what) in KEYS {
+                            ui.strong(*key);
+                            ui.label(*what);
+                            ui.end_row();
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.weak(format!("IFC-Rustify {}", env!("CARGO_PKG_VERSION")));
+                    ui.hyperlink("https://github.com/Alireza-9631/IFC-Rustify");
+                });
+            });
+    }
+}

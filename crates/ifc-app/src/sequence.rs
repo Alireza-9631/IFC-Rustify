@@ -442,8 +442,8 @@ impl App {
                             }),
                         )
                         .on_hover_text(
-                            "Select elements in 3D, in the table or with Find by data, then make \
-                             them a step",
+                            "Select elements in 3D, in the table or on the left (“Selects it”), \
+                             then make them a step",
                         )
                         .clicked()
                     {

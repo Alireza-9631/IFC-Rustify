@@ -524,6 +524,38 @@ pub fn values(m: &Model, field: &Field, edits: &[Edit]) -> Values {
     sort_values(texts)
 }
 
+/// The order people expect: numbers in the texts by size ("Level 2" before "Level 10"), and
+/// upper and lower case together.
+pub fn by_eye(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering::Equal;
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    // The digits that come next, without zeros in front.
+    let digits = |c: &mut std::iter::Peekable<std::str::Chars>| {
+        while c.next_if_eq(&'0').is_some() {}
+        let mut s = String::new();
+        while let Some(d) = c.next_if(|d| d.is_ascii_digit()) {
+            s.push(d);
+        }
+        s
+    };
+    loop {
+        let (Some(&p), Some(&q)) = (x.peek(), y.peek()) else {
+            return x.peek().is_some().cmp(&y.peek().is_some());
+        };
+        let order = if p.is_ascii_digit() && q.is_ascii_digit() {
+            let (m, n) = (digits(&mut x), digits(&mut y));
+            m.len().cmp(&n.len()).then(m.cmp(&n))
+        } else {
+            x.next();
+            y.next();
+            p.to_lowercase().cmp(q.to_lowercase())
+        };
+        if order != Equal {
+            return order;
+        }
+    }
+}
+
 /// Numbers the different values.
 pub(crate) fn sort_values(texts: Vec<Option<String>>) -> Values {
     let filled = |t: &Option<String>| {
@@ -538,7 +570,7 @@ pub(crate) fn sort_values(texts: Vec<Option<String>>) -> Values {
         (Some(x), Some(y)) => x.total_cmp(&y).then(a.cmp(b)),
         (Some(_), None) => std::cmp::Ordering::Less,
         (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => (a.to_lowercase(), a).cmp(&(b.to_lowercase(), b)),
+        (None, None) => by_eye(a, b).then_with(|| a.cmp(b)),
     });
     let at: FxHashMap<&str, u32> = sorted.iter().zip(0..).map(|(t, i)| (*t, i)).collect();
     let of = texts.par_iter();
@@ -926,5 +958,20 @@ mod tests {
         assert!(c("x ~ hea").test("HEA200"));
         assert!(c("x ^= hea").test("HEA200"));
         assert!(c("x != hea").test("HEB"));
+    }
+}
+
+#[cfg(test)]
+mod order {
+    #[test]
+    fn numbers_by_size() {
+        let mut l = [
+            "Zone 10", "zone 2", "Zone 1", "A", "Zone 1b", "Zone 01c", "Zone",
+        ];
+        l.sort_by(|a, b| super::by_eye(a, b));
+        let right = [
+            "A", "Zone", "Zone 1", "Zone 1b", "Zone 01c", "zone 2", "Zone 10",
+        ];
+        assert_eq!(l, right);
     }
 }

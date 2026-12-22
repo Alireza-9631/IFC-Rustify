@@ -13,13 +13,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 
 mod cull;
+mod explore;
 mod lists;
 mod post;
 mod sequence;
 mod smooth;
+mod start;
 mod tools;
 mod viewer;
 mod views;
+use explore::{Act, Mode};
 use viewer::{GpuScene, ViewEvent, Viewer};
 
 /// Diagnostic log in the temp folder (%TEMP%\\IFC-Rustify.log on Windows).
@@ -61,6 +64,7 @@ fn save_setting(name: &str, on: bool) {
     }
 }
 
+const NO_TABLE: &str = "no-table";
 const LIGHT_BACKGROUND: &str = "light-background";
 const SIMPLE_SHADING: &str = "simple-shading";
 
@@ -175,6 +179,8 @@ enum Msg {
     ),
     /// Elements for new steps of a file, the first day, and the days for each step.
     Steps(u64, Vec<ifc_core::split::Part>, i64, i64),
+    /// Something to tell.
+    Note(String),
     /// File, field, and the colours of its values per product.
     Colors(u64, String, Vec<u32>),
 }
@@ -462,17 +468,6 @@ impl ClipBox {
     }
 }
 
-/// The different values of a field, to choose elements by.
-struct ValueList {
-    field: String,
-    /// State of the edits it was made for.
-    generation: u64,
-    data: ifc_core::query::Values,
-    /// Elements that have each value; the last one: that have none.
-    counts: Vec<usize>,
-    ticked: HashSet<usize>,
-}
-
 /// A different colour for each value, similar in brightness.
 fn value_color(k: usize) -> u32 {
     let hue = (k as f32 * 0.618_034 + 0.58).fract();
@@ -506,10 +501,13 @@ struct Look {
     /// Everything but the selected elements faintly.
     fade: bool,
     file_colors: bool,
-    /// Only the elements in the table.
-    filters: bool,
+    /// The elements that are not in the table are see-through instead of hidden.
+    fade_rest: bool,
     spaces: bool,
 }
+
+/// See [`Doc::batches`].
+type Batch = (usize, usize, String);
 
 /// One open file, with its pending edits, filters and selection.
 #[derive(Default)]
@@ -521,7 +519,11 @@ struct Doc {
     // Pending edits.
     edits: Vec<Edit>,
     /// Edits that belong together: the first one, how many, and what they are.
-    batches: Vec<(usize, usize, String)>,
+    batches: Vec<Batch>,
+    /// Edits that were undone, last one at the end.
+    redo: Vec<(Vec<Edit>, Option<Batch>)>,
+    /// State of the edits that is saved.
+    saved_generation: Option<u64>,
     /// Changes with every edit; different in every file.
     generation: u64,
     plan: Option<(u64, Arc<SavePlan>)>,
@@ -530,15 +532,14 @@ struct Doc {
 
     // Filters.
     search: String,
-    class_filter: HashSet<u16>,
     node_filter: Option<u32>,
     class_counts: Vec<(u16, usize)>,
     /// Elements per spatial node (including descendants), without deleted ones.
     node_counts: Vec<u32>,
     filtered: Vec<u32>,
     filter_dirty: bool,
-    /// Table filter from a search: description and match per product.
-    data_filter: Option<(String, Arc<Vec<bool>>)>,
+    /// The left panel, with its filters.
+    explore: explore::Explore,
     rows: lists::Rows,
     /// Property names in the model (`Pset.Property`), for suggestions.
     find_names: Option<Vec<String>>,
@@ -568,8 +569,6 @@ struct Doc {
     marks: Option<Arc<Vec<u32>>>,
     /// Elements that are hidden otherwise stay hidden whatever their mark is.
     marks_filtered: bool,
-    /// The values listed in the Find window.
-    values: Option<ValueList>,
     state_sig: (u64, u64),
     /// Last colours and visibility sent to the viewer, per product.
     state_3d: Vec<u32>,
@@ -611,11 +610,9 @@ impl Doc {
             .as_ref()
             .filter(|(g, _)| *g == self.generation)
             .map(|(_, p)| p.as_ref());
-        let mut in_filter = vec![!look.filters; m.products.len()];
-        if look.filters {
-            for &i in &self.filtered {
-                in_filter[i as usize] = true;
-            }
+        let mut in_filter = vec![false; m.products.len()];
+        for &i in &self.filtered {
+            in_filter[i as usize] = true;
         }
         let state: Vec<u32> = (0..m.products.len())
             .into_par_iter()
@@ -639,7 +636,8 @@ impl Doc {
                         .unwrap_or(0xaaaaaa)
                 });
                 let space = m.type_name(p.rec).starts_with("IFCSPACE");
-                let hide = !in_filter[i]
+                let out = !in_filter[i];
+                let hide = (out && !look.fade_rest)
                     || hidden(&self.user_deleted, plan, p.rec)
                     || (space && !look.spaces)
                     || self.hidden_3d.contains(&(i as u32))
@@ -665,6 +663,7 @@ impl Doc {
                     s = s & (viewer::FADED - 1) | viewer::SELECTED;
                 } else if mark == Some(ifc_core::geometry::NO_COLOR)
                     || (look.fade && mark.is_none())
+                    || (out && (mark.is_none() || self.marks_filtered))
                 {
                     s = s & (viewer::FADED - 1) | viewer::FADED;
                 }
@@ -713,9 +712,14 @@ struct App {
     edit_value: String,
     prop_dialog: Option<PropDialog>,
     add_dialog: Option<AddDialog>,
-    guid_dialog: bool,
-    guid_text: String,
-    about: bool,
+    help: bool,
+    /// Files opened before.
+    recent: Vec<PathBuf>,
+    /// Waits for an answer: there are unsaved changes.
+    leaving: Option<start::Leave>,
+    quit: bool,
+    /// File and state of its edits that is being written.
+    saving: Option<(u64, u64)>,
     /// Dialogs are opened at the end of the frame, attached to the main window.
     want_save: bool,
     want_open: bool,
@@ -749,17 +753,18 @@ struct App {
     find_open: bool,
     find_rows: Vec<FindRow>,
     find_in_shown: bool,
-    /// The Find window lists values instead of conditions.
-    find_values: bool,
-    /// Attribute or property whose values are listed, and the text that they must contain.
-    value_field: String,
-    value_search: String,
+    /// What a click in the left panel does.
+    mode: Mode,
+    /// What the filters take out is see-through instead of hidden.
+    fade_rest: bool,
+    /// The search box gets the keyboard.
+    focus_search: bool,
 
     // 3D view.
     viewer: Option<Viewer>,
     show_3d: bool,
+    show_table: bool,
     show_spaces: bool,
-    filters_3d: bool,
     /// Show everything but the selection faintly.
     fade_others: bool,
     sections: Sections,
@@ -778,15 +783,17 @@ impl App {
             others: Vec::new(),
             counter: 0,
             busy: None,
-            status: "Open an IFC file to start (Ctrl+O), or drop one on this window.".into(),
+            status: "Ready.".into(),
             show_types: false,
             edit_attr: "Tag".into(),
             edit_value: String::new(),
             prop_dialog: None,
             add_dialog: None,
-            guid_dialog: false,
-            guid_text: String::new(),
-            about: false,
+            help: false,
+            recent: start::recent(),
+            leaving: None,
+            quit: false,
+            saving: None,
             want_save: false,
             want_open: false,
             adding: false,
@@ -815,13 +822,13 @@ impl App {
                 value: String::new(),
             }],
             find_in_shown: true,
-            find_values: false,
-            value_field: "Class".into(),
-            value_search: String::new(),
+            mode: Mode::Only,
+            fade_rest: false,
+            focus_search: false,
             viewer: None,
             show_3d: true,
+            show_table: !setting(NO_TABLE),
             show_spaces: false,
-            filters_3d: true,
             fade_others: false,
             sections: Sections::default(),
             use_file_colors: true,
@@ -954,6 +961,7 @@ impl App {
         self.doc.new_colors = ifc_core::color::new_colors(&self.doc.edits)
             .into_iter()
             .collect();
+        self.doc.redo.clear();
         self.doc.filter_dirty = true;
         self.doc.edit_for = None;
         self.doc.focus_psets = None;
@@ -1007,7 +1015,7 @@ impl App {
         let look = Look {
             fade: self.fade_others && !self.doc.selected.is_empty(),
             file_colors: self.use_file_colors,
-            filters: self.filters_3d,
+            fade_rest: self.fade_rest,
             spaces: self.show_spaces,
         };
         for d in std::iter::once(&mut self.doc).chain(&mut self.others) {
@@ -1272,118 +1280,15 @@ impl App {
     fn view_3d(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             if ui
-                .button("Fit")
+                .button("Zoom to fit")
                 .on_hover_text("Zoom to the selection, or to everything (F)")
                 .clicked()
             {
                 self.fit_3d();
             }
-            if ui
-                .add_enabled(!self.doc.selected.is_empty(), egui::Button::new("Hide"))
-                .on_hover_text("Hide selected (H)")
-                .clicked()
-            {
-                self.hide_selected();
-            }
-            if ui
-                .add_enabled(!self.doc.selected.is_empty(), egui::Button::new("Isolate"))
-                .on_hover_text("Show only the selected elements (I)")
-                .clicked()
-            {
-                self.isolate_selected();
-            }
-            if ui
-                .add_enabled(!self.doc.selected.is_empty(), egui::Button::new("Colour…"))
-                .on_hover_text("Give the selected elements another colour (C)")
-                .clicked()
-            {
-                self.color_dialog = Some(self.last_color);
-            }
-            let any_hidden = !self.doc.hidden_3d.is_empty() || self.doc.isolate_3d.is_some();
-            if ui
-                .add_enabled(any_hidden, egui::Button::new("Show all"))
-                .on_hover_text("Undo hide and isolate (Shift+H)")
-                .clicked()
-            {
-                self.show_all_3d();
-            }
-            ui.separator();
-            if ui.checkbox(&mut self.show_spaces, "Spaces").changed() {
-                self.touch_3d();
-            }
-            if ui
-                .checkbox(&mut self.use_file_colors, "File colours")
-                .on_hover_text(
-                    "Colours from the file (styles of the shapes or their materials). \
-                     Off: colour by class.",
-                )
-                .changed()
-            {
-                self.touch_3d();
-            }
-            if let Some((field, _)) = &self.doc.value_colors {
-                let text = format!("Coloured by {field}  x");
-                if ui
-                    .button(text)
-                    .on_hover_text("Back to the normal colours")
-                    .clicked()
-                {
-                    self.doc.value_colors = None;
-                    self.touch_3d();
-                }
-            }
-            if ui
-                .checkbox(&mut self.fade_others, "Fade others")
-                .on_hover_text("Make everything but the selected elements see-through (T)")
-                .changed()
-            {
-                self.touch_3d();
-            }
-            if ui
-                .checkbox(&mut self.filters_3d, "Filters apply to 3D")
-                .on_hover_text(
-                    "Show only the elements listed in the table (storey, class and search filters)",
-                )
-                .changed()
-            {
-                self.touch_3d();
-            }
-            if let Some(v) = self.viewer.as_mut() {
-                let mut light = v.light_background();
-                if ui
-                    .checkbox(&mut light, "Light background")
-                    .on_hover_text("White background in the 3D view (off: dark)")
-                    .changed()
-                {
-                    v.set_light_background(light);
-                    save_setting(LIGHT_BACKGROUND, light);
-                }
-                let mut best = v.quality();
-                if ui
-                    .checkbox(&mut best, "Best shading")
-                    .on_hover_text(
-                        "Better light, soft shadows and edge lines (Q). \
-                         Off: simple shading, for slow graphics cards.",
-                    )
-                    .changed()
-                {
-                    v.set_quality(best);
-                    save_setting(SIMPLE_SHADING, !best);
-                }
-                let mut parallel = v.parallel();
-                if ui
-                    .checkbox(&mut parallel, "Parallel")
-                    .on_hover_text(
-                        "Parallel projection, as in drawings: things don't get smaller further \
-                         away. Off: perspective (P)",
-                    )
-                    .changed()
-                {
-                    v.set_parallel(parallel);
-                }
-            }
-            ui.toggle_value(&mut self.views.open, "Views…")
-                .on_hover_text("Save this view, or go back to a saved one (V)");
+            self.view_menu(ui);
+            ui.toggle_value(&mut self.views.open, "Saved views")
+                .on_hover_text("Keep this view, or go back to one you kept (V)");
             if ui
                 .button("Picture…")
                 .on_hover_text("Save this 3D view as a picture in high resolution (Ctrl+P)")
@@ -1400,7 +1305,7 @@ impl App {
             }
             if let Some(v) = self.viewer.as_mut() {
                 ui.separator();
-                ui.toggle_value(&mut v.box_mode, "Box select")
+                ui.toggle_value(&mut v.box_mode, "Select box")
                     .on_hover_text(
                         "Drag a box to select (B).\n\
                          Left to right: elements fully inside.\n\
@@ -1444,7 +1349,7 @@ impl App {
             } else if self.viewer.as_ref().is_some_and(|v| v.box_mode) {
                 "Drag right: fully inside · Drag left: touching · Ctrl: add · Alt: remove · Right-drag: pan"
             } else {
-                "Drag: orbit · Right/Shift+drag: pan · Wheel: zoom · Click: select"
+                "Drag: turn · Right-drag: move · Wheel: zoom · Click: select · Right-click: menu"
             };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(hint).weak()).truncate());
@@ -1454,6 +1359,7 @@ impl App {
             self.section_bar(ui);
         }
         self.measure_bar(ui);
+        self.filter_bar(ui);
         let Some(v) = self.viewer.as_mut() else {
             return;
         };
@@ -1469,6 +1375,7 @@ impl App {
         }
         v.set_planes(planes);
         let event = v.ui(ui);
+        let area = v.area.take();
         if let (true, Some(ViewEvent::Picked { product, at, .. })) =
             (self.sections.pick_face, &event)
         {
@@ -1526,7 +1433,85 @@ impl App {
                 }
                 None => {}
             }
+        } else if let Some(ViewEvent::Menu { product }) = event {
+            // The menu is about the element under the cursor, or the selection it is part of.
+            if let Some((key, pi)) = product {
+                self.activate(key);
+                if !self.doc.selected.contains(&pi) {
+                    self.doc.selected = [pi].into();
+                }
+                self.doc.focus = Some(pi);
+                self.scroll_to(pi);
+            }
         }
+        let any = !self.doc.selected.is_empty();
+        let phase = self.phase_field();
+        let mut act = None;
+        if let Some(r) = area {
+            r.context_menu(|ui| act = explore::act_menu(ui, any, phase.as_deref()));
+        }
+        if let Some(a) = act {
+            self.act(a);
+        }
+    }
+
+    /// How the 3D view looks.
+    fn view_menu(&mut self, ui: &mut egui::Ui) {
+        use egui::containers::menu::{MenuButton, MenuConfig};
+        let stay = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        MenuButton::new("View").config(stay).ui(ui, |ui| {
+            ui.set_min_width(230.0);
+            let mut touch = false;
+            if let Some(v) = self.viewer.as_mut() {
+                let mut light = v.light_background();
+                if ui.checkbox(&mut light, "Light background").changed() {
+                    v.set_light_background(light);
+                    save_setting(LIGHT_BACKGROUND, light);
+                }
+                let mut best = v.quality();
+                if ui
+                    .checkbox(&mut best, "Best shading (Q)")
+                    .on_hover_text("Soft shadows and edge lines. Turn off for slow graphics cards")
+                    .changed()
+                {
+                    v.set_quality(best);
+                    save_setting(SIMPLE_SHADING, !best);
+                }
+                let mut parallel = v.parallel();
+                if ui
+                    .checkbox(&mut parallel, "Parallel, as in drawings (P)")
+                    .on_hover_text("Things don't get smaller further away")
+                    .changed()
+                {
+                    v.set_parallel(parallel);
+                }
+            }
+            ui.separator();
+            touch |= ui
+                .checkbox(&mut self.use_file_colors, "Colours from the file")
+                .on_hover_text("Off: a colour for each class")
+                .changed();
+            touch |= ui
+                .checkbox(&mut self.fade_others, "Fade all but the selection (T)")
+                .changed();
+            touch |= ui
+                .checkbox(&mut self.show_spaces, "Show rooms (spaces)")
+                .changed();
+            ui.separator();
+            if ui.checkbox(&mut self.show_table, "Table").changed() {
+                save_setting(NO_TABLE, !self.show_table);
+            }
+            if ui
+                .checkbox(&mut self.show_types, "Also list type objects")
+                .on_hover_text("IFC types, which have no place in the building themselves")
+                .changed()
+            {
+                self.doc.filter_dirty = true;
+            }
+            if touch {
+                self.touch_3d();
+            }
+        });
     }
 
     fn save(&mut self, frame: &eframe::Frame) {
@@ -1558,6 +1543,7 @@ impl App {
         if path.extension().is_none() {
             path.set_extension("ifc");
         }
+        self.saving = Some((self.doc.key, self.doc.generation));
         log(&format!("save: chosen {}", path.display()));
         let plan = self
             .doc
@@ -1629,6 +1615,7 @@ impl App {
                                 fmt_n(m.products.len()),
                                 m.schema_id
                             );
+                            self.opened(&path);
                             let m = Arc::new(m);
                             if self.adding {
                                 let new = Doc::new(self.number());
@@ -1648,7 +1635,10 @@ impl App {
                             self.doc.filter_dirty = true;
                             self.start_geometry(m);
                         }
-                        Err(e) => self.status = format!("Could not open {}: {e}", path.display()),
+                        Err(e) => {
+                            self.status = format!("Could not open {}.", path.display());
+                            self.error = Some(format!("{}\n{e}", self.status));
+                        }
                     }
                 }
                 Msg::Planned(gen, res) => {
@@ -1679,10 +1669,11 @@ impl App {
                     }
                 }
                 Msg::Values(key, generation, field, data) => {
+                    self.values_ready(key, generation, field, data)
+                }
+                Msg::Note(text) => {
                     self.busy = None;
-                    if key == self.doc.key {
-                        self.values_ready(generation, field, data);
-                    }
+                    self.status = text;
                 }
                 Msg::Cells(key, generation, cells) => self.cells_ready(key, generation, cells),
                 Msg::Exported(res) => {
@@ -1772,6 +1763,11 @@ impl App {
                     self.busy = None;
                     self.status = match res {
                         Ok((path, size, s)) => {
+                            if let Some((key, generation)) = self.saving.take() {
+                                if let Some(d) = self.doc_mut(key) {
+                                    d.saved_generation = Some(generation);
+                                }
+                            }
                             self.copy_views(&path);
                             let title = "The edited model was saved to:";
                             self.saved = Some((path, size, Vec::new(), title));
@@ -1814,13 +1810,15 @@ impl App {
             return;
         };
         let q = self.doc.search.trim().to_lowercase();
+        let guids = explore::only_guids(&self.doc.search);
+        let filters = self.mode != Mode::Select;
         let (deleted, plan, overrides) = (
             &self.doc.user_deleted,
             self.current_plan(),
             &self.doc.overrides,
         );
-        let (show_types, node_filter) = (self.show_types, self.doc.node_filter);
-        let data_filter = self.doc.data_filter.as_ref().map(|(_, f)| f.clone());
+        let (show_types, node_filter) = (self.show_types, self.doc.node_filter.filter(|_| filters));
+        let facets = &self.doc.explore.facets;
         let visible: Vec<u32> = (0..m.products.len() as u32)
             .into_par_iter()
             .filter(|&i| {
@@ -1828,20 +1826,18 @@ impl App {
                 if hidden(deleted, plan, p.rec) {
                     return false;
                 }
-                if data_filter.as_ref().is_some_and(|d| !d[i as usize]) {
+                if facets.iter().any(|f| !f.hit[i as usize]) {
                     return false;
                 }
                 let f = m.flags(p.rec);
                 if !show_types && f & flags::TYPE_OBJECT != 0 {
                     return false;
                 }
-                if let Some(n) = node_filter {
-                    let own = m.spatial_of.get(&p.rec).copied();
-                    let inside = (p.container != NONE && m.node_within(p.container, n))
-                        || own.is_some_and(|o| o != n && m.node_within(o, n));
-                    if !inside {
-                        return false;
-                    }
+                if node_filter.is_some_and(|n| !explore::in_node(&m, i, n)) {
+                    return false;
+                }
+                if let Some(l) = &guids {
+                    return l.contains(&*p.guid);
                 }
                 if !q.is_empty() {
                     let hit = |s: &str| s.to_lowercase().contains(&q);
@@ -1879,25 +1875,22 @@ impl App {
             *counts.entry(m.products[i as usize].class).or_default() += 1;
         }
         let mut cc: Vec<(u16, usize)> = counts.into_iter().collect();
-        for &c in &self.doc.class_filter {
-            if !cc.iter().any(|(k, _)| *k == c) {
-                cc.push((c, 0));
-            }
-        }
         cc.sort_by(|a, b| m.class_name(a.0).cmp(m.class_name(b.0)));
         self.doc.class_counts = cc;
-        self.doc.filtered = if self.doc.class_filter.is_empty() {
-            visible
-        } else {
-            visible
-                .into_iter()
-                .filter(|&i| {
-                    self.doc
-                        .class_filter
-                        .contains(&m.products[i as usize].class)
-                })
-                .collect()
-        };
+        let e = &mut self.doc.explore;
+        e.rows_dirty = true;
+        self.doc.filtered = visible.clone();
+        if let Some(l) = &mut e.list {
+            l.counts = vec![0; l.data.texts.len() + 1];
+            for &i in &visible {
+                let k = l.at(i);
+                l.counts[k] += 1;
+            }
+            if filters && !l.ticked.is_empty() {
+                self.doc.filtered.retain(|&i| l.ticked.contains(&l.at(i)));
+            }
+        }
+        e.pool = visible;
         let still: HashSet<u32> = self
             .doc
             .selected
@@ -1915,6 +1908,7 @@ impl App {
         }
         self.doc.anchor = None;
         self.doc.rows.dirty = true;
+        self.doc.state_sig = (u64::MAX, 0);
     }
 
     /// Runs the conditions of the Find window in the background.
@@ -1948,209 +1942,6 @@ impl App {
             tx.send(Msg::Found(gen, action, desc, hits)).ok();
             ctx.request_repaint();
         });
-    }
-
-    fn open_values(&mut self, field: Option<String>) {
-        if self.doc.model.is_none() {
-            return;
-        }
-        (self.find_open, self.find_values) = (true, true);
-        if let Some(f) = field {
-            self.value_field = f;
-            self.value_search.clear();
-        }
-    }
-
-    /// Lists the values of `value_field`, unless that is done already.
-    fn load_values(&mut self) {
-        let Some(m) = self.doc.model.clone() else {
-            return;
-        };
-        let field = self.value_field.trim().to_string();
-        let listed = |v: &ValueList| v.field == field && v.generation == self.doc.generation;
-        if self.busy.is_some() || field.is_empty() || self.doc.values.as_ref().is_some_and(listed) {
-            return;
-        }
-        self.busy = Some(("Listing values".into(), 0.5));
-        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
-        let (key, generation) = (self.doc.key, self.doc.generation);
-        let edits = self.doc.edits.clone();
-        std::thread::spawn(move || {
-            let v = ifc_core::query::values(&m, &Field::parse(&field), &edits);
-            tx.send(Msg::Values(key, generation, field, v)).ok();
-            ctx.request_repaint();
-        });
-    }
-
-    fn values_ready(&mut self, generation: u64, field: String, data: ifc_core::query::Values) {
-        let Some(m) = self.doc.model.clone() else {
-            return;
-        };
-        let none = data.texts.len();
-        let mut counts = vec![0; none + 1];
-        for (p, &v) in m.products.iter().zip(&data.of) {
-            let f = m.flags(p.rec);
-            if f & flags::TYPE_OBJECT == 0 && !self.is_hidden(p.rec) {
-                counts[(v as usize).min(none)] += 1;
-            }
-        }
-        // The same field after an edit: keep what is ticked.
-        let old = self.doc.values.take().filter(|o| o.field == field);
-        let ticked = old.map_or(HashSet::new(), |o| {
-            let names: HashSet<Option<&String>> =
-                o.ticked.iter().map(|&k| o.data.texts.get(k)).collect();
-            (0..=none)
-                .filter(|&k| names.contains(&data.texts.get(k)))
-                .collect()
-        });
-        self.doc.values = Some(ValueList {
-            field,
-            generation,
-            data,
-            counts,
-            ticked,
-        });
-    }
-
-    /// Choose a property, then some of its values.
-    fn values_tab(&mut self, ui: &mut egui::Ui, names: &[String]) {
-        let mut typing = false;
-        ui.horizontal(|ui| {
-            ui.label("Property");
-            let edit = egui::TextEdit::singleline(&mut self.value_field)
-                .hint_text("Class, Name, Pset.Property…");
-            typing = ui.add_sized([330.0, 20.0], edit).has_focus();
-            if let Some(f) = lists::field_menu(ui, "Choose…", names, false) {
-                self.value_field = f;
-                self.value_search.clear();
-            }
-        });
-        if !typing {
-            self.load_values();
-        }
-        let field = self.value_field.trim();
-        let Some(list) = self.doc.values.as_mut().filter(|v| v.field == field) else {
-            ui.weak(if typing {
-                "Press Enter to list the values."
-            } else {
-                "Working…"
-            });
-            return;
-        };
-        let q = self.value_search.to_lowercase();
-        let none = list.data.texts.len();
-        let shown: Vec<usize> = (0..=none)
-            .filter(|&k| list.counts[k] > 0)
-            .filter(|&k| match list.data.texts.get(k) {
-                Some(t) => q.is_empty() || t.to_lowercase().contains(&q),
-                None => q.is_empty(),
-            })
-            .collect();
-        ui.horizontal(|ui| {
-            let search = egui::TextEdit::singleline(&mut self.value_search);
-            ui.add_sized([200.0, 20.0], search.hint_text("Search values"));
-            if ui.button("Tick all").clicked() {
-                list.ticked.extend(shown.iter().copied());
-            }
-            if ui.button("Tick none").clicked() {
-                list.ticked.clear();
-            }
-            ui.weak(format!("{} values", fmt_n(shown.len())));
-        });
-        let colored = matches!(&self.doc.value_colors, Some((f, _)) if *f == list.field);
-        egui::ScrollArea::vertical()
-            .id_salt("values")
-            .max_height(320.0)
-            .auto_shrink([false, true])
-            .show_rows(ui, 20.0, shown.len(), |ui, rows| {
-                for &k in &shown[rows] {
-                    ui.horizontal(|ui| {
-                        let mut on = list.ticked.contains(&k);
-                        if ui.checkbox(&mut on, "").changed() {
-                            if on {
-                                list.ticked.insert(k);
-                            } else {
-                                list.ticked.remove(&k);
-                            }
-                        }
-                        if colored {
-                            let c = if k == none {
-                                NO_VALUE_COLOR
-                            } else {
-                                value_color(k)
-                            };
-                            let (r, _) = ui
-                                .allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-                            let c =
-                                egui::Color32::from_rgb(c as u8, (c >> 8) as u8, (c >> 16) as u8);
-                            ui.painter().rect_filled(r, 3.0, c);
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.weak(fmt_n(list.counts[k]));
-                            ui.with_layout(
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    let text = match list.data.texts.get(k) {
-                                        Some(t) => egui::RichText::new(t),
-                                        None => egui::RichText::new("(no value)").italics(),
-                                    };
-                                    let label = egui::Label::new(text).truncate();
-                                    if ui.add(label.sense(egui::Sense::click())).clicked()
-                                        && !list.ticked.remove(&k)
-                                    {
-                                        list.ticked.insert(k);
-                                    }
-                                },
-                            );
-                        });
-                    });
-                }
-            });
-        ui.separator();
-        ui.checkbox(&mut self.find_in_shown, "Only among elements shown now");
-        let mut action = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.add_enabled_ui(!list.ticked.is_empty(), |ui| {
-                for (text, a) in [
-                    ("Select", FindAction::Select),
-                    ("Add to selection", FindAction::Add),
-                    ("Remove from selection", FindAction::Remove),
-                    ("Filter (show only these)", FindAction::Filter),
-                ] {
-                    if ui.button(text).clicked() {
-                        action = Some(a);
-                    }
-                }
-            });
-            if self.doc.data_filter.is_some() && ui.button("Clear filter").clicked() {
-                self.doc.data_filter = None;
-                self.doc.filter_dirty = true;
-            }
-            let hint = "A different colour in 3D for each value, only for viewing";
-            let mut on = colored;
-            if ui
-                .checkbox(&mut on, "Colour by value")
-                .on_hover_text(hint)
-                .changed()
-            {
-                self.doc.value_colors = on.then(|| (list.field.clone(), value_colors(&list.data)));
-                self.doc.state_sig = (u64::MAX, 0);
-            }
-        });
-        let Some(action) = action else { return };
-        let hit = |&v: &u32| list.ticked.contains(&(v as usize).min(none));
-        let hits = list.data.of.iter().map(hit).collect();
-        let mut ticked: Vec<usize> = list.ticked.iter().copied().collect();
-        ticked.sort_unstable();
-        let first = match list.data.texts.get(ticked[0]) {
-            Some(t) => t.as_str(),
-            None => "(no value)",
-        };
-        let mut desc = format!("{} = {first}", list.field);
-        if ticked.len() > 1 {
-            desc += &format!(" or {} other value(s)", ticked.len() - 1);
-        }
-        self.apply_found(action, desc, hits);
     }
 
     /// The window that colours the selection.
@@ -2241,7 +2032,7 @@ impl App {
     /// Searches for one condition right away (from the Properties panel).
     fn quick_find(&mut self, field: &str, op: Op, value: &str, action: FindAction) {
         if action == FindAction::List {
-            self.open_values(Some(field.to_string()));
+            self.organise(field.to_string());
             return;
         }
         self.find_rows = vec![FindRow {
@@ -2259,13 +2050,15 @@ impl App {
         };
         if action == FindAction::Filter {
             let n = hits.iter().filter(|&&h| h).count();
-            self.doc.data_filter = Some((desc.clone(), Arc::new(hits)));
+            if !self.find_in_shown {
+                self.doc.clear_filters();
+            }
+            self.doc
+                .explore
+                .facets
+                .push(explore::Facet::found(desc.clone(), hits));
             self.refilter();
-            self.status = format!(
-                "Showing elements where {desc}: {} found, {} shown with the other filters.",
-                fmt_n(n),
-                fmt_n(self.doc.filtered.len())
-            );
+            self.status = format!("{} element(s) where {desc}.", fmt_n(n));
             self.touch_3d();
             return;
         }
@@ -2319,10 +2112,7 @@ impl App {
         let listed: HashSet<u32> = self.doc.filtered.iter().copied().collect();
         if self.doc.selected.iter().any(|i| !listed.contains(i)) {
             // Clear the table filters so the whole selection is listed.
-            self.doc.search.clear();
-            self.doc.class_filter.clear();
-            self.doc.node_filter = None;
-            self.doc.data_filter = None;
+            self.doc.clear_filters();
             let keep = self.doc.selected.clone();
             self.refilter();
             self.doc.selected = keep;
@@ -2379,19 +2169,10 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
-        egui::Window::new("Find elements by data")
+        egui::Window::new("Advanced search")
             .open(&mut open)
             .min_width(600.0)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.find_values, false, "Conditions");
-                    ui.selectable_value(&mut self.find_values, true, "Values");
-                });
-                ui.separator();
-                if self.find_values {
-                    self.values_tab(ui, &property_choices(&focus_names, self.doc.find_names.as_deref()));
-                    return;
-                }
                 ui.label("Every condition must match. Text ignores upper/lower case; > and < compare numbers.");
                 ui.add_space(4.0);
                 let mut remove = None;
@@ -2562,7 +2343,10 @@ impl App {
             return;
         };
         let state = &self.doc.state_3d;
-        let visible = |i: usize| state.get(i).is_some_and(|s| s & viewer::HIDDEN == 0);
+        // (Not what a filter shows faintly.)
+        let faded = self.fade_rest && self.doc.filtering(self.mode);
+        let listed = |i: usize| !faded || self.doc.filtered.binary_search(&(i as u32)).is_ok();
+        let visible = |i: usize| state.get(i).is_some_and(|s| s & viewer::HIDDEN == 0) && listed(i);
         let cut_away = v.cut_away(key);
         // Fully inside: every corner of the element's box projects inside the rectangle.
         let inside: Vec<u32> = layer
@@ -2646,83 +2430,42 @@ impl App {
 
     fn undo(&mut self) {
         let end = self.doc.edits.len();
-        if self.doc.batches.last().is_some_and(|b| b.0 + b.1 == end) {
-            if let Some((start, _, text)) = self.doc.batches.pop() {
-                self.doc.edits.truncate(start);
-                self.status = format!("Undid {text}.");
-                self.edits_changed();
-            }
+        if end == 0 {
             return;
         }
-        if let Some(e) = self.doc.edits.pop() {
-            self.status = match e {
-                Edit::Delete(t) => format!("Undid deleting {} element(s).", fmt_n(t.len())),
-                Edit::SetAttr { targets, attr, .. } => {
-                    format!(
-                        "Undid setting {attr} on {} element(s).",
-                        fmt_n(targets.len())
-                    )
-                }
-                Edit::SetColor { targets, .. } => {
-                    format!("Undid colouring {} element(s).", fmt_n(targets.len()))
-                }
-                Edit::Schedules(_) => "Undid a change of the build sequence.".into(),
-                Edit::SetProp { targets, name, .. } => {
-                    format!(
-                        "Undid setting {name} on {} element(s).",
-                        fmt_n(targets.len())
-                    )
-                }
-                Edit::AddProp { targets, name, .. } => {
-                    format!(
-                        "Undid adding {name} to {} element(s).",
-                        fmt_n(targets.len())
-                    )
-                }
-            };
-            self.edits_changed();
-        }
+        let whole = self.doc.batches.last().is_some_and(|b| b.0 + b.1 == end);
+        let batch = self.doc.batches.pop_if(|_| whole);
+        let undone = self
+            .doc
+            .edits
+            .split_off(batch.as_ref().map_or(end - 1, |b| b.0));
+        self.status = format!("Undid {}.", change_text(&undone, &batch));
+        let mut redo = std::mem::take(&mut self.doc.redo);
+        redo.push((undone, batch));
+        self.edits_changed();
+        self.doc.redo = redo;
     }
 
-    fn select_guids(&mut self) {
-        let Some(m) = self.doc.model.clone() else {
+    fn redo(&mut self) {
+        let mut redo = std::mem::take(&mut self.doc.redo);
+        let Some((edits, batch)) = redo.pop() else {
             return;
         };
-        let mut found = 0;
-        let mut missing = 0;
-        let mut first = None;
-        for tok in self
-            .guid_text
-            .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
-        {
-            let tok = tok.trim().trim_matches('"').trim_matches('\'');
-            if tok.is_empty() {
-                continue;
-            }
-            match m.product_by_guid(tok) {
-                Some(pi) if !self.is_hidden(m.products[pi as usize].rec) => {
-                    self.doc.selected.insert(pi);
-                    first.get_or_insert(pi);
-                    found += 1;
-                }
-                _ => missing += 1,
-            }
-        }
-        if let Some(pi) = first {
-            self.doc.focus = Some(pi);
-            // Make sure the selection is visible.
-            if !self.doc.filtered.contains(&pi) {
-                self.doc.search.clear();
-                self.doc.class_filter.clear();
-                self.doc.node_filter = None;
-                let keep = self.doc.selected.clone();
-                self.refilter();
-                self.doc.selected = keep;
-                self.doc.focus = Some(pi);
-            }
-            self.scroll_to(pi);
-        }
-        self.status = format!("Selected {found} element(s) by GlobalId; {missing} not found.");
+        self.status = format!("Did {} again.", change_text(&edits, &batch));
+        self.doc.edits.extend(edits);
+        self.doc.batches.extend(batch);
+        self.doc.selected.clear();
+        self.doc.focus = None;
+        self.edits_changed();
+        self.doc.redo = redo;
+    }
+
+    /// What Undo would take back.
+    fn last_change(&self) -> Option<String> {
+        let end = self.doc.edits.len();
+        let batch = self.doc.batches.last().filter(|b| b.0 + b.1 == end);
+        let last = self.doc.edits.last()?;
+        Some(change_text(std::slice::from_ref(last), &batch.cloned()))
     }
 
     fn apply_attr(&mut self, clear: bool) {
@@ -3109,11 +2852,15 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(idle, egui::Button::new("Open…"))
-                .on_hover_text("Ctrl+O")
+                .on_hover_text("Open an IFC file (Ctrl+O)")
                 .clicked()
             {
                 self.pick_and_open();
             }
+            let any = idle && !self.recent.is_empty();
+            ui.add_enabled_ui(any, |ui| {
+                ui.menu_button("Recent", |ui| self.recent_menu(ui));
+            });
             if ui
                 .add_enabled(has_model && idle, egui::Button::new("Add file…"))
                 .on_hover_text("Show another IFC file together with this one")
@@ -3122,83 +2869,126 @@ impl App {
                 self.want_open = true;
                 self.adding = true;
             }
+            let mut text = egui::RichText::new("Save as…");
+            if self.doc.unsaved() {
+                text = text.strong();
+            }
             if ui
-                .add_enabled(has_model && idle, egui::Button::new("Save as…"))
-                .on_hover_text("Ctrl+S")
+                .add_enabled(has_model && idle, egui::Button::new(text))
+                .on_hover_text(
+                    "Save your changes to a new file; the original stays as it is (Ctrl+S)",
+                )
                 .clicked()
             {
                 self.want_save = true;
             }
+            ui.separator();
+            let last = self.last_change();
+            let hint = last.map_or(String::new(), |t| format!("Undo {t} (Ctrl+Z)"));
             if ui
                 .add_enabled(!self.doc.edits.is_empty(), egui::Button::new("Undo"))
-                .on_hover_text("Ctrl+Z")
+                .on_hover_text(hint)
                 .clicked()
             {
                 self.undo();
             }
+            let last = self.doc.redo.last().map(|(e, b)| change_text(e, b));
+            let hint = last.map_or(String::new(), |t| format!("Do {t} again (Ctrl+Y)"));
+            if ui
+                .add_enabled(!self.doc.redo.is_empty(), egui::Button::new("Redo"))
+                .on_hover_text(hint)
+                .clicked()
+            {
+                self.redo();
+            }
             ui.separator();
-            let n = self.doc.selected.len();
-            if ui
-                .add_enabled(
-                    n > 0,
-                    egui::Button::new(format!("Delete selected ({})", fmt_n(n))),
-                )
-                .on_hover_text("Delete key")
-                .clicked()
-            {
-                self.delete_selected();
-            }
-            if ui
-                .add_enabled(
-                    has_model,
-                    egui::Button::new(format!(
-                        "Select all shown ({})",
-                        fmt_n(self.doc.filtered.len())
-                    )),
-                )
-                .on_hover_text("Ctrl+A")
-                .clicked()
-            {
-                self.select_all();
-            }
-            if ui
-                .add_enabled(n > 0, egui::Button::new("Clear selection"))
-                .on_hover_text("Esc")
-                .clicked()
-            {
-                self.doc.selected.clear();
-                self.doc.focus = None;
-            }
-            if ui
-                .add_enabled(has_model, egui::Button::new("Select by GlobalId…"))
-                .clicked()
-            {
-                self.guid_dialog = true;
-            }
-            if ui
-                .add_enabled(has_model, egui::Button::new("Find by data…"))
-                .on_hover_text("Select elements by class, Name, Tag or property values (Ctrl+F)")
-                .clicked()
-            {
-                self.find_open = true;
-                self.find_values = false;
-            }
-            if ui
-                .add_enabled(has_model, egui::Button::new("Values…"))
-                .on_hover_text(
-                    "List the values of a property, tick some, and select, filter or colour \
-                     the elements that have them (Ctrl+L)",
-                )
-                .clicked()
-            {
-                self.open_values(None);
-            }
-            ui.add_enabled_ui(has_model, |ui| self.tools_menu(ui));
+            ui.add_enabled_ui(has_model, |ui| {
+                ui.menu_button("Select", |ui| self.select_menu(ui));
+                self.excel_menu(ui);
+                self.tools_menu(ui);
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("About").clicked() {
-                    self.about = true;
+                if ui.button("Help").clicked() {
+                    self.help = !self.help;
                 }
             });
+        });
+    }
+
+    fn select_menu(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(230.0);
+        let any = !self.doc.selected.is_empty();
+        let all = format!("All that is shown ({})", fmt_n(self.doc.filtered.len()));
+        if ui
+            .add(egui::Button::new(all).shortcut_text("Ctrl+A"))
+            .clicked()
+        {
+            self.select_all();
+        }
+        if ui
+            .add_enabled(any, egui::Button::new("The others instead"))
+            .on_hover_text("All shown elements that are not selected now")
+            .clicked()
+        {
+            let old = std::mem::take(&mut self.doc.selected);
+            let others = self.doc.filtered.iter().filter(|p| !old.contains(p));
+            self.doc.selected = others.copied().collect();
+            self.doc.focus = self.doc.selected.iter().min().copied();
+        }
+        if ui
+            .add_enabled(
+                !self.doc.edits.is_empty(),
+                egui::Button::new("What I changed"),
+            )
+            .on_hover_text("Elements with a changed attribute or property")
+            .clicked()
+        {
+            self.quick_find("Changed", Op::Exists, "", FindAction::Select);
+        }
+        if let Some(v) = self.viewer.as_mut() {
+            let b = egui::Button::new("With a box in 3D").shortcut_text("B");
+            if ui.add(b.selected(v.box_mode)).clicked() {
+                v.box_mode = !v.box_mode;
+            }
+        }
+        let b = egui::Button::new("By conditions…").shortcut_text("Ctrl+Shift+F");
+        if ui.add(b).clicked() {
+            self.find_open = true;
+        }
+        ui.separator();
+        let b = egui::Button::new("Nothing").shortcut_text("Esc");
+        if ui.add_enabled(any, b).clicked() {
+            self.act(Act::Clear);
+        }
+    }
+
+    fn excel_menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("Excel", |ui| {
+            let idle = self.busy.is_none();
+            ui.add_enabled_ui(idle, |ui| {
+                if explore::big_item(
+                    ui,
+                    "Export the table…",
+                    "Save what the table shows as .xlsx or .csv",
+                ) {
+                    self.layout.want_export = true;
+                }
+                if explore::big_item(
+                    ui,
+                    "Import changes…",
+                    "Take over names, tags and properties that you changed in an exported table",
+                ) {
+                    self.layout.want_import = true;
+                }
+            });
+            if explore::big_item(
+                ui,
+                "Choose columns and totals…",
+                "Lengths, weights, any property; grouped with sums",
+            ) {
+                self.layout.open = true;
+                self.show_table = true;
+            }
         });
     }
 
@@ -3214,7 +3004,7 @@ impl App {
         if self.adding {
             self.waiting.extend(dialog.pick_files().unwrap_or_default());
         } else if let Some(p) = dialog.pick_file() {
-            self.open_file(p);
+            self.replace_file(p);
         }
     }
 
@@ -3224,20 +3014,19 @@ impl App {
             if !self.doc.edits.is_empty() {
                 let removed = match &self.doc.plan {
                     Some((g, p)) if *g == self.doc.generation => {
-                        format!(
-                            " · {} records will be removed on save",
-                            fmt_n(p.deleted_count())
-                        )
+                        let n = fmt_n(p.deleted_count());
+                        format!("{n} records will be removed from the file")
                     }
-                    _ => " · working out what to remove…".into(),
+                    _ => "Working out what to remove…".into(),
                 };
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{} pending change(s){removed}",
-                        self.doc.changes()
-                    ))
-                    .strong(),
-                );
+                let n = fmt_n(self.doc.changes());
+                if self.doc.unsaved() {
+                    let text = format!("{n} change(s) not saved");
+                    ui.label(egui::RichText::new(text).strong())
+                        .on_hover_text(removed);
+                } else {
+                    ui.weak(format!("{n} change(s), saved"));
+                }
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 if let Some((stage, f)) = &self.busy {
@@ -3255,73 +3044,12 @@ impl App {
         });
     }
 
-    fn left_panel(&mut self, ui: &mut egui::Ui) {
-        if !self.others.is_empty() {
-            // Can change which file is edited.
-            self.file_list(ui);
-            ui.separator();
-        }
-        let Some(m) = self.doc.model.clone() else {
-            ui.label("No file open.");
-            return;
-        };
-        ui.heading("Spatial structure");
-        let all = ui
-            .selectable_label(self.doc.node_filter.is_none(), "All")
-            .on_hover_text("Show elements from everywhere");
-        if all.clicked() {
-            self.doc.node_filter = None;
-            self.doc.filter_dirty = true;
-        }
-        egui::ScrollArea::vertical()
-            .id_salt("tree")
-            .max_height(ui.available_height() * 0.45)
-            .show(ui, |ui| {
-                for r in m.spatial_roots() {
-                    self.tree_node(ui, &m, r, 0);
-                }
-            });
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.heading("Classes");
-            if !self.doc.class_filter.is_empty() && ui.small_button("clear").clicked() {
-                self.doc.class_filter.clear();
-                self.doc.filter_dirty = true;
-            }
-        });
-        if ui
-            .checkbox(&mut self.show_types, "Include type objects")
-            .changed()
-        {
-            self.doc.filter_dirty = true;
-        }
-        egui::ScrollArea::vertical()
-            .id_salt("classes")
-            .show(ui, |ui| {
-                let counts = self.doc.class_counts.clone();
-                for (c, n) in counts {
-                    let mut on = self.doc.class_filter.contains(&c);
-                    if ui
-                        .checkbox(&mut on, format!("{}  ({})", m.class_name(c), fmt_n(n)))
-                        .changed()
-                    {
-                        if on {
-                            self.doc.class_filter.insert(c);
-                        } else {
-                            self.doc.class_filter.remove(&c);
-                        }
-                        self.doc.filter_dirty = true;
-                    }
-                }
-            });
-    }
-
     /// The open files, shown together in the 3D view.
     fn file_list(&mut self, ui: &mut egui::Ui) {
         ui.heading("Files");
         let mut files: Vec<(u64, String, usize)> = std::iter::once(&self.doc)
             .chain(&self.others)
-            .map(|d| (d.key, d.name(), d.changes()))
+            .map(|d| (d.key, d.name(), if d.unsaved() { d.changes() } else { 0 }))
             .collect();
         files.sort_by_key(|f| f.0);
         let (mut activate, mut close) = (None, None);
@@ -3681,67 +3409,38 @@ impl App {
         });
     }
 
-    fn tree_node(&mut self, ui: &mut egui::Ui, m: &Model, n: u32, depth: usize) {
-        let node = &m.spatial[n as usize];
-        let label = format!(
-            "{} {}  ({})",
-            m.class_name(node.class).trim_start_matches("Ifc"),
-            if node.name.is_empty() {
-                "-"
-            } else {
-                &node.name
-            },
-            fmt_n(
-                self.doc
-                    .node_counts
-                    .get(n as usize)
-                    .copied()
-                    .unwrap_or(node.count) as usize
-            )
-        );
-        let selected = self.doc.node_filter == Some(n);
-        if node.children.is_empty() {
-            ui.horizontal(|ui| {
-                ui.add_space(ui.spacing().indent);
-                if ui.selectable_label(selected, label).clicked() {
-                    self.doc.node_filter = Some(n);
-                    self.doc.filter_dirty = true;
-                }
-            });
-            return;
-        }
-        let id = ui.make_persistent_id(("node", n));
-        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, depth < 3)
-            .show_header(ui, |ui| {
-                if ui.selectable_label(selected, label).clicked() {
-                    self.doc.node_filter = Some(n);
-                    self.doc.filter_dirty = true;
-                }
-            })
-            .body(|ui| {
-                for &c in &node.children {
-                    self.tree_node(ui, m, c, depth + 1);
-                }
-            });
-    }
-
     fn properties(&mut self, ui: &mut egui::Ui) {
         let Some(m) = self.doc.model.clone() else {
             return;
         };
         let Some(pi) = self.doc.focus else {
-            ui.heading("Properties");
-            ui.label("Click an element to see its properties.");
+            self.nothing_selected(ui);
             return;
         };
         let p = m.products[pi as usize].clone();
         let rec = p.rec;
-        ui.heading(m.class_name(p.class));
-        ui.label(egui::RichText::new(self.display_attr(&m, pi, "Name")).strong());
-        ui.label(format!("#{}  ·  {}", m.id(rec), p.guid));
+        let edits = self.doc.edits.len();
+        let class = m.class_name(p.class);
+        let n = self.doc.selected.len();
+        if n > 1 {
+            ui.heading(format!("{} elements selected", fmt_n(n)));
+        } else {
+            ui.heading(explore::plain_class(class));
+        }
+        self.act_buttons(ui);
+        if self.doc.focus != Some(pi) || self.doc.edits.len() != edits {
+            return;
+        }
+        ui.separator();
+        if n > 1 {
+            ui.weak("Data of one of them:");
+        }
+        ui.strong(self.display_attr(&m, pi, "Name"));
+        ui.weak(format!("{class}  ·  #{}  ·  {}", m.id(rec), p.guid));
         ui.separator();
 
         // Edit box for text attributes.
+        let mut add = false;
         let ent = m.entity(rec);
         let text_attrs: Vec<String> = ent
             .map(|e| {
@@ -3776,10 +3475,10 @@ impl App {
                     });
                 self.doc.edit_for = Some(key);
             }
-            ui.strong(format!(
-                "Edit ({} selected)",
-                fmt_n(self.doc.selected.len())
-            ));
+            ui.strong(match self.doc.selected.len() {
+                0 | 1 => "Change".to_string(),
+                n => format!("Change all {}", fmt_n(n)),
+            });
             ui.horizontal(|ui| {
                 egui::ComboBox::from_id_salt("edit_attr")
                     .selected_text(&self.edit_attr)
@@ -3793,30 +3492,25 @@ impl App {
                 );
             });
             ui.horizontal(|ui| {
-                if ui.button("Apply to selected").clicked() {
+                if ui.button("Apply").clicked() {
                     self.apply_attr(false);
                 }
                 if ui
-                    .button("Clear value")
-                    .on_hover_text("Set the attribute to empty ($)")
+                    .button("Make empty")
+                    .on_hover_text("Take the value away")
                     .clicked()
                 {
                     self.apply_attr(true);
                 }
+                add = ui
+                    .button("Add property…")
+                    .on_hover_text("A property of your own, or a standard IFC one")
+                    .clicked();
             });
             ui.separator();
         }
-        if ui
-            .button("Add property…")
-            .on_hover_text(
-                "Give the selected elements a property of your own, or a standard IFC one",
-            )
-            .clicked()
-        {
-            self.add_dialog = Some(AddDialog {
-                kind: "IfcLabel".into(),
-                ..Default::default()
-            });
+        if add {
+            self.act(Act::AddProperty);
         }
 
         let mut quick: Option<(String, Op, String, FindAction)> = None;
@@ -3859,6 +3553,9 @@ impl App {
                                     let r2 = ui.add(
                                         egui::Label::new(&text).wrap().sense(egui::Sense::click()),
                                     );
+                                    if r2.double_clicked() && text_attrs.contains(&name) {
+                                        self.edit_attr = name.clone();
+                                    }
                                     let searchable = ifc_core::query::ATTRIBUTES
                                         .contains(&name.as_str())
                                         && !matches!(v, Value::Ref(_) | Value::List(_));
@@ -3977,7 +3674,7 @@ impl App {
                     }
                 }
             });
-        ui.weak("Double-click a property to edit it; right-click to find the same value.");
+        ui.weak("Double-click a value to change it; right-click to find or show the same.");
         if edit.is_some() {
             self.prop_dialog = edit;
         }
@@ -3989,43 +3686,6 @@ impl App {
     fn dialogs(&mut self, ctx: &egui::Context) {
         self.prop_window(ctx);
         self.add_window(ctx);
-        if self.guid_dialog {
-            let mut open = true;
-            let mut go = false;
-            egui::Window::new("Select by GlobalId").open(&mut open).default_width(420.0).show(ctx, |ui| {
-                ui.label(
-                    "Paste one or more GlobalIds (for example copied from BIMvision or Trimble Connect), \
-                     separated by spaces, commas or new lines.",
-                );
-                ui.add(egui::TextEdit::multiline(&mut self.guid_text).desired_rows(8).desired_width(f32::INFINITY));
-                ui.horizontal(|ui| {
-                    if ui.button("Add to selection").clicked() {
-                        go = true;
-                    }
-                    if ui.button("Clear text").clicked() {
-                        self.guid_text.clear();
-                    }
-                });
-            });
-            if go {
-                self.select_guids();
-            }
-            self.guid_dialog = open;
-        }
-        if self.about {
-            egui::Window::new("About IFC-Rustify")
-                .open(&mut self.about)
-                .collapsible(false)
-                .show(ctx, |ui| {
-                    ui.label(format!("IFC-Rustify {}", env!("CARGO_PKG_VERSION")));
-                    ui.label("Fast viewing and editing of very large IFC files.");
-                    ui.label(
-                        "Edits are kept in memory and written only when you choose Save as. \
-                     The original file is never changed.",
-                    );
-                    ui.hyperlink("https://github.com/Alireza-9631/IFC-Rustify");
-                });
-        }
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -4040,16 +3700,22 @@ impl App {
                 self.add_file(p);
             }
         }
-        if ctx.egui_wants_keyboard_input() {
+        // (The question about unsaved changes comes first.)
+        if ctx.egui_wants_keyboard_input() || self.leaving.is_some() {
             return;
         }
         use egui::{Key, Modifiers};
-        let (fit, hide, iso, show_all) = ctx.input_mut(|i| {
+        // Esc closes an open menu, and nothing else then.
+        if egui::Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            return;
+        }
+        // With Shift first: a key without it takes both.
+        let (show_all, fit, hide, iso) = ctx.input_mut(|i| {
             (
+                i.consume_key(Modifiers::SHIFT, Key::H),
                 i.consume_key(Modifiers::NONE, Key::F),
                 i.consume_key(Modifiers::NONE, Key::H),
                 i.consume_key(Modifiers::NONE, Key::I),
-                i.consume_key(Modifiers::SHIFT, Key::H),
             )
         });
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::X)) {
@@ -4093,18 +3759,23 @@ impl App {
                 v.cancel_measure();
             }
         }
-        let (find, boxm) = ctx.input_mut(|i| {
+        // (With Shift first: the other one takes both.)
+        let more = Modifiers::COMMAND | Modifiers::SHIFT;
+        if ctx.input_mut(|i| i.consume_key(more, Key::F)) && self.doc.model.is_some() {
+            self.find_open = true;
+        }
+        let (find, boxm, again, help) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::COMMAND, Key::F),
                 i.consume_key(Modifiers::NONE, Key::B),
+                i.consume_key(Modifiers::COMMAND, Key::Y) || i.consume_key(more, Key::Z),
+                i.consume_key(Modifiers::NONE, Key::F1),
             )
         });
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L)) {
-            self.open_values(None);
-        }
-        if find && self.doc.model.is_some() {
-            self.find_open = true;
-            self.find_values = false;
+        self.focus_search |= find;
+        self.help |= help;
+        if again {
+            self.redo();
         }
         if boxm {
             if let Some(v) = self.viewer.as_mut() {
@@ -4121,7 +3792,7 @@ impl App {
             self.isolate_selected();
         }
         if show_all {
-            self.show_all_3d();
+            self.show_everything();
         }
         let (del, undo, all, save, open, esc) = ctx.input_mut(|i| {
             (
@@ -4154,6 +3825,8 @@ impl App {
         // Esc first closes a property window, or cancels a started measurement or face choice.
         let window = self.prop_dialog.take().is_some()
             | self.add_dialog.take().is_some()
+            | std::mem::take(&mut self.help)
+            | std::mem::take(&mut self.find_open)
             | self.position_of.take().is_some()
             | self.merging.take().is_some()
             | self.color_dialog.take().is_some()
@@ -4166,11 +3839,43 @@ impl App {
     }
 }
 
+impl App {
+    /// The left and right panel, the 3D view and the table.
+    fn panels(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::left("left")
+            .resizable(true)
+            .default_size(290.0)
+            .min_size(230.0)
+            .show(ui, |ui| self.left_panel(ui));
+        egui::Panel::right("right")
+            .resizable(true)
+            .default_size(360.0)
+            .min_size(280.0)
+            .show(ui, |ui| self.properties(ui));
+        egui::CentralPanel::default().show(ui, |ui| {
+            if self.viewer.is_some() && self.doc.model.is_some() && self.show_3d {
+                if self.show_table {
+                    let h = ui.available_height();
+                    egui::Panel::bottom("table_panel")
+                        .resizable(true)
+                        .default_size(h * 0.34)
+                        .min_size(120.0)
+                        .show(ui, |ui| self.table(ui));
+                }
+                self.view_3d(ui);
+            } else {
+                self.table(ui);
+            }
+        });
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll();
         self.shortcuts(&ctx);
+        self.watch_close(&ctx);
         if self.doc.filter_dirty {
             self.refilter();
         }
@@ -4178,11 +3883,7 @@ impl eframe::App for App {
             Some(m) => format!(
                 "IFC-Rustify — {}{}",
                 m.path.file_name().unwrap_or_default().to_string_lossy(),
-                if self.doc.edits.is_empty() {
-                    ""
-                } else {
-                    " •"
-                }
+                if self.doc.unsaved() { " •" } else { "" }
             ),
             None => "IFC-Rustify".into(),
         };
@@ -4194,29 +3895,11 @@ impl eframe::App for App {
             ui.add_space(2.0);
         });
         egui::Panel::bottom("bottom").show(ui, |ui| self.bottom_bar(ui));
-        egui::Panel::left("left")
-            .resizable(true)
-            .default_size(270.0)
-            .min_size(200.0)
-            .show(ui, |ui| self.left_panel(ui));
-        egui::Panel::right("right")
-            .resizable(true)
-            .default_size(360.0)
-            .min_size(280.0)
-            .show(ui, |ui| self.properties(ui));
-        egui::CentralPanel::default().show(ui, |ui| {
-            if self.viewer.is_some() && self.doc.model.is_some() && self.show_3d {
-                let h = ui.available_height();
-                egui::Panel::bottom("table_panel")
-                    .resizable(true)
-                    .default_size(h * 0.4)
-                    .min_size(120.0)
-                    .show(ui, |ui| self.table(ui));
-                self.view_3d(ui);
-            } else {
-                self.table(ui);
-            }
-        });
+        if self.doc.model.is_none() {
+            egui::CentralPanel::default().show(ui, |ui| self.start_page(ui));
+        } else {
+            self.panels(ui);
+        }
         self.sync_3d();
         if let Some(e) = self.error.clone() {
             let mut open = true;
@@ -4309,6 +3992,8 @@ impl eframe::App for App {
         self.picture_window(&ctx);
         self.color_window(&ctx);
         self.find_window(&ctx);
+        self.help_window(&ctx);
+        self.leave_window(&ctx);
     }
 }
 
@@ -4324,12 +4009,6 @@ fn write_png(path: &std::path::Path, size: [u32; 2], rgb: &[u8]) -> Result<(), S
 }
 
 /// Names of properties: those of the focused element first.
-fn property_choices(focused: &[String], all: Option<&[String]>) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let names = focused.iter().chain(all.unwrap_or_default());
-    names.filter(|n| seen.insert(*n)).cloned().collect()
-}
-
 fn hidden(deleted: &HashSet<u32>, plan: Option<&SavePlan>, rec: u32) -> bool {
     // Once planned, the plan decides: it may keep some selected records (the project, and
     // storeys that still hold elements).
@@ -4357,6 +4036,23 @@ fn display_attr(
     }
 }
 
+/// What some edits did, as in "Undid …".
+fn change_text(edits: &[Edit], batch: &Option<Batch>) -> String {
+    if let Some(b) = batch {
+        return b.2.clone();
+    }
+    let n = |t: &Vec<u32>| format!("{} element(s)", fmt_n(t.len()));
+    match edits.first() {
+        Some(Edit::Delete(t)) => format!("deleting {}", n(t)),
+        Some(Edit::SetAttr { targets, attr, .. }) => format!("setting {attr} on {}", n(targets)),
+        Some(Edit::SetProp { targets, name, .. }) => format!("setting {name} on {}", n(targets)),
+        Some(Edit::AddProp { targets, name, .. }) => format!("adding {name} to {}", n(targets)),
+        Some(Edit::SetColor { targets, .. }) => format!("colouring {}", n(targets)),
+        Some(Edit::Schedules(_)) => "a change of the build sequence".into(),
+        None => "nothing".into(),
+    }
+}
+
 /// Right-click menu on a property or attribute: returns the chosen search, if any.
 fn find_menu(ui: &mut egui::Ui, field: &str, value: &str) -> Option<(Op, FindAction)> {
     let short: String = if value.chars().count() > 30 {
@@ -4381,7 +4077,7 @@ fn find_menu(ui: &mut egui::Ui, field: &str, value: &str) -> Option<(Op, FindAct
     if ui.button("Select all that have this property").clicked() {
         out = Some((Op::Exists, FindAction::Select));
     }
-    if ui.button("List all its values…").clicked() {
+    if ui.button("Organise the left panel by this").clicked() {
         out = Some((Op::Exists, FindAction::List));
     }
     if out.is_some() {

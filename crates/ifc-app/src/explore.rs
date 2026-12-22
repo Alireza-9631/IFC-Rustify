@@ -1,0 +1,1190 @@
+//! Finding elements in one place: the left panel sorts them by structure, class, material or any
+//! property; a click shows only a group, fades the others, or selects it. Also what acts on the
+//! selection, and which filters are on.
+
+use super::*;
+
+/// The spatial structure instead of the values of a field.
+pub const STRUCTURE: &str = "Structure";
+
+/// What a click on a group does.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Mode {
+    #[default]
+    Only,
+    Fade,
+    Select,
+}
+
+/// The different values of a field.
+pub struct ValueList {
+    pub field: String,
+    /// State of the edits it was made for.
+    pub generation: u64,
+    pub data: ifc_core::query::Values,
+    /// Elements that have each value and pass the other filters; the last one: that have none.
+    pub counts: Vec<usize>,
+    pub ticked: HashSet<usize>,
+}
+
+impl ValueList {
+    /// The place of a product's value in `counts`.
+    pub fn at(&self, product: u32) -> usize {
+        (self.data.of[product as usize] as usize).min(self.data.texts.len())
+    }
+
+    pub fn title(&self, k: usize) -> String {
+        match self.data.texts.get(k) {
+            None => "(no value)".into(),
+            Some(t) if self.field == "Class" => plain_class(t),
+            Some(t) => t.clone(),
+        }
+    }
+
+    /// The ticked values in a few words.
+    fn words(&self) -> String {
+        let first = self.ticked.iter().min();
+        let first = first.map_or(String::new(), |&k| short(&self.title(k)));
+        match self.ticked.len() {
+            0 | 1 => format!("{}: {first}", self.field),
+            n => format!("{}: {first} + {} more", self.field, n - 1),
+        }
+    }
+}
+
+/// A filter that stays when the list shows something else.
+pub struct Facet {
+    pub text: String,
+    /// The ticked values, to tick them again when their field is listed.
+    from: Option<(String, Vec<Option<String>>)>,
+    pub hit: Arc<Vec<bool>>,
+}
+
+impl Facet {
+    /// What a search found.
+    pub fn found(text: String, hits: Vec<bool>) -> Facet {
+        Facet {
+            text,
+            from: None,
+            hit: Arc::new(hits),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Row {
+    Group(usize),
+    Element(u32),
+}
+
+/// What the left panel shows of one file.
+pub struct Explore {
+    pub field: String,
+    pub list: Option<ValueList>,
+    loading: bool,
+    /// Colour by the next list.
+    recolor: bool,
+    search: String,
+    by_count: bool,
+    open: HashSet<usize>,
+    rows: Vec<Row>,
+    pub rows_dirty: bool,
+    pub facets: Vec<Facet>,
+    /// What passes all filters but the ticks.
+    pub pool: Vec<u32>,
+    /// Number of elements selected by the last click here.
+    chosen: Option<usize>,
+}
+
+impl Default for Explore {
+    fn default() -> Self {
+        Explore {
+            field: "Class".into(),
+            list: None,
+            loading: false,
+            recolor: false,
+            search: String::new(),
+            by_count: false,
+            open: HashSet::new(),
+            rows: Vec::new(),
+            rows_dirty: true,
+            facets: Vec::new(),
+            pool: Vec::new(),
+            chosen: None,
+        }
+    }
+}
+
+/// A group in the left panel.
+#[derive(Clone, Copy)]
+enum Group {
+    Value(usize),
+    Node(u32),
+}
+
+enum GroupDo {
+    /// Like a click; `true`: together with those chosen before.
+    Pick(bool),
+    Open,
+    Mode(Mode),
+    Add,
+    Remove,
+    Hide,
+    Zoom,
+}
+
+/// What can be done with the selected elements.
+#[derive(Clone, PartialEq)]
+pub enum Act {
+    Zoom,
+    Hide,
+    Only,
+    Fade,
+    Similar(String),
+    Color,
+    AddProperty,
+    Delete,
+    Clear,
+    Everything,
+}
+
+/// `IfcElementAssembly` as "Element assembly".
+pub fn plain_class(s: &str) -> String {
+    let s = s.strip_prefix("Ifc").unwrap_or(s);
+    let mut out = String::new();
+    for (i, c) in s.char_indices() {
+        if i > 0 && c.is_uppercase() {
+            out.push(' ');
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+pub fn short(s: &str) -> String {
+    match s.chars().count() > 28 {
+        true => s.chars().take(27).collect::<String>() + "…",
+        false => s.to_string(),
+    }
+}
+
+/// The GlobalIds in a text that holds nothing else.
+pub fn only_guids(text: &str) -> Option<HashSet<&str>> {
+    let split = |c: char| c.is_whitespace() || matches!(c, ',' | ';' | '"' | '\'');
+    let words: HashSet<&str> = text.split(split).filter(|w| !w.is_empty()).collect();
+    let guid = |w: &&str| {
+        w.len() == 22
+            && w.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+    };
+    (!words.is_empty() && words.iter().all(guid)).then_some(words)
+}
+
+/// Is a product in a part of the spatial structure?
+pub fn in_node(m: &Model, product: u32, n: u32) -> bool {
+    let p = &m.products[product as usize];
+    let own = m.spatial_of.get(&p.rec).copied();
+    (p.container != NONE && m.node_within(p.container, n))
+        || own.is_some_and(|o| o != n && m.node_within(o, n))
+}
+
+impl Doc {
+    /// Shows everything in the table again. (Hidden elements stay hidden.)
+    pub fn clear_filters(&mut self) {
+        self.search.clear();
+        self.node_filter = None;
+        self.explore.facets.clear();
+        self.explore.chosen = None;
+        if let Some(l) = &mut self.explore.list {
+            l.ticked.clear();
+        }
+        self.filter_dirty = true;
+    }
+
+    fn picks(&self) -> usize {
+        self.explore.list.as_ref().map_or(0, |l| l.ticked.len())
+    }
+
+    pub fn filtering(&self, mode: Mode) -> bool {
+        !self.search.trim().is_empty()
+            || !self.explore.facets.is_empty()
+            || (mode != Mode::Select && (self.node_filter.is_some() || self.picks() > 0))
+    }
+}
+
+/// A button with a line that explains it, for menus.
+pub fn big_item(ui: &mut egui::Ui, title: &str, about: &str) -> bool {
+    let mut job = egui::text::LayoutJob::default();
+    let font = |s| egui::FontId::proportional(s);
+    let v = ui.visuals();
+    let (strong, weak) = (v.strong_text_color(), v.weak_text_color());
+    job.append(title, 0.0, egui::TextFormat::simple(font(14.0), strong));
+    let about = format!("\n{about}");
+    job.append(&about, 0.0, egui::TextFormat::simple(font(11.5), weak));
+    job.wrap.max_width = 330.0;
+    ui.add(egui::Button::new(job).min_size(egui::vec2(340.0, 0.0)))
+        .clicked()
+}
+
+/// The actions for selected elements, as a menu.
+pub fn act_menu(ui: &mut egui::Ui, any: bool, phase: Option<&str>) -> Option<Act> {
+    let mut act = None;
+    let mut item = |ui: &mut egui::Ui, text: &str, key: &str, a: Act| {
+        if ui.add(egui::Button::new(text).shortcut_text(key)).clicked() {
+            act = Some(a);
+            ui.close();
+        }
+    };
+    ui.set_min_width(190.0);
+    if any {
+        item(ui, "Zoom to", "F", Act::Zoom);
+        item(ui, "Hide", "H", Act::Hide);
+        item(ui, "Show only this", "I", Act::Only);
+        item(ui, "Fade everything else", "T", Act::Fade);
+        ui.separator();
+        ui.menu_button("Select similar", |ui| {
+            for (text, field) in similar(phase) {
+                item(ui, &text, "", Act::Similar(field));
+            }
+        });
+        item(ui, "Colour…", "C", Act::Color);
+        item(ui, "Add property…", "", Act::AddProperty);
+        ui.separator();
+        item(ui, "Delete", "Del", Act::Delete);
+        ui.separator();
+    }
+    item(ui, "Show everything", "Shift+H", Act::Everything);
+    act
+}
+
+/// Text and field of the ways to be similar.
+fn similar(phase: Option<&str>) -> Vec<(String, String)> {
+    let fields = ["Class", "Name", "Material", "Storey", "Tag"];
+    let mut all: Vec<(String, String)> = fields
+        .iter()
+        .map(|f| (format!("Same {}", f.to_lowercase()), f.to_string()))
+        .collect();
+    all.extend(phase.map(|p| ("Same phase".into(), p.to_string())));
+    all
+}
+
+impl App {
+    /// The property that holds the phase, if there is one.
+    pub fn phase_field(&self) -> Option<String> {
+        let names = self.doc.find_names.as_ref()?;
+        let end = |n: &&String| {
+            let n = n.rsplit('.').next().unwrap_or(n).to_lowercase();
+            matches!(n.as_str(), "phase" | "phase number" | "phase name")
+        };
+        names.iter().find(end).cloned()
+    }
+
+    // ----- the lists -------------------------------------------------------------------------
+
+    /// Sorts the elements by another field. What was chosen before goes on filtering.
+    pub fn organise(&mut self, field: String) {
+        if self.doc.model.is_none() || self.doc.explore.field == field {
+            return;
+        }
+        let select = self.mode == Mode::Select;
+        let e = &mut self.doc.explore;
+        if let Some(l) = e.list.take().filter(|l| !l.ticked.is_empty() && !select) {
+            let names = l.ticked.iter().map(|&k| l.data.texts.get(k).cloned());
+            let all = 0..l.data.of.len() as u32;
+            e.facets.push(Facet {
+                text: l.words(),
+                from: Some((l.field.clone(), names.collect())),
+                hit: Arc::new(all.map(|p| l.ticked.contains(&l.at(p))).collect()),
+            });
+        }
+        if select {
+            self.doc.node_filter = None;
+        }
+        e.chosen = None;
+        e.recolor = self.doc.value_colors.is_some();
+        e.field = field;
+        e.search.clear();
+        e.open.clear();
+        e.rows_dirty = true;
+        self.doc.filter_dirty = true;
+    }
+
+    /// Lists the values of the field, unless that is done already.
+    fn load_values(&mut self) {
+        let (generation, key) = (self.doc.generation, self.doc.key);
+        let edits = &self.doc.edits;
+        let e = &mut self.doc.explore;
+        let ready = |l: &ValueList| l.field == e.field && l.generation == generation;
+        if e.loading || e.field == STRUCTURE || e.list.as_ref().is_some_and(ready) {
+            return;
+        }
+        let Some(m) = self.doc.model.clone() else {
+            return;
+        };
+        e.loading = true;
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        let (field, edits) = (e.field.clone(), edits.clone());
+        std::thread::spawn(move || {
+            let v = ifc_core::query::values(&m, &Field::parse(&field), &edits);
+            tx.send(Msg::Values(key, generation, field, v)).ok();
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn values_ready(
+        &mut self,
+        key: u64,
+        generation: u64,
+        field: String,
+        data: ifc_core::query::Values,
+    ) {
+        let Some(d) = self.doc_mut(key) else { return };
+        let e = &mut d.explore;
+        e.loading = false;
+        if e.field != field {
+            return;
+        }
+        // The same field after an edit, or listed before: tick the same values again.
+        let mut names: HashSet<Option<String>> = HashSet::new();
+        if let Some(old) = e.list.take().filter(|l| l.field == field) {
+            let open: HashSet<Option<&String>> =
+                e.open.iter().map(|&k| old.data.texts.get(k)).collect();
+            let all = 0..=data.texts.len();
+            let again = all.filter(|&k| open.contains(&data.texts.get(k)));
+            e.open = again.collect();
+            let ticked = old.ticked.iter().map(|&k| old.data.texts.get(k).cloned());
+            names.extend(ticked);
+        }
+        e.facets.retain(|f| match &f.from {
+            Some((of, l)) if *of == field => {
+                names.extend(l.iter().cloned());
+                false
+            }
+            _ => true,
+        });
+        let all = 0..=data.texts.len();
+        let ticked = all.filter(|&k| names.contains(&data.texts.get(k).cloned()));
+        let ticked = ticked.collect();
+        let same = d.value_colors.as_ref().is_some_and(|c| c.0 == field);
+        if same || std::mem::take(&mut e.recolor) {
+            d.value_colors = Some((field.clone(), value_colors(&data)));
+        }
+        e.list = Some(ValueList {
+            field,
+            generation,
+            counts: vec![0; data.texts.len() + 1],
+            data,
+            ticked,
+        });
+        d.filter_dirty = true;
+    }
+
+    /// Something else was chosen in the left panel.
+    fn picked(&mut self) {
+        self.doc.filter_dirty = true;
+        if self.mode != Mode::Select {
+            return;
+        }
+        self.refilter();
+        let Some(m) = self.doc.model.clone() else {
+            return;
+        };
+        let e = &self.doc.explore;
+        let node = self.doc.node_filter;
+        let list = e.list.as_ref().filter(|l| !l.ticked.is_empty());
+        let found: HashSet<u32> = match (node, list) {
+            (None, None) => HashSet::new(),
+            _ => self
+                .doc
+                .filtered
+                .par_iter()
+                .copied()
+                .filter(|&p| node.is_none_or(|n| in_node(&m, p, n)))
+                .filter(|&p| list.is_none_or(|l| l.ticked.contains(&l.at(p))))
+                .collect(),
+        };
+        self.doc.explore.chosen = Some(found.len());
+        self.doc.focus = found.iter().min().copied();
+        self.doc.selected = found;
+        if let Some(p) = self.doc.focus {
+            self.scroll_to(p);
+        }
+        self.status = format!("{} element(s) selected.", fmt_n(self.doc.selected.len()));
+    }
+
+    fn switch(&mut self, mode: Mode) {
+        self.mode = mode;
+        // Filters from before stay as they are while clicks select.
+        if mode != Mode::Select {
+            self.fade_rest = mode == Mode::Fade;
+        }
+    }
+
+    fn set_mode(&mut self, mode: Mode) {
+        if self.mode != mode {
+            self.switch(mode);
+            self.picked();
+            self.touch_3d();
+        }
+    }
+
+    fn members(&self, g: Group) -> Vec<u32> {
+        let Some(m) = &self.doc.model else {
+            return Vec::new();
+        };
+        let e = &self.doc.explore;
+        let all = e.pool.par_iter().copied();
+        match (g, &e.list) {
+            (Group::Value(k), Some(l)) => all.filter(|&p| l.at(p) == k).collect(),
+            (Group::Value(_), None) => Vec::new(),
+            (Group::Node(n), _) => {
+                // (The tree counts everything, whatever is chosen now.)
+                let all = 0..m.products.len() as u32;
+                let (deleted, plan) = (&self.doc.user_deleted, self.current_plan());
+                let live = all.into_par_iter().filter(|&p| {
+                    let r = m.products[p as usize].rec;
+                    m.flags(r) & flags::TYPE_OBJECT == 0 && !hidden(deleted, plan, r)
+                });
+                live.filter(|&p| in_node(m, p, n)).collect()
+            }
+        }
+    }
+
+    fn pick_group(&mut self, g: Group, more: bool) {
+        match g {
+            Group::Value(k) => {
+                let Some(l) = &mut self.doc.explore.list else {
+                    return;
+                };
+                let alone = l.ticked.len() == 1 && l.ticked.contains(&k);
+                if more {
+                    if !l.ticked.remove(&k) {
+                        l.ticked.insert(k);
+                    }
+                } else {
+                    l.ticked.clear();
+                    if !alone {
+                        l.ticked.insert(k);
+                    }
+                }
+            }
+            Group::Node(n) => {
+                let same = self.doc.node_filter == Some(n);
+                self.doc.node_filter = (!same).then_some(n);
+            }
+        }
+        self.picked();
+    }
+
+    fn group_do(&mut self, g: Group, what: GroupDo) {
+        match what {
+            GroupDo::Pick(more) => self.pick_group(g, more),
+            GroupDo::Open => {
+                let e = &mut self.doc.explore;
+                if let Group::Value(k) = g {
+                    if !e.open.remove(&k) {
+                        e.open.insert(k);
+                    }
+                    e.rows_dirty = true;
+                }
+            }
+            GroupDo::Mode(mode) => {
+                self.switch(mode);
+                match g {
+                    Group::Value(_) => {
+                        if let Some(l) = &mut self.doc.explore.list {
+                            l.ticked.clear();
+                        }
+                    }
+                    Group::Node(_) => self.doc.node_filter = None,
+                }
+                self.pick_group(g, false);
+                self.touch_3d();
+            }
+            GroupDo::Add => {
+                let all = self.members(g);
+                self.doc.selected.extend(all);
+                self.doc.focus = self.doc.focus.or(self.doc.selected.iter().min().copied());
+            }
+            GroupDo::Remove => {
+                for p in self.members(g) {
+                    self.doc.selected.remove(&p);
+                }
+                if self
+                    .doc
+                    .focus
+                    .is_some_and(|f| !self.doc.selected.contains(&f))
+                {
+                    self.doc.focus = self.doc.selected.iter().min().copied();
+                }
+            }
+            GroupDo::Hide => {
+                let all = self.members(g);
+                self.doc.hidden_3d.extend(all);
+                self.touch_3d();
+            }
+            GroupDo::Zoom => {
+                let all = self.members(g);
+                if let Some(v) = &mut self.viewer {
+                    let key = self.doc.key;
+                    let boxes = all.iter().filter_map(|&p| v.bounds_of(key, p));
+                    if let Some(b) = boxes.reduce(viewer::join) {
+                        v.fit(b);
+                    }
+                }
+            }
+        }
+    }
+
+    // ----- the left panel --------------------------------------------------------------------
+
+    pub fn left_panel(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        if !self.others.is_empty() {
+            // Can change which file is edited.
+            self.file_list(ui);
+            ui.separator();
+        }
+        let Some(m) = self.doc.model.clone() else {
+            return;
+        };
+        self.load_find_names();
+        self.load_values();
+        let e = &mut self.doc.explore;
+        // Selected in another way: nothing is chosen here any more.
+        if self.mode == Mode::Select && e.chosen.is_some_and(|n| n != self.doc.selected.len()) {
+            e.chosen = None;
+            self.doc.node_filter = None;
+            if let Some(l) = &mut e.list {
+                l.ticked.clear();
+            }
+        }
+
+        // ----- search -----
+        ui.horizontal(|ui| {
+            let clear = !self.doc.search.is_empty();
+            let width = ui.available_width() - if clear { 30.0 } else { 0.0 };
+            let r = ui
+                .add_sized(
+                    [width, 26.0],
+                    egui::TextEdit::singleline(&mut self.doc.search)
+                        .align(egui::Align2::LEFT_CENTER)
+                        .hint_text("Search name, tag, class, GlobalId"),
+                )
+                .on_hover_text("You can also paste a list of GlobalIds (Ctrl+F)");
+            if std::mem::take(&mut self.focus_search) {
+                r.request_focus();
+            }
+            if r.changed() {
+                self.doc.filter_dirty = true;
+            }
+            if clear && ui.button("x").on_hover_text("Clear").clicked() {
+                self.doc.search.clear();
+                self.doc.filter_dirty = true;
+            }
+        });
+        if ui
+            .link("Advanced search…")
+            .on_hover_text("Several conditions on any property (Ctrl+Shift+F)")
+            .clicked()
+        {
+            self.find_open = true;
+        }
+        ui.separator();
+
+        // ----- by what -----
+        ui.strong("Organise by");
+        let names = self.doc.find_names.clone().unwrap_or_default();
+        let phase = self.phase_field();
+        let now = self.doc.explore.field.clone();
+        let mut to = None;
+        ui.horizontal_wrapped(|ui| {
+            let mut chips: Vec<(&str, &str)> = vec![
+                (STRUCTURE, STRUCTURE),
+                ("Class", "Class"),
+                ("Material", "Material"),
+                ("Name", "Name"),
+            ];
+            if let Some(p) = &phase {
+                chips.push(("Phase", p));
+            }
+            let other = short(&now);
+            if !chips.iter().any(|c| c.1 == now) {
+                chips.push((&other, &now));
+            }
+            for (text, field) in chips {
+                let r = ui.selectable_label(now == field, text);
+                if r.on_hover_text(field).clicked() {
+                    to = Some(field.to_string());
+                }
+            }
+            if let Some(f) = lists::field_menu(ui, "More…", &names, false) {
+                to = Some(f);
+            }
+        });
+        if let Some(f) = to {
+            self.organise(f);
+        }
+        ui.add_space(2.0);
+        ui.strong("A click on a group");
+        let mut mode = self.mode;
+        ui.horizontal_wrapped(|ui| {
+            for (m, text, hint) in [
+                (Mode::Only, "Shows only it", "Everything else is hidden"),
+                (Mode::Fade, "Fades others", "The rest stays, see-through"),
+                (Mode::Select, "Selects it", "To edit, colour or delete it"),
+            ] {
+                ui.selectable_value(&mut mode, m, text).on_hover_text(hint);
+            }
+        });
+        self.set_mode(mode);
+        ui.separator();
+
+        // ----- what is shown -----
+        let filtering = self.doc.filtering(self.mode);
+        egui::Panel::bottom("shown")
+            .resizable(false)
+            .show(ui, |ui| {
+                ui.add_space(3.0);
+                let n = self.doc.filtered.len();
+                if filtering {
+                    ui.strong(format!("{} found", fmt_n(n)));
+                } else {
+                    ui.weak(format!("{} elements", fmt_n(n)));
+                }
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(filtering && n > 0, egui::Button::new("Select them"))
+                        .on_hover_text("Then edit, colour, hide or delete them (Ctrl+A)")
+                        .clicked()
+                    {
+                        self.select_all();
+                    }
+                    if ui
+                        .add_enabled(self.anything_off(), egui::Button::new("Show everything"))
+                        .on_hover_text("Clear all filters, and show what was hidden (Shift+H)")
+                        .clicked()
+                    {
+                        self.show_everything();
+                    }
+                });
+            });
+        if self.doc.explore.field == STRUCTURE {
+            self.structure(ui, &m);
+        } else {
+            self.value_list(ui, &m);
+        }
+    }
+
+    fn structure(&mut self, ui: &mut egui::Ui, m: &Model) {
+        let mut todo = None;
+        egui::ScrollArea::vertical()
+            .id_salt("tree")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                for r in m.spatial_roots() {
+                    self.tree_node(ui, m, r, 0, &mut todo);
+                }
+            });
+        if let Some((n, what)) = todo {
+            self.group_do(Group::Node(n), what);
+        }
+    }
+
+    fn tree_node(
+        &self,
+        ui: &mut egui::Ui,
+        m: &Model,
+        n: u32,
+        depth: usize,
+        todo: &mut Option<(u32, GroupDo)>,
+    ) {
+        let node = &m.spatial[n as usize];
+        let class = m.class_name(node.class);
+        let kind = plain_class(class).replace("Building storey", "Storey");
+        let title = format!("{kind} {}", node.name);
+        let title = title.trim_end();
+        let count = self.doc.node_counts.get(n as usize);
+        let count = count.map_or(node.count as usize, |&n| n as usize);
+        let on = self.doc.node_filter == Some(n);
+        let mut label = |ui: &mut egui::Ui| {
+            let r = ui.selectable_label(on, format!("{title}  ({})", fmt_n(count)));
+            if r.clicked() {
+                *todo = Some((n, GroupDo::Pick(false)));
+            }
+            r.context_menu(|ui| {
+                if let Some(a) = group_menu(ui) {
+                    *todo = Some((n, a));
+                }
+            });
+        };
+        if node.children.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add_space(ui.spacing().indent);
+                label(ui);
+            });
+            return;
+        }
+        let id = ui.make_persistent_id(("node", n));
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, depth < 3)
+            .show_header(ui, label)
+            .body(|ui| {
+                for &c in &node.children {
+                    self.tree_node(ui, m, c, depth + 1, todo);
+                }
+            });
+    }
+
+    fn make_rows(&mut self) {
+        let e = &mut self.doc.explore;
+        let Some(l) = e.list.as_ref().filter(|_| e.rows_dirty) else {
+            return;
+        };
+        e.rows_dirty = false;
+        let q = e.search.trim().to_lowercase();
+        let fits = |&k: &usize| {
+            (l.counts[k] > 0 || l.ticked.contains(&k))
+                && (q.is_empty() || l.title(k).to_lowercase().contains(&q))
+        };
+        let mut groups: Vec<usize> = (0..l.counts.len()).filter(fits).collect();
+        if e.by_count {
+            groups.sort_by_key(|&k| std::cmp::Reverse(l.counts[k]));
+        }
+        let mut inside: HashMap<usize, Vec<Row>> = HashMap::new();
+        if !e.open.is_empty() {
+            for &p in &e.pool {
+                let k = l.at(p);
+                if e.open.contains(&k) {
+                    inside.entry(k).or_default().push(Row::Element(p));
+                }
+            }
+        }
+        e.rows.clear();
+        for k in groups {
+            e.rows.push(Row::Group(k));
+            e.rows.extend(inside.remove(&k).unwrap_or_default());
+        }
+    }
+
+    fn value_list(&mut self, ui: &mut egui::Ui, m: &Model) {
+        self.make_rows();
+        let field = self.doc.explore.field.clone();
+        let e = &mut self.doc.explore;
+        let Some(l) = e.list.as_ref().filter(|l| l.field == field) else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.weak("Sorting the elements…");
+            });
+            return;
+        };
+        let colored = matches!(&self.doc.value_colors, Some((f, _)) if *f == field);
+        let mut color = colored;
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut color, "Colours")
+                .on_hover_text("A colour in 3D for each group; the file does not change");
+            let text = if e.by_count {
+                "Largest first"
+            } else {
+                "A to Z"
+            };
+            if ui.button(text).on_hover_text("Change the order").clicked() {
+                e.by_count = !e.by_count;
+                e.rows_dirty = true;
+            }
+            let groups = l.counts.iter().filter(|&&n| n > 0).count();
+            ui.weak(format!("{} groups", fmt_n(groups)));
+        });
+        if l.counts.len() > 15 {
+            let search = egui::TextEdit::singleline(&mut e.search)
+                .hint_text("Search these groups")
+                .desired_width(f32::INFINITY);
+            e.rows_dirty |= ui.add(search).changed();
+        }
+        if color != colored {
+            self.doc.value_colors = color.then(|| (field, value_colors(&l.data)));
+            self.doc.state_sig = (u64::MAX, 0);
+        }
+        let none = l.data.texts.len();
+        let mut todo = None;
+        let mut element = None;
+        let (doc, e) = (&self.doc, &self.doc.explore);
+        let Some(l) = &e.list else { return };
+        egui::ScrollArea::vertical()
+            .id_salt("groups")
+            .auto_shrink(false)
+            .show_rows(ui, 20.0, e.rows.len(), |ui, range| {
+                for i in range {
+                    let k = match e.rows[i] {
+                        Row::Group(k) => k,
+                        Row::Element(p) => {
+                            let name = display_attr(&doc.overrides, m, p, "Name");
+                            let tag = display_attr(&doc.overrides, m, p, "Tag");
+                            let text = match (name.is_empty(), tag.is_empty()) {
+                                (true, true) => m.products[p as usize].guid.to_string(),
+                                (_, true) => name,
+                                (true, false) => tag,
+                                _ => format!("{name}  ·  {tag}"),
+                            };
+                            ui.horizontal(|ui| {
+                                ui.set_height(20.0);
+                                ui.add_space(42.0);
+                                let on = doc.selected.contains(&p);
+                                let r = ui.add(egui::Button::selectable(on, text).truncate());
+                                if r.double_clicked() {
+                                    element = Some((p, false, true));
+                                } else if r.clicked() {
+                                    let more = ui.input(|i| i.modifiers.command);
+                                    element = Some((p, more, false));
+                                }
+                            });
+                            continue;
+                        }
+                    };
+                    ui.horizontal(|ui| {
+                        ui.set_height(20.0);
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        if arrow(ui, e.open.contains(&k)) {
+                            todo = Some((k, GroupDo::Open));
+                        }
+                        let mut on = l.ticked.contains(&k);
+                        if ui.checkbox(&mut on, "").changed() {
+                            todo = Some((k, GroupDo::Pick(true)));
+                        }
+                        if colored {
+                            let size = egui::vec2(12.0, 12.0);
+                            let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                            let c = match k == none {
+                                true => NO_VALUE_COLOR,
+                                false => value_color(k),
+                            };
+                            ui.painter().rect_filled(r, 3.0, tools::color32(c));
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add_space(6.0);
+                            ui.weak(fmt_n(l.counts[k]));
+                            let side = egui::Layout::left_to_right(egui::Align::Center);
+                            ui.with_layout(side, |ui| {
+                                let mut text = egui::RichText::new(l.title(k));
+                                if k == none {
+                                    text = text.italics();
+                                }
+                                let r = ui.add(egui::Button::selectable(on, text).truncate());
+                                if r.clicked() {
+                                    let more = ui.input(|i| i.modifiers.command);
+                                    todo = Some((k, GroupDo::Pick(more)));
+                                }
+                                r.context_menu(|ui| {
+                                    if let Some(a) = group_menu(ui) {
+                                        todo = Some((k, a));
+                                    }
+                                });
+                            });
+                        });
+                    });
+                }
+            });
+        if let Some((k, what)) = todo {
+            self.group_do(Group::Value(k), what);
+        }
+        if let Some((p, more, zoom)) = element {
+            if !more {
+                self.doc.selected.clear();
+            }
+            self.doc.selected.insert(p);
+            self.doc.focus = Some(p);
+            self.scroll_to(p);
+            if zoom {
+                self.fit_3d();
+            }
+        }
+    }
+
+    // ----- what is filtered ------------------------------------------------------------------
+
+    /// Is something not shown, because of a filter or because it is hidden?
+    pub fn anything_off(&self) -> bool {
+        self.doc.filtering(self.mode)
+            || !self.doc.hidden_3d.is_empty()
+            || self.doc.isolate_3d.is_some()
+            || self.fade_others
+    }
+
+    pub fn show_everything(&mut self) {
+        self.doc.clear_filters();
+        self.fade_others = false;
+        self.show_all_3d();
+        self.status = "Everything is shown.".into();
+    }
+
+    /// A line with what is filtered or hidden, to take each away.
+    pub fn filter_bar(&mut self, ui: &mut egui::Ui) {
+        if !self.anything_off() && self.doc.value_colors.is_none() {
+            return;
+        }
+        let blue = egui::Color32::from_rgb(110, 170, 250);
+        let chip = |ui: &mut egui::Ui, text: String| {
+            let text = egui::RichText::new(format!("{text}   x")).color(blue);
+            let r = ui.add(egui::Button::new(text).small());
+            r.on_hover_text("Click to take this away").clicked()
+        };
+        let mut changed = false;
+        let filters = self.mode != Mode::Select;
+        let (off, fade) = (self.anything_off(), self.fade_rest);
+        ui.horizontal_wrapped(|ui| {
+            let doc = &mut self.doc;
+            let e = &mut doc.explore;
+            if off {
+                ui.weak(if fade { "Not faded:" } else { "Shown:" });
+            }
+            let q = doc.search.trim();
+            if !q.is_empty() && chip(ui, format!("“{}”", short(q))) {
+                doc.search.clear();
+                changed = true;
+            }
+            let node = doc.node_filter.filter(|_| filters);
+            if let (Some(n), Some(m)) = (node, &doc.model) {
+                let node = &m.spatial[n as usize];
+                let name = match node.name.as_str() {
+                    "" => plain_class(m.class_name(node.class)),
+                    n => short(n),
+                };
+                if chip(ui, format!("In: {name}")) {
+                    doc.node_filter = None;
+                    changed = true;
+                }
+            }
+            let mut gone = None;
+            for (k, f) in e.facets.iter().enumerate() {
+                if chip(ui, f.text.clone()) {
+                    gone = Some(k);
+                }
+            }
+            if let Some(k) = gone {
+                e.facets.remove(k);
+                changed = true;
+            }
+            if let Some(l) = e.list.as_mut().filter(|l| filters && !l.ticked.is_empty()) {
+                if chip(ui, l.words()) {
+                    l.ticked.clear();
+                    changed = true;
+                }
+            }
+            let hidden = doc.hidden_3d.len();
+            if hidden > 0 && chip(ui, format!("{} hidden", fmt_n(hidden))) {
+                doc.hidden_3d.clear();
+                changed = true;
+            }
+            if let Some(n) = doc.isolate_3d.as_ref().map(|l| l.len()) {
+                if chip(ui, format!("Only {} element(s)", fmt_n(n))) {
+                    doc.isolate_3d = None;
+                    changed = true;
+                }
+            }
+            if self.fade_others && chip(ui, "Only the selection solid".into()) {
+                self.fade_others = false;
+                changed = true;
+            }
+            if let Some(f) = doc.value_colors.as_ref().map(|c| short(&c.0)) {
+                if chip(ui, format!("Colours by {f}")) {
+                    doc.value_colors = None;
+                    changed = true;
+                }
+            }
+            if self.anything_off() {
+                if ui.small_button("Show everything").clicked() {
+                    self.show_everything();
+                }
+                if self.doc.filtered.is_empty() {
+                    ui.colored_label(egui::Color32::ORANGE, "No element fits all of these.");
+                }
+            }
+        });
+        if changed {
+            self.doc.filter_dirty = true;
+            self.touch_3d();
+        }
+    }
+
+    // ----- acting on the selection -----------------------------------------------------------
+
+    pub fn act(&mut self, a: Act) {
+        match a {
+            Act::Zoom => self.fit_3d(),
+            Act::Hide => self.hide_selected(),
+            Act::Only => self.isolate_selected(),
+            Act::Fade => {
+                self.fade_others = true;
+                self.touch_3d();
+            }
+            Act::Similar(field) => self.select_similar(field),
+            Act::Color => self.color_dialog = Some(self.last_color),
+            Act::AddProperty => {
+                self.add_dialog = Some(AddDialog {
+                    kind: "IfcLabel".into(),
+                    ..Default::default()
+                })
+            }
+            Act::Delete => self.delete_selected(),
+            Act::Clear => {
+                self.doc.selected.clear();
+                self.doc.focus = None;
+            }
+            Act::Everything => self.show_everything(),
+        }
+    }
+
+    /// Selects all elements with the same value as the one shown on the right.
+    fn select_similar(&mut self, field: String) {
+        let (Some(m), Some(p)) = (self.doc.model.clone(), self.doc.focus) else {
+            return;
+        };
+        if self.busy.is_some() {
+            return;
+        }
+        // Of what is shown now, if the element is.
+        self.find_in_shown =
+            self.doc.filtering(self.mode) && self.doc.filtered.binary_search(&p).is_ok();
+        self.busy = Some(("Searching".into(), 0.5));
+        let (tx, ctx, key) = (self.tx.clone(), self.ctx.clone(), self.doc.key);
+        let edits = self.doc.edits.clone();
+        std::thread::spawn(move || {
+            let v = ifc_core::query::values(&m, &Field::parse(&field), &edits);
+            let own = v.of[p as usize];
+            let msg = match v.texts.get(own as usize) {
+                Some(t) => {
+                    let hits = v.of.iter().map(|&k| k == own).collect();
+                    let text = format!("{field} = {t}");
+                    Msg::Found(key, FindAction::Select, text, hits)
+                }
+                None => Msg::Note(format!("This element has no {field}.")),
+            };
+            tx.send(msg).ok();
+            ctx.request_repaint();
+        });
+    }
+
+    /// The buttons at the top of the right panel.
+    pub fn act_buttons(&mut self, ui: &mut egui::Ui) {
+        let mut act = None;
+        let phase = self.phase_field();
+        ui.horizontal_wrapped(|ui| {
+            for (text, hint, a) in [
+                ("Zoom to", "F", Act::Zoom),
+                ("Hide", "H", Act::Hide),
+                ("Show only", "Hide everything else (I)", Act::Only),
+                ("Colour…", "Written to the file on saving (C)", Act::Color),
+            ] {
+                if ui.button(text).on_hover_text(hint).clicked() {
+                    act = Some(a);
+                }
+            }
+            ui.menu_button("Select similar", |ui| {
+                for (text, field) in similar(phase.as_deref()) {
+                    if ui.button(text).clicked() {
+                        act = Some(Act::Similar(field));
+                    }
+                }
+            });
+            let red = egui::RichText::new("Delete").color(egui::Color32::from_rgb(235, 95, 85));
+            let hint = "Nothing is lost: you can undo it, and your original file stays as it is \
+                        (Del)";
+            if ui.button(red).on_hover_text(hint).clicked() {
+                act = Some(Act::Delete);
+            }
+            if ui.button("Deselect").on_hover_text("Esc").clicked() {
+                act = Some(Act::Clear);
+            }
+        });
+        if let Some(a) = act {
+            self.act(a);
+        }
+    }
+
+    /// The right panel while nothing is selected.
+    pub fn nothing_selected(&self, ui: &mut egui::Ui) {
+        ui.heading("Nothing selected");
+        ui.add_space(6.0);
+        for (what, how) in [
+            ("Select an element", "click it in 3D or in the table"),
+            (
+                "Select several",
+                "Ctrl+click, or Select box above the 3D view",
+            ),
+            (
+                "Select a whole group",
+                "choose “Selects it” on the left, then click the group",
+            ),
+            ("See what you can do", "right-click an element"),
+        ] {
+            ui.strong(what);
+            ui.label(how);
+            ui.add_space(6.0);
+        }
+        if let Some(m) = &self.doc.model {
+            ui.separator();
+            ui.weak(self.doc.name());
+            let n = m.products.len();
+            ui.weak(format!("{} · {} objects", m.schema_id, fmt_n(n)));
+        }
+    }
+}
+
+/// The small triangle that opens a group.
+fn arrow(ui: &mut egui::Ui, open: bool) -> bool {
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(12.0, 18.0), egui::Sense::click());
+    let resp = resp.on_hover_text("Show its elements here");
+    let c = r.center();
+    let p = |x: f32, y: f32| egui::pos2(c.x + x, c.y + y);
+    let corners = match open {
+        true => vec![p(-4.0, -2.5), p(4.0, -2.5), p(0.0, 3.5)],
+        false => vec![p(-2.5, -4.0), p(3.5, 0.0), p(-2.5, 4.0)],
+    };
+    let color = ui.style().interact(&resp).fg_stroke.color;
+    let shape = egui::Shape::convex_polygon(corners, color, egui::Stroke::NONE);
+    ui.painter().add(shape);
+    resp.clicked()
+}
+
+fn group_menu(ui: &mut egui::Ui) -> Option<GroupDo> {
+    let mut out = None;
+    ui.set_min_width(180.0);
+    let mut item = |ui: &mut egui::Ui, text: &str, a: GroupDo| {
+        if ui.button(text).clicked() {
+            out = Some(a);
+            ui.close();
+        }
+    };
+    item(ui, "Show only this group", GroupDo::Mode(Mode::Only));
+    item(ui, "Fade the others", GroupDo::Mode(Mode::Fade));
+    item(ui, "Hide this group", GroupDo::Hide);
+    item(ui, "Zoom to it", GroupDo::Zoom);
+    ui.separator();
+    item(ui, "Select it", GroupDo::Mode(Mode::Select));
+    item(ui, "Add to the selection", GroupDo::Add);
+    item(ui, "Take out of the selection", GroupDo::Remove);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_words() {
+        assert_eq!(plain_class("IfcElementAssembly"), "Element assembly");
+        assert_eq!(plain_class("IfcBeam"), "Beam");
+        assert_eq!(plain_class("Other"), "Other");
+    }
+
+    #[test]
+    fn pasted_guids() {
+        let (a, b) = ("0tKac4XvD1$Rk_ZZZZZZZZ", "3VTFqLhXvD1RkAAAAAAAAA");
+        let text = format!("{a}, {b}\n\"{a}\"");
+        assert_eq!(only_guids(&text), Some([a, b].into()));
+        assert_eq!(only_guids("HEA200"), None);
+        assert_eq!(only_guids(&format!("{a} beam")), None);
+        assert_eq!(only_guids("  "), None);
+    }
+}

@@ -142,36 +142,33 @@ pub fn stem(m: &Model) -> String {
 impl App {
     pub fn tools_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("Tools", |ui| {
-            if ui
-                .button("Split into files…")
-                .on_hover_text("Save the selected elements, or each storey, as a file of its own")
-                .clicked()
-            {
+            if explore::big_item(
+                ui,
+                "Split into files…",
+                "Save the selection, or each storey, phase, …, as its own file",
+            ) {
                 self.tools.split = Some(Split {
                     by: "Storey".into(),
                     parts: None,
                 });
                 self.load_find_names();
             }
-            if ui
-                .button("Build sequence…")
-                .on_hover_text("Steps with dates and elements, and the model on any date")
-                .clicked()
-            {
+            if explore::big_item(
+                ui,
+                "Build sequence…",
+                "Phases with dates; play them on a time slider",
+            ) {
                 self.open_sequence();
                 self.load_find_names();
             }
-            if ui
-                .button("Compare two versions…")
-                .on_hover_text("Show what was added, removed and changed")
-                .clicked()
-            {
+            if explore::big_item(
+                ui,
+                "Compare two versions…",
+                "See what was added, removed and changed",
+            ) {
                 self.open_versions();
             }
-            if ui
-                .button("Clash check…")
-                .on_hover_text("Find elements that run into each other")
-                .clicked()
+            if explore::big_item(ui, "Clash check…", "Find elements that run into each other")
                 && self.tools.clashes.is_none()
             {
                 self.close_sequence();

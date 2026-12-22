@@ -171,7 +171,7 @@ impl App {
                 if (space && !self.show_spaces) || v.bounds_of(d.key, p).is_none() {
                     continue;
                 }
-                match d.kept_from_view(p, self.filters_3d) {
+                match d.kept_from_view(p, !self.fade_rest) {
                     true => hide.push(p),
                     false => show.push(p),
                 }
@@ -288,11 +288,7 @@ impl App {
             d.hidden_3d = f.hidden.as_ref().map(&mut find).unwrap_or_default();
             d.isolate_3d = f.shown.as_ref().map(&mut find);
             // Filters of the table would hide more.
-            d.search.clear();
-            d.class_filter.clear();
-            d.node_filter = None;
-            d.data_filter = None;
-            d.filter_dirty = true;
+            d.clear_filters();
             d.value_colors = None;
             d.selected.clear();
             d.focus = None;

@@ -24,24 +24,43 @@ green **build** run, and download **IFC-Rustify-windows** from its artifacts. It
 ## Desktop app
 
 Open a file with **Open…**, by dropping it on the window, or by passing it on the command line.
+**Recent** has the files opened before. **Help** (F1) explains the usual tasks and lists all keys.
 
-- **Left panel:** the spatial structure (click a storey to show only its elements) and the
-  classes in the model (tick classes to filter, for example `IfcFurniture`).
+The window has a simple order: **left** you find elements and choose what is shown, in the
+**middle** is the model, and **right** is what you can do with the selected elements.
+
+- **Left panel:**
+  - **Search** by name, tag, class or GlobalId. A pasted list of GlobalIds (from BIMvision or
+    Trimble Connect) works too. **Advanced search…** combines conditions.
+  - **Organise by** structure, class, material, name, phase, or with **More…** any property. Every
+    group shows how many elements it has. Open one with its triangle to see them.
+  - **A click on a group** shows only it, fades the others, or selects it: choose which. Tick
+    several groups to combine them.
+  - Choose something else to organise by, and what you chose before goes on filtering: first a
+    phase, then a material, then a name.
+  - **Colours** gives each group its own colour in 3D, only for viewing.
+  - Right-click a group to hide it, zoom to it, or add it to the selection.
+  - **Select them** selects everything that is found; **Show everything** takes all filters away.
+- **The line above the 3D view** tells what is filtered, hidden or faded. Click one to take it away.
+- **Right panel:** zoom to, hide, show only, colour or delete the selected elements, or select
+  similar ones (same class, name, material, storey, tag or phase). Below are the attributes and
+  property sets (including those from the type). Type a new name, tag or other text and **Apply** it
+  to every selected element.
+- **Right-click an element** in 3D or in the table for the same actions.
 - **3D view:** the model in its colours from the file (styles of the shapes, or of their
-  materials); elements without one, or all of them with "File colours" off, are coloured by class.
-  "Light background" switches the 3D view between white and dark, and is remembered. Drag to turn the view around the point you press, right-drag (or Shift+drag) to pan,
-  scroll to zoom, click to select (Ctrl+click adds to the selection). **Fit**, **Hide**,
-  **Isolate** and **Show all** work on the selection. With **Filters apply to 3D** ticked, the 3D
-  view shows only what the table lists, so clicking a storey in the tree shows just that storey.
-  Spaces are hidden unless **Spaces** is ticked.
-  **Fade others (T)** makes everything but the selected elements see-through; you can still click
-  the faded ones. Transparent colours in the file (glass) are shown transparent.
+  materials), else coloured by class. Drag to turn the view around the point you press, right-drag
+  (or Shift+drag) to move it, scroll to zoom, click to select (Ctrl+click adds to the selection).
   Click a side, an edge or a corner of the **view cube** to look from there, or drag it.
-  **Parallel (P)** switches between perspective and parallel projection, as in drawings.
-  **Best shading (Q)** adds better light, soft shadows and edge lines; its cost does not depend on
-  the size of the model. Turn it off for slow graphics cards.
-  Only what can be seen is drawn. If a huge model still turns slowly, small elements are left out
-  while the view moves, and come back when it rests.
+  Transparent colours in the file (glass) are shown transparent. Only what can be seen is drawn. If
+  a huge model still turns slowly, small elements are left out while the view moves, and come back
+  when it rests. The **View** menu has:
+  - light or dark background, which is remembered;
+  - best shading (Q): better light, soft shadows and edge lines, whatever the size of the model.
+    Turn it off for slow graphics cards;
+  - parallel projection (P), as in drawings;
+  - colours from the file, or by class;
+  - fade everything but the selection (T): you can still click the faded elements;
+  - rooms (spaces), the table, and type objects in the lists.
 - **Colour… (C):** gives the selected elements a colour and transparency. It is written into the IFC
   file on saving. Parts that share a shape with others are given their own record, so the others
   keep their colour.
@@ -67,7 +86,7 @@ Open a file with **Open…**, by dropping it on the window, or by passing it on 
   at the cut and **To selection** moves the planes through the selected elements. Cut surfaces are filled in the element's colour, with an outline, and can be clicked
   to select it. **Box** shows only what is inside a box, first around the selected elements, with a
   field for each side. Sections change only the view, never the file.
-- **Columns and groups…** (above the table) chooses what the table shows: attributes, material,
+- **Columns and totals…** (above the table) chooses what the table shows: attributes, material,
   storey, any property, and the length, area, volume and weight calculated from the 3D shapes
   (holes are taken off). Group the table by one or more of them, for example material and then name:
   every group shows how many elements it has and the totals of the columns with numbers. Click a
@@ -76,8 +95,8 @@ Open a file with **Open…**, by dropping it on the window, or by passing it on 
     volume × density: that of the file, else the usual one for steel, concrete, aluminium, timber or
     glass recognised by the name of the material; no weight is shown for other materials. Values
     the file has itself (such as `NetWeight`) can be added as columns next to them.
-- **Export…** saves the table for Excel (`.xlsx`, with a second sheet for the totals of the groups)
-  or as CSV. **Import…** takes over what you changed there: Name, Tag, Description and other texts,
+- **Excel > Export the table…** saves it for Excel (`.xlsx`, with a second sheet for the totals of the groups)
+  or as CSV. **Import changes…** takes over what you changed there: Name, Tag, Description and other texts,
   and properties. Rows are matched by their `GlobalId` column, so they can be sorted or removed. A
   new column titled `Set.Property` adds that property. You see what changes before it is applied, and
   one Undo takes it all back.
@@ -102,7 +121,7 @@ Open a file with **Open…**, by dropping it on the window, or by passing it on 
   ones against a class or another open file. Elements that only touch are never a clash, and parts
   of the same assembly are left out unless you ask for them. Click a clash to see the two in red and
   green; **Export…** saves the list with depths and places.
-- **Views… (V)** keeps the camera, sections, colours, hidden and selected elements under a name, to
+- **Saved views (V)** keeps the camera, sections, colours, hidden and selected elements under a name, to
   go back to with a click. They are kept next to the model in `name.views.json`: pass it on with the
   model to share them.
 - **Measure (M):** measures between points, lines and surfaces. What a click would take lights up
@@ -118,27 +137,20 @@ Open a file with **Open…**, by dropping it on the window, or by passing it on 
   - **Angle** takes three points and gives the angle at the second.
   - Above the view: the last distance and its differences in X, Y and height. Esc cancels a started
     measurement. Cut surfaces of a section can be measured too.
-- **Table (below the 3D view):** every element, with Class, Name, Tag, Container and GlobalId. Search by name, tag,
-  GlobalId or class. Click to select; Ctrl+click and Shift+click select several.
-- **Right panel:** the selected element's attributes and property sets (including those from its
-  type), and an editor for text attributes (Tag, Name, Description, ObjectType, …) that applies
-  to every selected element.
-- **Select by GlobalId…:** paste GlobalIds copied from BIMvision or Trimble Connect.
-- **Box select (B):** turn it on in the 3D toolbar, then drag a box. Dragging to the right selects
+- **Table (below the 3D view):** the elements that are shown, with Class, Name, Tag, Container and
+  GlobalId. Click to select; Ctrl+click and Shift+click select several.
+- **Select box (B):** turn it on above the 3D view, then drag a box. Dragging to the right selects
   elements fully inside the box (hidden ones behind included); dragging to the left also selects
   visible elements the box touches. Hold Ctrl to add to the selection, Alt to remove.
-- **Find by data… (Ctrl+F):** combine conditions on Class, Name, Tag, ObjectType, Description,
+- **Advanced search… (Ctrl+Shift+F):** combine conditions on Class, Name, Tag, ObjectType, Description,
   GlobalId, any property, or **Anything** (every attribute and property at once), then **Select**, **Add to selection**, **Remove from selection** or
   **Show only these** (filters the table and 3D view). Properties are written `Pset.Property`
   (`Pset_WallCommon.FireRating`), `*.Property` or just `Property` for any property set; the **…**
   button lists the properties in the model. Text comparisons ignore case; `>` and `<` compare
   numbers; a type's property values count for its instances. Searches see unsaved changes, and
-  **Select unsaved changes** (or the field **Changed**) finds the elements you changed.
-- **Values… (Ctrl+L):** lists the different values of a property or attribute with the number of
-  elements. Tick some and select, filter or remove those elements from the selection.
-  **Colour by value** gives each value its own colour in 3D, only for viewing.
+  **Select > What I changed** (or the field **Changed**) finds the elements you changed.
 - **Right-click a value** in the Properties panel to select (or show only) every element with the
-  same value, a different value, or that has the property at all, or to list all its values.
+  same value, a different value, or that has the property at all, or to organise the left panel by it.
 - **Double-click a property** (or right-click, **Edit value…**) to change it on every
   selected element. The value keeps its type (text, number, true/false, …), and selected elements
   without the property are skipped. Elements that share the property set but are not selected keep
@@ -147,25 +159,27 @@ Open a file with **Open…**, by dropping it on the window, or by passing it on 
 
 - **Add property…** gives every selected element a property: **Your own** (property set, name, type
   and value), or one of the **Standard IFC** ones that buildingSMART defines for those elements in
-  the file's IFC version. To add it by class, name or any other data, select with **Find by data…**
-  first. Elements that have the property already get the new value.
+  the file's IFC version. To add it by class, name or any other data, select on the left or with
+  **Advanced search…** first. Elements that have the property already get the new value.
 
-Deleting and editing only change the list of pending changes; the bottom bar shows how many
-records will be removed. Nothing is written until **Save as…**, which always writes a new file.
+Nothing is written until **Save as…**, which always writes a new file. Until then every change can be
+undone and redone, and the app asks before unsaved changes would be lost.
 
 | Shortcut | Action |
 |---|---|
 | Ctrl+O | Open |
 | Ctrl+S | Save as |
+| F1 | Help |
 | Ctrl+Z | Undo the last change |
+| Ctrl+Y | Do it again |
 | Ctrl+A | Select all elements shown |
 | Delete | Delete selected elements |
 | Esc | Clear selection |
 | F | Fit the selection (or everything) in the 3D view |
 | H | Hide selected in 3D |
-| I | Isolate selected in 3D |
-| Shift+H | Show all in 3D |
-| B | Box select on/off |
+| I | Show only the selected elements |
+| Shift+H | Show everything: no filters, nothing hidden |
+| B | Select box on/off |
 | X | Section on/off |
 | M | Measure on/off |
 | V | Saved views |
@@ -173,8 +187,8 @@ records will be removed. Nothing is written until **Save as…**, which always w
 | P | Parallel projection on/off |
 | Q | Best shading on/off |
 | C | Colour the selected elements |
-| Ctrl+F | Find by data |
-| Ctrl+L | List values |
+| Ctrl+F | Search |
+| Ctrl+Shift+F | Advanced search |
 | Ctrl+P | Save a picture |
 
 ## Command-line tool
@@ -330,6 +344,7 @@ cargo test --release
 - [x] Merging files into one
 - [x] Splitting files; comparing versions; clash check; saved views
 - [x] Build sequences (IFC work schedules) with a time slider
+- [x] Everything to find elements in one panel, actions with a right-click, help, redo
 - [x] Faster drawing of huge models: what is off screen, cut away, hidden or smaller than a pixel
   is not drawn
 

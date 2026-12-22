@@ -772,6 +772,8 @@ pub enum ViewEvent {
         /// Where, in normalised device coordinates.
         at: [f32; 2],
     },
+    /// A right-click, for a menu.
+    Menu { product: Option<Elem> },
     /// A box drawn in box-select mode. `rect` is in normalised device coordinates
     /// (x0, y0, x1, y1 with x0 < x1, y0 < y1). `window`: dragged left to right, select only what
     /// is fully inside; otherwise also what the box touches (`touched`: visible ids under it).
@@ -1066,6 +1068,8 @@ pub struct Viewer {
     drawn: std::cell::Cell<usize>,
     /// Left drag draws a selection box instead of orbiting.
     pub box_mode: bool,
+    /// The place of the view in the last frame, for a menu.
+    pub area: Option<egui::Response>,
     light_background: bool,
     drag_from: Option<egui::Pos2>,
     /// Ctrl / Alt held when the box drag started.
@@ -1260,6 +1264,7 @@ impl Viewer {
             moved: f64::NEG_INFINITY,
             drawn: Default::default(),
             box_mode: false,
+            area: None,
             light_background: false,
             drag_from: None,
             drag_mods: (false, false),
@@ -2824,6 +2829,16 @@ impl Viewer {
                 });
             }
         }
+
+        if resp.secondary_clicked() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                let x = ((pos.x - rect.min.x) * ppp) as u32;
+                let y = ((pos.y - rect.min.y) * ppp) as u32;
+                let product = self.pick(x, y);
+                event = Some(ViewEvent::Menu { product });
+            }
+        }
+        self.area = Some(resp.clone());
 
         let cube = self.view_cube(ui, rect);
         self.turn(ui.ctx());
