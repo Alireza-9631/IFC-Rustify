@@ -692,6 +692,13 @@ pub(crate) fn pending_values(
         .iter()
         .map(|e| e.targets.iter().copied().collect())
         .collect();
+    // The edits that reach each record, so that many edits (an imported table) stay fast.
+    let mut puts_of: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    for (k, t) in targets.iter().enumerate() {
+        for &r in t {
+            puts_of.entry(r).or_default().push(k as u32);
+        }
+    }
     let mut reached: FxHashSet<u32> = targets.iter().flatten().copied().collect();
     let types: Vec<u32> = reached
         .iter()
@@ -752,8 +759,15 @@ pub(crate) fn pending_values(
                 sets.extend(part(&mut look, d, true));
             }
         }
-        let has = |k: usize, r: u32| targets[k].contains(&r);
-        let sets = after(m, e, types.first().copied(), sets, &puts, &has);
+        let mut of: Vec<u32> = Vec::new();
+        for r in std::iter::once(&e).chain(types.first()) {
+            of.extend(puts_of.get(r).into_iter().flatten());
+        }
+        of.sort_unstable();
+        of.dedup();
+        let some: Vec<Put> = of.iter().map(|&k| puts[k as usize]).collect();
+        let has = |k: usize, r: u32| targets[of[k] as usize].contains(&r);
+        let sets = after(m, e, types.first().copied(), sets, &some, &has);
         let mut vals = (Vec::new(), Vec::new());
         for s in sets {
             let l = if s.from_type {

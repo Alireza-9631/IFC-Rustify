@@ -9,10 +9,13 @@ pub mod merge;
 pub mod model;
 pub mod position;
 pub mod props;
+pub mod quantity;
 pub mod query;
 pub mod schema;
 pub mod section;
+pub mod sheet;
 pub mod step;
+pub mod table;
 pub mod templates;
 
 pub use edit::{plan, save_as, Edit, SavePlan};

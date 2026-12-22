@@ -126,6 +126,36 @@ enum Cmd {
         #[arg(short, long)]
         yes: bool,
     },
+    /// Write a table of elements for Excel (.xlsx) or as CSV, with totals.
+    ///
+    /// Columns: Class, Name, Tag, Material, Storey, Pset.Property, ... and, calculated from the
+    /// 3D shapes: "3D length", "3D area", "3D volume" and "3D weight".
+    Table {
+        file: PathBuf,
+        /// The table, ending in .xlsx or .csv. Without it: only the totals on the screen.
+        output: Option<PathBuf>,
+        /// A column. Repeatable.
+        #[arg(long = "column")]
+        columns: Vec<String>,
+        /// Group by this column. Repeatable, outermost first.
+        #[arg(long = "group")]
+        groups: Vec<String>,
+        /// Only elements matching all these conditions. Repeatable. See `find --help`.
+        #[arg(long = "where")]
+        conds: Vec<String>,
+    },
+    /// Change attributes and properties to the values of a table (.xlsx, .ods or .csv) that has a
+    /// GlobalId column, and save a new file.
+    Import {
+        input: PathBuf,
+        output: PathBuf,
+        table: PathBuf,
+        /// An empty cell removes the value.
+        #[arg(long)]
+        clear: bool,
+        #[arg(short, long)]
+        yes: bool,
+    },
     /// Merge files into one, in the units of the first.
     Merge {
         output: PathBuf,
@@ -476,6 +506,102 @@ fn run(cli: Cli) -> Result<(), String> {
                 r.joined,
                 r.renewed
             );
+        }
+        Cmd::Table {
+            file,
+            output,
+            columns,
+            groups,
+            conds,
+        } => {
+            use ifc_core::{quantity, sheet, table};
+            let m = open(&file)?;
+            let hits = if conds.is_empty() {
+                vec![true; m.products.len()]
+            } else {
+                find(&m, &conds)?
+            };
+            let products: Vec<u32> = (0..m.products.len() as u32)
+                .filter(|&p| hits[p as usize] && quantity::is_element(&m, p))
+                .collect();
+            let columns = if columns.is_empty() {
+                vec!["Class".into(), "Name".into(), "Tag".into()]
+            } else {
+                columns
+            };
+            let parse = |l: &[String]| -> Vec<table::Column> {
+                l.iter().map(|c| table::Column::parse(c)).collect()
+            };
+            let (columns, by) = (parse(&columns), parse(&groups));
+            let mut all = columns.iter().chain(&by);
+            let q = if all.any(|c| matches!(c, table::Column::Shape(_))) {
+                eprintln!("  Calculating...");
+                quantity::calculate(&m)
+            } else {
+                Vec::new()
+            };
+            let cells = |c: &table::Column| table::cells(&m, c, &[], &q);
+            let data: Vec<_> = columns.iter().map(cells).collect();
+            let by_data: Vec<_> = by.iter().map(cells).collect();
+            let refs: Vec<&table::Cells> = data.iter().collect();
+            let g = table::group(&products, &by_data.iter().collect::<Vec<_>>(), &refs);
+            let line = |name: String, n: usize, sums: &[Option<(f64, usize)>]| {
+                let mut s = format!("{n:>8}  {name}");
+                for (c, sum) in columns.iter().zip(sums) {
+                    if let Some((sum, known)) = sum {
+                        s += &format!("  | {}: {}", c.title(), table::number_text(*sum, 3));
+                        if *known < n {
+                            s += &format!(" ({known} of {n})");
+                        }
+                    }
+                }
+                println!("{s}");
+            };
+            for x in &g.groups {
+                let name = format!("{}{}", "    ".repeat(x.level), x.name);
+                line(name, x.to - x.from, &x.sums);
+            }
+            line(
+                "Total".into(),
+                products.len(),
+                &table::sums(&products, &refs),
+            );
+            if let Some(path) = output {
+                let t = sheet::Table {
+                    columns: columns.into_iter().zip(&data).collect(),
+                    products: &products,
+                    groups: (!by.is_empty()).then_some((by, &g)),
+                };
+                let start = Instant::now();
+                for n in sheet::export(&m, &t, &path)? {
+                    eprintln!("Note: {n}");
+                }
+                let s = start.elapsed().as_secs_f32();
+                eprintln!("Saved {} in {s:.1}s", path.display());
+            }
+        }
+        Cmd::Import {
+            input,
+            output,
+            table,
+            clear,
+            yes,
+        } => {
+            use ifc_core::sheet;
+            let sheet = sheet::read(&table)?;
+            let m = open(&input)?;
+            let c = sheet::changes(&m, &sheet, &[], &|_| false, clear);
+            eprintln!(
+                "{} rows; {} with an unknown GlobalId, {} with a repeated one.",
+                c.rows, c.unknown, c.repeated
+            );
+            for x in &c.columns {
+                eprintln!(
+                    "  {}: {} changed, {} added, {} emptied, {} skipped {}",
+                    x.title, x.changed, x.added, x.emptied, x.skipped, x.note
+                );
+            }
+            finish(&m, c.edits, &output, yes)?;
         }
         Cmd::Edit {
             input,

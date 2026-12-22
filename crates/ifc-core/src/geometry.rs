@@ -12,8 +12,9 @@
 
 use crate::csg;
 use crate::model::{flags, Model};
+use crate::quantity::{self, Quantity};
 use crate::step::Value;
-use glam::{DMat4, DVec2, DVec3, DVec4};
+use glam::{DMat4, DVec2, DVec3, DVec4, Vec3};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::f64::consts::TAU;
@@ -60,6 +61,8 @@ pub struct Geometry {
     /// Per product index: its colour from the file (styled items, or its material's style)
     /// as sRGB 0xBBGGRR, or [`NO_COLOR`]. The top byte is the transparency (0: solid).
     pub product_colors: Vec<u32>,
+    /// Per product index: size of the shape, without the weight.
+    pub quantities: Vec<Quantity>,
     /// Geometry item types that are not supported yet, with counts.
     pub unsupported: Vec<(String, usize)>,
     pub seconds: f32,
@@ -143,7 +146,7 @@ pub fn build(m: &Model, progress: &(dyn Fn(f32) + Sync)) -> Geometry {
     let map_recs: Vec<u32> = (0..m.len() as u32)
         .filter(|&i| m.type_name(i) == "IFCREPRESENTATIONMAP")
         .collect();
-    let shared_results: Vec<(MeshF, Vec<u16>)> = map_recs
+    let shared_results: Vec<(MeshF, Vec<u16>, Quantity)> = map_recs
         .par_iter()
         .map(|&rm| {
             let mut mesh = Mesh::default();
@@ -151,7 +154,8 @@ pub fn build(m: &Model, progress: &(dyn Fn(f32) + Sync)) -> Geometry {
             if let Some(rep) = cx.attr(rm, "MappedRepresentation").and_then(|v| cx.r(&v)) {
                 cx.representation(rep, &DMat4::IDENTITY, &mut mesh, &mut uns, 0);
             }
-            (mesh.to_f32(DVec3::ZERO), uns)
+            let size = quantity::of_mesh(&mesh.positions, &mesh.indices);
+            (mesh.to_f32(DVec3::ZERO), uns, size)
         })
         .collect();
     let shared_of: FxHashMap<u32, u32> = map_recs
@@ -161,7 +165,9 @@ pub fn build(m: &Model, progress: &(dyn Fn(f32) + Sync)) -> Geometry {
         .collect();
     let mut unsupported: FxHashMap<u16, usize> = FxHashMap::default();
     let mut shared = Vec::with_capacity(shared_results.len());
-    for (mesh, uns) in shared_results {
+    let mut shared_sizes = Vec::with_capacity(shared_results.len());
+    for (mesh, uns, size) in shared_results {
+        shared_sizes.push(size);
         for t in uns {
             *unsupported.entry(t).or_default() += 1;
         }
@@ -179,6 +185,7 @@ pub fn build(m: &Model, progress: &(dyn Fn(f32) + Sync)) -> Geometry {
         instances: Vec<Instance>,
         bounds: Option<(DVec3, DVec3)>,
         unsupported: Vec<u16>,
+        quantity: Quantity,
     }
     let outs: Vec<Out> = products
         .par_iter()
@@ -242,6 +249,8 @@ pub fn build(m: &Model, progress: &(dyn Fn(f32) + Sync)) -> Geometry {
                 grow(lo - origin, hi - origin);
                 Some(mesh.to_f32(origin))
             };
+            let one = maps.len() == 1 && mesh.indices.is_empty();
+            let mut quantity = quantity::UNKNOWN;
             let mut instances = Vec::new();
             for (map_rec, xf) in maps {
                 let Some(&s) = shared_of.get(&map_rec) else {
@@ -250,6 +259,20 @@ pub fn build(m: &Model, progress: &(dyn Fn(f32) + Sync)) -> Geometry {
                 let Some((lo, hi)) = shared_bounds[s as usize] else {
                     continue;
                 };
+                match (one, scale_of(&xf)) {
+                    (true, Some(k)) => quantity = shared_sizes[s as usize].scaled(k),
+                    _ => {
+                        // Measured together with the rest.
+                        let from = &shared[s as usize];
+                        let at = |p: &[f32; 3]| xf.transform_point3(Vec3::from(*p).as_dvec3());
+                        let mut copy = Mesh {
+                            positions: from.positions.iter().map(at).collect(),
+                            indices: from.indices.clone(),
+                        };
+                        copy.orient_outward();
+                        mesh.append(&copy);
+                    }
+                }
                 let rel = DMat4::from_translation(-origin) * xf;
                 for c in corners(lo, hi) {
                     let p = rel.transform_point3(c);
@@ -261,8 +284,12 @@ pub fn build(m: &Model, progress: &(dyn Fn(f32) + Sync)) -> Geometry {
                     rows: rows_of(&rel),
                 });
             }
+            if !mesh.indices.is_empty() {
+                quantity = quantity::of_mesh(&mesh.positions, &mesh.indices);
+            }
             let color = colors.of_product(&cx, rec);
             Out {
+                quantity: quantity.scaled(cx.unit),
                 product: pi,
                 color,
                 inline,
@@ -278,12 +305,14 @@ pub fn build(m: &Model, progress: &(dyn Fn(f32) + Sync)) -> Geometry {
         unit: cx.unit,
         product_bounds: vec![[f32::NAN; 6]; m.products.len()],
         product_colors: vec![NO_COLOR; m.products.len()],
+        quantities: vec![quantity::UNKNOWN; m.products.len()],
         ..Default::default()
     };
     let mut lo = DVec3::splat(f64::INFINITY);
     let mut hi = DVec3::splat(f64::NEG_INFINITY);
     for o in outs {
         g.product_colors[o.product as usize] = o.color;
+        g.quantities[o.product as usize] = o.quantity;
         for t in o.unsupported {
             *unsupported.entry(t).or_default() += 1;
         }
@@ -364,6 +393,16 @@ fn corners(lo: DVec3, hi: DVec3) -> [DVec3; 8] {
         DVec3::new(lo.x, hi.y, hi.z),
         DVec3::new(hi.x, hi.y, hi.z),
     ]
+}
+
+/// How much larger a transform makes things, if that is the same in all directions.
+fn scale_of(m: &DMat4) -> Option<f64> {
+    let [x, y, z] = [m.x_axis, m.y_axis, m.z_axis].map(|a| a.truncate());
+    let k = x.length();
+    let near = |v: f64| v.abs() < 1e-6 * k;
+    let same = near(y.length() - k) && near(z.length() - k);
+    let square = near(x.dot(y) / k) && near(y.dot(z) / k) && near(z.dot(x) / k);
+    (k > 0.0 && same && square).then_some(k)
 }
 
 fn rows_of(m: &DMat4) -> [[f32; 4]; 3] {

@@ -5,15 +5,16 @@
 //! - `Name ~ HEA` (contains), `Tag = W01`, `ObjectType != Steel`
 //! - `Pset_BeamCommon.LoadBearing = TRUE`, `Profile = HEA200` (any property set),
 //!   `*.Weight > 100`, `Qto_BeamBaseQuantities.Length >= 6000`
-//! - `Pset_X.Fire rating exists`, `Material missing`
+//! - `Pset_X.Fire rating exists`, `Finish missing`
 //! - `Anything ~ HEA200`: in any attribute or property
+//! - `Material = S355`, `Storey = Level 2`, `Container = Level 2` (the storey, space, ... it is in)
 //! - `Changed exists`, `Changed = Tag`: elements with unsaved changes
 //!
 //! Text comparisons ignore case. `>`, `<`, `>=`, `<=` compare numbers. An instance's own
 //! property set value wins over its type's.
 
 use crate::edit::Edit;
-use crate::model::{flags, Model};
+use crate::model::{flags, Model, NONE};
 use crate::props::{changed_names, pending_values};
 use crate::step::Value;
 use rayon::prelude::*;
@@ -29,9 +30,15 @@ pub const ATTRIBUTES: &[&str] = &[
     "GlobalId",
     "LongName",
     "PredefinedType",
+    "Material",
+    "Storey",
+    "Container",
     "Anything",
     "Changed",
 ];
+
+/// Those of [`ATTRIBUTES`] that say what an element is made of and where it is.
+pub const DERIVED: &[&str] = &["Material", "Storey", "Container"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Field {
@@ -314,6 +321,46 @@ pub fn matches(
     out
 }
 
+/// What an element is made of and where it is: these are not attributes of its record. None for a
+/// real attribute.
+fn derived(m: &Model, attr: &str, edits: &[Edit]) -> Option<Vec<Option<String>>> {
+    let place = |storey: bool| {
+        let of = |p: &crate::model::Product| {
+            let mut n = p.container;
+            if storey {
+                if let Some(&own) = m.spatial_of.get(&p.rec) {
+                    n = own;
+                }
+                let mut guard = 0;
+                while n != NONE && m.type_name(m.spatial[n as usize].rec) != "IFCBUILDINGSTOREY" {
+                    n = m.spatial[n as usize].parent;
+                    guard += 1;
+                    if guard > 64 {
+                        return None;
+                    }
+                }
+            }
+            (n != NONE).then(|| m.spatial[n as usize].name.clone())
+        };
+        m.products.par_iter().map(of).collect()
+    };
+    match attr {
+        "Material" => {
+            let mut v = crate::quantity::material_names(m);
+            // Some programs only write it as a property.
+            if v.iter().any(|v| v.is_none()) {
+                for (v, p) in v.iter_mut().zip(prop_values(m, edits, None, "Material")) {
+                    *v = v.take().or(p);
+                }
+            }
+            Some(v)
+        }
+        "Storey" => Some(place(true)),
+        "Container" => Some(place(false)),
+        _ => None,
+    }
+}
+
 /// Unsaved values of the attributes: (record, attribute in lower case).
 fn edited_attrs(edits: &[Edit]) -> FxHashMap<(u32, String), String> {
     let mut out = FxHashMap::default();
@@ -363,6 +410,10 @@ fn eval(m: &Model, c: &Cond, edits: &[Edit], progress: &(dyn Fn(f32) + Sync)) ->
             })
             .collect(),
         Field::Attr(a) => {
+            if let Some(v) = derived(m, a, edits) {
+                let test = |t: &Option<String>| c.test(t.as_deref().unwrap_or_default());
+                return v.par_iter().map(test).collect();
+            }
             let edited = edited_attrs(edits);
             let low = a.to_ascii_lowercase();
             m.products
@@ -448,6 +499,7 @@ pub fn values(m: &Model, field: &Field, edits: &[Edit]) -> Values {
             let class = |p: &crate::model::Product| Some(m.class_name(p.class).to_string());
             m.products.par_iter().map(class).collect()
         }
+        Field::Attr(a) if DERIVED.contains(&&**a) => derived(m, a, edits).unwrap_or_default(),
         Field::Attr(a) => {
             let edited = edited_attrs(edits);
             let low = a.to_ascii_lowercase();
@@ -469,6 +521,11 @@ pub fn values(m: &Model, field: &Field, edits: &[Edit]) -> Values {
         }
         Field::Any => vec![None; m.products.len()],
     };
+    sort_values(texts)
+}
+
+/// Numbers the different values.
+pub(crate) fn sort_values(texts: Vec<Option<String>>) -> Values {
     let filled = |t: &Option<String>| {
         let t = t.as_ref()?.trim();
         (!t.is_empty()).then(|| t.to_string())
@@ -768,7 +825,7 @@ fn set_status(m: &Model, d: u32, c: &Cond, pset: Option<&str>, name: Option<&str
 }
 
 /// Quick check of a property's Name (its first attribute) without parsing the record.
-fn first_string_is(m: &Model, idx: u32, name: &str) -> bool {
+pub(crate) fn first_string_is(m: &Model, idx: u32, name: &str) -> bool {
     let raw = m.params_bytes(idx);
     let Some(start) = raw.iter().position(|&b| b == b'\'') else {
         return false;

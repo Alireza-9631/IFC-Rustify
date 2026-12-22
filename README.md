@@ -67,6 +67,20 @@ Open a file with **Open…**, by dropping it on the window, or by passing it on 
   at the cut and **To selection** moves the planes through the selected elements. Cut surfaces are filled in the element's colour, with an outline, and can be clicked
   to select it. **Box** shows only what is inside a box, first around the selected elements, with a
   field for each side. Sections change only the view, never the file.
+- **Columns and groups…** (above the table) chooses what the table shows: attributes, material,
+  storey, any property, and the length, area, volume and weight calculated from the 3D shapes
+  (holes are taken off). Group the table by one or more of them, for example material and then name:
+  every group shows how many elements it has and the totals of the columns with numbers. Click a
+  group to select its elements. With elements selected, their totals are shown above the table.
+  - *3D length* is the longest side of each element; *3D area* its whole surface. *3D weight* is
+    volume × density: that of the file, else the usual one for steel, concrete, aluminium, timber or
+    glass recognised by the name of the material; no weight is shown for other materials. Values
+    the file has itself (such as `NetWeight`) can be added as columns next to them.
+- **Export…** saves the table for Excel (`.xlsx`, with a second sheet for the totals of the groups)
+  or as CSV. **Import…** takes over what you changed there: Name, Tag, Description and other texts,
+  and properties. Rows are matched by their `GlobalId` column, so they can be sorted or removed. A
+  new column titled `Set.Property` adds that property. You see what changes before it is applied, and
+  one Undo takes it all back.
 - **Measure (M):** measures between points, lines and surfaces. What a click would take lights up
   under the cursor, with its name and its length, diameter or area; after the first click the distance is
   shown there too. **Automatic** takes the nearest corner, else a line, else the whole surface.
@@ -173,6 +187,12 @@ ifc-rustify-cli edit model.ifc out.ifc --changes changes.txt
 # Check that no reference points to a missing entity
 ifc-rustify-cli check out.ifc
 
+# Total weight per material and name, also as an Excel file
+ifc-rustify-cli table model.ifc weights.xlsx --column "3D weight" --group Material --group Name
+
+# Take over the changes made in an exported table
+ifc-rustify-cli import model.ifc changed.ifc table.xlsx
+
 # Merge files; the second one is moved 10 m along X and turned 90 degrees about Z
 ifc-rustify-cli merge merged.ifc steel.ifc pipes.ifc --place "2 10 0 0 0 0 90"
 
@@ -266,6 +286,7 @@ cargo test --release
 - [x] Bulk property editing, adding properties (own and standard ones)
 - [x] Transparency
 - [x] Section planes with filled cut surfaces
+- [x] Quantities from the 3D shapes; table columns, groups with totals; Excel and CSV export and import
 - [x] Measuring between points, lines and surfaces; diameters, centres, areas and angles
 - [x] View cube, parallel projection, better shading, pictures in high resolution
 - [x] Colouring elements, lists of values, several files together
