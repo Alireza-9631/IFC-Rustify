@@ -49,14 +49,14 @@ pub enum Edit {
 }
 
 /// A new record.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Added {
     pub id: u64,
     pub class: String,
     pub params: Vec<Value>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct SavePlan {
     pub deleted: Vec<bool>,
     pub patched: FxHashMap<u32, Vec<Value>>,
@@ -586,6 +586,22 @@ pub fn write(
     out: &mut dyn Write,
     progress: &mut dyn FnMut(f32),
 ) -> std::io::Result<()> {
+    write_with(m, plan, out, &mut |_, _| Ok(()), progress)?;
+    progress(1.0);
+    Ok(())
+}
+
+/// Writes records, each after the given line break.
+pub(crate) type More<'a> = &'a mut dyn FnMut(&mut dyn Write, &[u8]) -> std::io::Result<()>;
+
+/// Like [`write`], with `more` records after the last one.
+pub(crate) fn write_with(
+    m: &Model,
+    plan: &SavePlan,
+    out: &mut dyn Write,
+    more: More,
+    progress: &mut dyn FnMut(f32),
+) -> std::io::Result<()> {
     let data = m.data();
     let mut prev_end = 0usize;
     let mut buf = Vec::new();
@@ -638,9 +654,8 @@ pub fn write(
         buf.push(b';');
         out.write_all(&buf)?;
     }
-    out.write_all(rest)?;
-    progress(1.0);
-    Ok(())
+    more(out, newline)?;
+    out.write_all(rest)
 }
 
 /// Writes a planned save to `path` (via a temporary file). Refuses to overwrite the open file.
@@ -655,11 +670,19 @@ pub fn save_as(
             return Err("Cannot overwrite the file that is open. Choose a new file name.".into());
         }
     }
+    write_file(path, &mut |w| write(m, plan, w, progress))
+}
+
+/// Writes a temporary file and gives it its name when it is complete.
+pub(crate) fn write_file(
+    path: &std::path::Path,
+    write: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>,
+) -> Result<(), String> {
     let tmp = path.with_extension("ifc.part");
     let f =
         std::fs::File::create(&tmp).map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
     let mut w = std::io::BufWriter::with_capacity(8 << 20, f);
-    write(m, plan, &mut w, progress).map_err(|e| format!("write failed: {e}"))?;
+    write(&mut w).map_err(|e| format!("write failed: {e}"))?;
     w.flush().map_err(|e| format!("write failed: {e}"))?;
     drop(w);
     std::fs::rename(&tmp, path).map_err(|e| format!("cannot rename to {}: {e}", path.display()))?;

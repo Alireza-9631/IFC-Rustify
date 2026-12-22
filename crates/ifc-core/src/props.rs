@@ -235,7 +235,7 @@ fn convert_inner(ty: &str, old: &Value, text: &str) -> Result<Value, String> {
 }
 
 /// STEP reals need a decimal point, and an upper-case exponent.
-fn real_text(f: f64) -> String {
+pub(crate) fn real_text(f: f64) -> String {
     let s = format!("{f:?}");
     match s.split_once('e') {
         Some((a, e)) if a.contains('.') => format!("{a}E{e}"),
@@ -1468,20 +1468,20 @@ pub(crate) fn apply(m: &Model, edits: &[Edit], plan: &mut SavePlan) -> Result<()
 // ----- GlobalIds -----------------------------------------------------------------------------
 
 /// Random GlobalIds (a version 4 UUID in IFC's 22-character form).
-struct Guids {
+pub(crate) struct Guids {
     seed: std::collections::hash_map::RandomState,
     n: u64,
 }
 
 impl Guids {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Guids {
             seed: Default::default(),
             n: 0,
         }
     }
 
-    fn next(&mut self) -> Value {
+    pub(crate) fn next(&mut self) -> Value {
         const DIGITS: &[u8; 64] =
             b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$";
         let half = |k: u64| {

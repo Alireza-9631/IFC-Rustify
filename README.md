@@ -51,7 +51,15 @@ Open a file with **Open…**, by dropping it on the window, or by passing it on 
   The list at the top left shows or hides each one, and chooses which one is edited: that is also
   the one whose elements the table lists and **Save as…** saves. Clicking an element in 3D switches
   to its file. **Position…** moves a file (origin X, Y, Z in metres) and turns it (degrees about X,
-  then Y, then Z, around its own zero point). Units may differ. Positions are only for viewing.
+  then Y, then Z, around its own zero point). Units may differ. **Save as…**
+  does not move a file; merging does.
+- **Merge into one file…** (under the list of files) saves the open files as one IFC, each where you
+  placed it, with the changes you have not saved yet. The open files stay as they are.
+  - The first file gives the project and the units; lengths, areas, angles and so on of the others
+    are converted. All files must have the same IFC version.
+  - Sites, buildings and storeys with the same GlobalId, or the same name and height, become one.
+    They keep the properties of the first file. Switch this off to keep them apart.
+  - Elements whose GlobalId another file uses already get a new one.
 - **Section (X):** cuts the model open. **Height** cuts at a level like a floor plan, **X** and **Y**
   cut vertically, and **Face** cuts parallel to a face you click (for buildings that are not
   aligned with X and Y). They can be combined. Move a plane with its slider, or type a position in
@@ -162,6 +170,9 @@ ifc-rustify-cli edit model.ifc out.ifc --changes changes.txt
 # Check that no reference points to a missing entity
 ifc-rustify-cli check out.ifc
 
+# Merge files; the second one is moved 10 m along X and turned 90 degrees about Z
+ifc-rustify-cli merge merged.ifc steel.ifc pipes.ifc --place "2 10 0 0 0 0 90"
+
 # Build the 3D geometry and print statistics (and element bounds)
 ifc-rustify-cli geom model.ifc --bounds-csv bounds.csv
 ```
@@ -255,6 +266,7 @@ cargo test --release
 - [x] Measuring between points, lines and surfaces
 - [x] View cube, parallel projection, better shading, pictures in high resolution
 - [x] Colouring elements, lists of values, several files together
+- [x] Merging files into one
 - [x] Faster drawing of huge models: what is off screen, cut away, hidden or smaller than a pixel
   is not drawn
 

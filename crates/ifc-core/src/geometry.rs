@@ -690,15 +690,15 @@ pub(crate) fn items_of(m: &Model, rep: u32) -> Vec<u32> {
     ids.into_iter().filter_map(|id| m.idx_of(id)).collect()
 }
 
-struct Ctx<'a> {
+pub(crate) struct Ctx<'a> {
     m: &'a Model,
-    angle_scale: f64,
+    pub(crate) angle_scale: f64,
     /// Metres per model length unit.
-    unit: f64,
+    pub(crate) unit: f64,
 }
 
 impl<'a> Ctx<'a> {
-    fn new(m: &'a Model) -> Self {
+    pub(crate) fn new(m: &'a Model) -> Self {
         let mut cx = Ctx {
             m,
             angle_scale: 1.0,
@@ -902,7 +902,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// IfcAxis2Placement3D / 2D as a matrix.
-    fn axis2(&self, idx: u32) -> DMat4 {
+    pub(crate) fn axis2(&self, idx: u32) -> DMat4 {
         let Some(p) = self.params(idx) else {
             return DMat4::IDENTITY;
         };

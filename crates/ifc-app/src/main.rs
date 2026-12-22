@@ -9,7 +9,7 @@ use ifc_core::query::{Cond, Field, Op};
 use ifc_core::{model::flags, Edit, Model, PropertySet, SavePlan, Value, NONE};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 
 mod cull;
@@ -133,12 +133,83 @@ enum Msg {
     Planned(u64, Result<SavePlan, String>),
     Saved(Result<(PathBuf, u64, String), String>),
     Picture(Result<PathBuf, String>),
+    /// The file, its size, and what to tell.
+    Merged(Result<(PathBuf, u64, Vec<String>), String>),
     GeomProgress(u64, f32),
     Scene(u64, Box<GpuScene>, Vec<u32>),
     Found(u64, FindAction, String, Vec<bool>),
     Names(u64, Vec<String>),
     /// File, state of its edits, and what was listed.
     Values(u64, u64, String, ifc_core::query::Values),
+}
+
+/// A file to merge: its changes, what they do if that is known, and where it is.
+type MergePart = (
+    Arc<Model>,
+    Vec<Edit>,
+    Option<Arc<SavePlan>>,
+    viewer::Position,
+);
+
+fn merge_files(
+    files: &[MergePart],
+    join: bool,
+    path: &Path,
+    tx: &mpsc::Sender<Msg>,
+    ctx: &egui::Context,
+) -> Result<(PathBuf, u64, Vec<String>), String> {
+    use ifc_core::merge;
+    let t = std::time::Instant::now();
+    let plans: Vec<Arc<SavePlan>> = files
+        .iter()
+        .map(|(m, edits, plan, _)| match plan {
+            Some(p) => Ok(p.clone()),
+            None => ifc_core::plan(m, edits).map(Arc::new),
+        })
+        .collect::<Result<_, String>>()?;
+    let parts: Vec<merge::Part> = files
+        .iter()
+        .zip(&plans)
+        .map(|((model, _, _, position), plan)| merge::Part {
+            model,
+            plan,
+            position: *position,
+        })
+        .collect();
+    let r = merge::save(&parts, merge::Options { join }, path, &mut |f| {
+        tx.send(Msg::Progress("Merging".into(), f)).ok();
+        ctx.request_repaint();
+    })?;
+    let size = std::fs::metadata(path)
+        .map_err(|e| format!("the file was written but cannot be found: {e}"))?
+        .len();
+    let abs = std::fs::canonicalize(path).unwrap_or(path.to_path_buf());
+    let mut notes = vec![format!(
+        "Merged {} files in {:.1}s.",
+        files.len(),
+        t.elapsed().as_secs_f32()
+    )];
+    if r.joined > 0 {
+        let n = fmt_n(r.joined);
+        notes.push(format!("Sites, buildings and storeys joined: {n}."));
+    }
+    if r.renewed > 0 {
+        let n = fmt_n(r.renewed);
+        notes.push(format!(
+            "Elements with a new GlobalId, because another file has theirs too: {n}."
+        ));
+    }
+    notes.extend(r.warnings);
+    Ok((abs, size, notes))
+}
+
+/// The window for merging files.
+struct Merging {
+    /// Keys of the files that stay out.
+    without: HashSet<u64>,
+    join: bool,
+    /// The button was clicked.
+    save: bool,
 }
 
 /// What to do with the elements a search finds.
@@ -572,6 +643,7 @@ struct App {
     waiting: std::collections::VecDeque<PathBuf>,
     /// The file whose position is being edited.
     position_of: Option<u64>,
+    merging: Option<Merging>,
     /// The file to close, waiting for a confirmation.
     closing: Option<u64>,
     picture: Option<PictureDialog>,
@@ -580,7 +652,7 @@ struct App {
     last_color: ColorDialog,
     want_picture: bool,
     error: Option<String>,
-    saved: Option<(PathBuf, u64)>,
+    saved: Option<(PathBuf, u64, Vec<String>)>,
 
     // Find by data.
     find_open: bool,
@@ -629,6 +701,7 @@ impl App {
             adding: false,
             waiting: Default::default(),
             position_of: None,
+            merging: None,
             closing: None,
             picture: None,
             color_dialog: None,
@@ -689,6 +762,7 @@ impl App {
         self.prop_dialog = None;
         self.add_dialog = None;
         self.color_dialog = None;
+        self.merging = None;
         self.position_of = None;
         self.closing = None;
     }
@@ -1518,11 +1592,25 @@ impl App {
                         Err(e) => format!("The picture could not be saved: {e}"),
                     }
                 }
+                Msg::Merged(res) => {
+                    self.busy = None;
+                    self.status = match res {
+                        Ok((path, size, notes)) => {
+                            let s = format!("{} Saved {}.", notes[0], path.display());
+                            self.saved = Some((path, size, notes));
+                            s
+                        }
+                        Err(e) => {
+                            self.error = Some(format!("The files could not be merged:\n{e}"));
+                            format!("The files could not be merged: {e}")
+                        }
+                    };
+                }
                 Msg::Saved(res) => {
                     self.busy = None;
                     self.status = match res {
                         Ok((path, size, s)) => {
-                            self.saved = Some((path, size));
+                            self.saved = Some((path, size, Vec::new()));
                             s
                         }
                         Err(e) => {
@@ -3129,6 +3217,20 @@ impl App {
                 });
             });
         }
+        if ui
+            .add_enabled(
+                self.busy.is_none(),
+                egui::Button::new("Merge into one file…"),
+            )
+            .on_hover_text("Save the open files as one IFC, each where it is placed")
+            .clicked()
+        {
+            self.merging = Some(Merging {
+                without: HashSet::new(),
+                join: true,
+                save: false,
+            });
+        }
         if let Some(key) = activate {
             self.activate(key);
         }
@@ -3217,7 +3319,7 @@ impl App {
                         p = Default::default();
                     }
                 });
-                ui.weak("Only for viewing: saving a file does not move it.");
+                ui.weak("Save as… does not move the file. Merge into one file… does.");
             });
         if p != old {
             if let Some(d) = self.doc_mut(key) {
@@ -3241,6 +3343,121 @@ impl App {
                 white: v.light_background(),
             });
         }
+    }
+
+    /// The open files in the order they were opened.
+    fn docs(&self) -> Vec<&Doc> {
+        let mut docs: Vec<&Doc> = std::iter::once(&self.doc).chain(&self.others).collect();
+        docs.retain(|d| d.model.is_some());
+        docs.sort_by_key(|d| d.key);
+        docs
+    }
+
+    fn merge_window(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.merging.take() else {
+            return;
+        };
+        let mut open = true;
+        egui::Window::new("Merge into one file")
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                let mut chosen = Vec::new();
+                for doc in self.docs() {
+                    let Some(m) = &doc.model else { continue };
+                    let mut on = !d.without.contains(&doc.key);
+                    let text = format!("{}  ({})", doc.name(), m.schema_id);
+                    if ui.checkbox(&mut on, text).changed() {
+                        if on {
+                            d.without.remove(&doc.key);
+                        } else {
+                            d.without.insert(doc.key);
+                        }
+                    }
+                    if on {
+                        chosen.push((doc.name(), m.schema.name));
+                    }
+                }
+                ui.separator();
+                ui.checkbox(&mut d.join, "Join the same sites, buildings and storeys")
+                    .on_hover_text(
+                        "Those with the same GlobalId, or the same name and height, become one. \
+                         They keep the properties of the first file.",
+                    );
+                if let Some((name, _)) = chosen.first() {
+                    ui.weak(format!(
+                        "The project and units of {name} are used. Changes that are not saved \
+                         yet, positions and rotations are included. The open files stay as they \
+                         are.",
+                    ));
+                }
+                let same = chosen.iter().all(|c| c.1 == chosen[0].1);
+                if !same {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        "Only files of the same IFC version can be merged.",
+                    );
+                }
+                ui.add_space(4.0);
+                let ready = same && chosen.len() > 1 && self.busy.is_none();
+                if ui
+                    .add_enabled(ready, egui::Button::new("Merge and save as…"))
+                    .clicked()
+                {
+                    d.save = true;
+                }
+            });
+        if open {
+            self.merging = Some(d);
+        }
+    }
+
+    fn merge(&mut self, frame: &eframe::Frame) {
+        let Some(d) = self.merging.take() else { return };
+        let mut parts = Vec::new();
+        for doc in self.docs() {
+            let Some(m) = doc.model.clone().filter(|_| !d.without.contains(&doc.key)) else {
+                continue;
+            };
+            let plan = doc.plan.as_ref().filter(|(g, _)| *g == doc.generation);
+            let plan = plan.map(|(_, p)| p.clone());
+            parts.push((m, doc.edits.clone(), plan, doc.position));
+        }
+        let Some((first, ..)) = parts.first() else {
+            return;
+        };
+        let mut dialog = rfd::FileDialog::new()
+            .set_parent(frame)
+            .set_title("Save merged IFC as")
+            .add_filter("IFC", &["ifc"])
+            .set_file_name("merged.ifc");
+        if let Some(dir) = first.path.parent() {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(mut path) = dialog.save_file() else {
+            self.status = "Merging cancelled.".into();
+            return;
+        };
+        if path.extension().is_none() {
+            path.set_extension("ifc");
+        }
+        self.busy = Some(("Merging".into(), 0.0));
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let run = || merge_files(&parts, d.join, &path, &tx, &ctx);
+            let res = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+                Ok(r) => r,
+                Err(e) => Err(format!("internal error: {}", panic_text(&e))),
+            };
+            match &res {
+                Ok((_, _, notes)) => log(&format!("merge: ok. {}", notes.join(" "))),
+                Err(e) => log(&format!("merge: FAILED: {e}")),
+            }
+            tx.send(Msg::Merged(res)).ok();
+            ctx.request_repaint();
+        });
     }
 
     fn picture_window(&mut self, ctx: &egui::Context) {
@@ -3911,6 +4128,7 @@ impl App {
         let window = self.prop_dialog.take().is_some()
             | self.add_dialog.take().is_some()
             | self.position_of.take().is_some()
+            | self.merging.take().is_some()
             | self.color_dialog.take().is_some()
             | self.picture.take().is_some();
         let mut measure = || self.viewer.as_mut().is_some_and(|v| v.cancel_measure());
@@ -3989,7 +4207,7 @@ impl eframe::App for App {
                 self.error = None;
             }
         }
-        if let Some((path, size)) = self.saved.clone() {
+        if let Some((path, size, notes)) = self.saved.clone() {
             let mut open = true;
             let mut close = false;
             egui::Window::new("Saved")
@@ -3997,9 +4215,16 @@ impl eframe::App for App {
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .open(&mut open)
                 .show(&ctx, |ui| {
-                    ui.label("The edited model was saved to:");
+                    ui.label(if notes.is_empty() {
+                        "The edited model was saved to:"
+                    } else {
+                        "The merged model was saved to:"
+                    });
                     ui.monospace(path.display().to_string());
                     ui.label(format!("Size: {:.1} MB", size as f64 / 1e6));
+                    for n in &notes {
+                        ui.label(n);
+                    }
                     ui.horizontal(|ui| {
                         if ui.button("Show in folder").clicked() {
                             show_in_folder(&path);
@@ -4013,7 +4238,11 @@ impl eframe::App for App {
                 self.saved = None;
             }
         }
-        if let Some((stage, f)) = self.busy.clone().filter(|(s, _)| s == "Saving") {
+        if let Some((stage, f)) = self
+            .busy
+            .clone()
+            .filter(|(s, _)| s == "Saving" || s == "Merging")
+        {
             egui::Window::new("Saving")
                 .collapsible(false)
                 .resizable(false)
@@ -4038,6 +4267,10 @@ impl eframe::App for App {
         }
         self.dialogs(&ctx);
         self.file_windows(&ctx);
+        self.merge_window(&ctx);
+        if self.merging.as_ref().is_some_and(|m| m.save) {
+            self.merge(frame);
+        }
         self.picture_window(&ctx);
         self.color_window(&ctx);
         self.find_window(&ctx);

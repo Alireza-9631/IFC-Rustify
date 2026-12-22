@@ -126,6 +126,20 @@ enum Cmd {
         #[arg(short, long)]
         yes: bool,
     },
+    /// Merge files into one, in the units of the first.
+    Merge {
+        output: PathBuf,
+        /// The files; the first one gives the project and the units.
+        #[arg(required = true, num_args = 2..)]
+        inputs: Vec<PathBuf>,
+        /// Move and turn a file: its number (from 1), X, Y and Z in metres and, if needed, degrees
+        /// about X, Y and Z, e.g. "2 10 0 0" or "2 10 0 0 0 0 90". Repeatable.
+        #[arg(long = "place", allow_hyphen_values = true)]
+        places: Vec<String>,
+        /// Keep sites, buildings and storeys apart, also if they are the same.
+        #[arg(long)]
+        apart: bool,
+    },
     /// Check a file for references to missing entities.
     Check { file: PathBuf },
     /// Build the 3D geometry and print statistics (and optionally per-element bounds as CSV).
@@ -416,6 +430,52 @@ fn run(cli: Cli) -> Result<(), String> {
                 color: ifc_core::color::pack(rgb, transparency / 100.0),
             };
             finish(&m, vec![e], &output, yes)?;
+        }
+        Cmd::Merge {
+            output,
+            inputs,
+            places,
+            apart,
+        } => {
+            use ifc_core::{merge, position::Position};
+            let mut positions = vec![Position::default(); inputs.len()];
+            for p in &places {
+                let n: Option<Vec<f64>> = p.split_whitespace().map(|x| x.parse().ok()).collect();
+                let n = n.filter(|n| n.len() == 4 || n.len() == 7);
+                let n = n.ok_or_else(|| format!("cannot read the place \"{p}\""))?;
+                let to = positions.get_mut((n[0] as usize).wrapping_sub(1));
+                let to = to.ok_or_else(|| format!("there is no file {}", n[0]))?;
+                to.at = [n[1], n[2], n[3]];
+                if let [_, _, _, _, x, y, z] = n[..] {
+                    to.turn = [x, y, z];
+                }
+            }
+            let models: Vec<Model> = inputs.iter().map(|f| open(f)).collect::<Result<_, _>>()?;
+            let plan = |m| ifc_core::plan(m, &[]);
+            let plans: Vec<_> = models.iter().map(plan).collect::<Result<_, _>>()?;
+            let parts: Vec<merge::Part> = models
+                .iter()
+                .zip(&plans)
+                .zip(positions)
+                .map(|((model, plan), position)| merge::Part {
+                    model,
+                    plan,
+                    position,
+                })
+                .collect();
+            let t = Instant::now();
+            let options = merge::Options { join: !apart };
+            let r = merge::save(&parts, options, &output, &mut |_| {})?;
+            for w in &r.warnings {
+                eprintln!("Warning: {w}");
+            }
+            println!(
+                "Saved {} in {:.1}s: {} sites, buildings and storeys joined, {} elements got a new GlobalId",
+                output.display(),
+                t.elapsed().as_secs_f32(),
+                r.joined,
+                r.renewed
+            );
         }
         Cmd::Edit {
             input,
