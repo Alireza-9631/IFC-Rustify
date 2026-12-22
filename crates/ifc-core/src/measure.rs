@@ -3,7 +3,7 @@
 
 use crate::geometry::{Geometry, Instance};
 use crate::section::{self, Cut, Edge, Snap};
-use glam::{DMat4, DVec3};
+use glam::{DMat3, DMat4, DVec2, DVec3};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::OnceLock;
@@ -82,9 +82,132 @@ impl Feature {
         let len = |e: &[P; 2]| DVec3::from(e[0]).distance(DVec3::from(e[1]));
         match &self.shape {
             Shape::Line(e) => Some(len(e)),
-            Shape::Curve(e) => Some(e.iter().map(len).sum()),
+            Shape::Curve(e) => {
+                let more = self.round().map_or(1.0, |r| r.more);
+                Some(e.iter().map(len).sum::<f64>() * more)
+            }
             _ => None,
         }
+    }
+
+    /// Area of a surface.
+    pub fn area(&self) -> Option<f64> {
+        let area = |t: &[P; 3]| {
+            let [a, b, c] = t.map(DVec3::from);
+            (b - a).cross(c - a).length() * 0.5
+        };
+        match &self.shape {
+            Shape::Flat { triangles, .. } => Some(triangles.iter().map(area).sum()),
+            Shape::Round(triangles) => {
+                let more = self.round().map_or(1.0, |r| r.more);
+                Some(triangles.iter().map(area).sum::<f64>() * more)
+            }
+            _ => None,
+        }
+    }
+
+    /// The circle of a round edge or the cylinder of a round surface, if it is one.
+    pub fn round(&self) -> Option<Round> {
+        // The axis is at a right angle to everything in `flat`.
+        let (points, flat): (Vec<DVec3>, Vec<DVec3>) = match &self.shape {
+            Shape::Curve(e) => (
+                e.iter().flatten().map(|p| (*p).into()).collect(),
+                e.iter()
+                    .map(|e| DVec3::from(e[1]) - DVec3::from(e[0]))
+                    .collect(),
+            ),
+            Shape::Round(t) => (
+                t.iter().flatten().map(|p| (*p).into()).collect(),
+                t.iter()
+                    .map(|t| {
+                        let [a, b, c] = t.map(DVec3::from);
+                        (b - a).cross(c - a)
+                    })
+                    .collect(),
+            ),
+            _ => return None,
+        };
+        let long = |a: &&DVec3, b: &&DVec3| a.length_squared().total_cmp(&b.length_squared());
+        let first = flat.iter().max_by(long)?.normalize();
+        // Slivers have no exact direction.
+        let least = flat.iter().max_by(long)?.length() * 0.05;
+        let sure: Vec<DVec3> = flat
+            .iter()
+            .filter(|d| d.length() > least)
+            .map(|d| d.normalize())
+            .collect();
+        let crosses: Vec<DVec3> = sure.iter().map(|d| first.cross(*d)).collect();
+        let axis = crosses.iter().max_by(long)?.try_normalize()?;
+        if sure.iter().any(|d| d.dot(axis).abs() > 0.01) {
+            return None;
+        }
+
+        // The circle through the points, seen along the axis.
+        let o = points.iter().sum::<DVec3>() / points.len() as f64;
+        let (x, y) = axis.any_orthonormal_pair();
+        let seen: Vec<DVec2> = points
+            .iter()
+            .map(|p| DVec2::new((*p - o).dot(x), (*p - o).dot(y)))
+            .collect();
+        let size = seen.iter().map(|p| p.length()).fold(0.0, f64::max);
+        if size <= 0.0 {
+            return None;
+        }
+        let (mut m, mut v) = (DMat3::ZERO, DVec3::ZERO);
+        for p in &seen {
+            let row = (*p / size).extend(1.0);
+            m += DMat3::from_cols(row * row.x, row * row.y, row);
+            v += row * (row.x * row.x + row.y * row.y);
+        }
+        if m.determinant().abs() < 1e-9 {
+            return None;
+        }
+        let c = m.inverse() * v;
+        let middle = DVec2::new(c.x, c.y) * 0.5;
+        let radius = (c.z + middle.length_squared()).sqrt() * size;
+        let middle = middle * size;
+        // Also false for NaN.
+        let fits = |p: &DVec2| (p.distance(middle) - radius).abs() < radius * 0.004;
+        if !seen.iter().all(fits) {
+            return None;
+        }
+
+        let mut turns: Vec<f64> = seen.iter().map(|p| (*p - middle).to_angle()).collect();
+        turns.sort_by(f64::total_cmp);
+        let round = turns.first()? + std::f64::consts::TAU;
+        turns.push(round);
+        let gaps = || turns.windows(2).map(|t| t[1] - t[0]);
+        let whole = gaps().all(|g| g < 1.2);
+        let more = if whole {
+            let sides: f64 = gaps().map(|g| 2.0 * (g * 0.5).sin()).sum();
+            std::f64::consts::TAU / sides
+        } else {
+            1.0
+        };
+        let centre = o + x * middle.x + y * middle.y;
+        let along = |p: &DVec3| (*p - centre).dot(axis);
+        let from = points.iter().map(along).fold(f64::INFINITY, f64::min);
+        let to = points.iter().map(along).fold(f64::NEG_INFINITY, f64::max);
+        Some(Round {
+            axis: [from, to].map(|t| (centre + axis * t).to_array()),
+            radius,
+            whole,
+            more,
+        })
+    }
+
+    /// The centre of a circle, or the axis of a cylinder.
+    pub fn centre(&self) -> Option<Feature> {
+        let Round { axis: [a, b], .. } = self.round()?;
+        let (a, b) = (DVec3::from(a), DVec3::from(b));
+        if let Shape::Curve(_) = self.shape {
+            return Some(Feature::point(((a + b) * 0.5).to_array()));
+        }
+        let d = (b - a).normalize_or_zero();
+        Some(Feature {
+            at: (a + d * (DVec3::from(self.at) - a).dot(d)).to_array(),
+            shape: Shape::Line([a.to_array(), b.to_array()]),
+        })
     }
 
     fn pieces(&self) -> Vec<Piece> {
@@ -99,6 +222,18 @@ impl Feature {
     }
 }
 
+/// A circle or cylinder.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Round {
+    /// From one end of a cylinder to the other; for a circle twice its centre.
+    pub axis: [P; 2],
+    pub radius: f64,
+    /// All around, not only a part.
+    pub whole: bool,
+    /// The true circle is longer than the straight pieces it is drawn with.
+    more: f64,
+}
+
 /// How a distance was measured.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Way {
@@ -110,6 +245,14 @@ pub enum Way {
     Perpendicular,
     /// The shortest one between two shapes.
     Shortest,
+    /// Across a whole circle or cylinder.
+    Diameter,
+    /// From the centre to a part of one.
+    Radius,
+    /// Not a distance: the area of one surface.
+    Area(f64),
+    /// Not a distance: `angle` is the one between two points, seen from a third.
+    Angle,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -146,11 +289,26 @@ pub fn distance(a: &Feature, b: &Feature) -> Distance {
     use Shape::*;
     let (pa, pb) = (DVec3::from(a.at), DVec3::from(b.at));
     if a.shape == b.shape {
-        // Twice the same line: its length. On the same surface: between the two places.
-        return match &a.shape {
-            Line(e) => Distance::new(e[0].into(), e[1].into(), Way::Length),
-            _ => Distance::new(pa, pb, Way::Direct),
-        };
+        // Twice the same one: how large it is.
+        if let Line(e) = &a.shape {
+            return Distance::new(e[0].into(), e[1].into(), Way::Length);
+        }
+        if let Some(r) = a.round() {
+            let [from, to] = r.axis.map(DVec3::from);
+            let axis = (to - from).normalize_or_zero();
+            let centre = match a.shape {
+                Curve(_) => (from + to) * 0.5,
+                _ => from + axis * (pb - from).dot(axis),
+            };
+            let out = (pb - centre).normalize_or_zero() * r.radius;
+            return if r.whole {
+                Distance::new(centre - out, centre + out, Way::Diameter)
+            } else {
+                Distance::new(centre, centre + out, Way::Radius)
+            };
+        }
+        let way = a.area().map_or(Way::Direct, Way::Area);
+        return Distance::new(pa, pb, way);
     }
     let along = |e: &[P; 2]| (DVec3::from(e[1]) - DVec3::from(e[0])).normalize_or_zero();
     let on_line = |p: DVec3, e: &[P; 2]| {
@@ -242,6 +400,17 @@ pub fn distance(a: &Feature, b: &Feature) -> Distance {
     Distance {
         angle: angle.map(f64::to_degrees),
         ..Distance::new(p, q, Way::Shortest)
+    }
+}
+
+/// The angle at `at` between the directions to two other points, in degrees (0 to 180).
+pub fn angle(from: P, at: P, to: P) -> Distance {
+    let [from, at, to] = [from, at, to].map(DVec3::from);
+    let (a, b) = (from - at, to - at);
+    let turn = a.cross(b).length().atan2(a.dot(b));
+    Distance {
+        angle: Some(turn.to_degrees()),
+        ..Distance::new(from, to, Way::Angle)
     }
 }
 

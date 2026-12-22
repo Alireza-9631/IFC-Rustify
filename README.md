@@ -45,8 +45,8 @@ Open a file with **Open…**, by dropping it on the window, or by passing it on 
 - **Colour… (C):** gives the selected elements a colour and transparency. It is written into the IFC
   file on saving. Parts that share a shape with others are given their own record, so the others
   keep their colour.
-- **Picture… (Ctrl+P):** saves the 3D view as a PNG, up to 12,000 pixels wide. Measurements are not
-  drawn in it.
+- **Picture… (Ctrl+P):** saves the 3D view as a PNG, up to 12,000 pixels wide, with the
+  measurements if you want.
 - **Several files:** **Add file…** (or dropping files on the window) shows more IFC files together.
   The list at the top left shows or hides each one, and chooses which one is edited: that is also
   the one whose elements the table lists and **Save as…** saves. Clicking an element in 3D switches
@@ -68,13 +68,16 @@ Open a file with **Open…**, by dropping it on the window, or by passing it on 
   to select it. **Box** shows only what is inside a box, first around the selected elements, with a
   field for each side. Sections change only the view, never the file.
 - **Measure (M):** measures between points, lines and surfaces. What a click would take lights up
-  under the cursor, with its name and, for lines, its length; after the first click the distance is
+  under the cursor, with its name and its length, diameter or area; after the first click the distance is
   shown there too. **Automatic** takes the nearest corner, else a line, else the whole surface.
   **Points** (corners, middles of lines, any place), **Lines** and **Surfaces** look only for those.
+  **Centres** finds the centre of a round edge, and the axis of a tube or hole.
   - From a point to a line or a flat surface, and between parallel lines or surfaces: at a right
     angle. A dashed line shows where the line or surface would have to go on.
   - Otherwise the shortest distance, with the angle between lines or flat surfaces.
-  - Clicking the same line twice gives its length. Round edges and tubes count as one.
+  - Clicking the same one twice gives its size: the length of a line, the diameter (or radius) of a
+    round edge, tube or hole, and the area of any other surface. Round edges and tubes count as one.
+  - **Angle** takes three points and gives the angle at the second.
   - Above the view: the last distance and its differences in X, Y and height. Esc cancels a started
     measurement. Cut surfaces of a section can be measured too.
 - **Table (below the 3D view):** every element, with Class, Name, Tag, Container and GlobalId. Search by name, tag,
@@ -263,7 +266,7 @@ cargo test --release
 - [x] Bulk property editing, adding properties (own and standard ones)
 - [x] Transparency
 - [x] Section planes with filled cut surfaces
-- [x] Measuring between points, lines and surfaces
+- [x] Measuring between points, lines and surfaces; diameters, centres, areas and angles
 - [x] View cube, parallel projection, better shading, pictures in high resolution
 - [x] Colouring elements, lists of values, several files together
 - [x] Merging files into one

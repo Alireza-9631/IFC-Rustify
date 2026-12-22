@@ -8,7 +8,7 @@ use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 use glam::{DMat3, DMat4, DVec3, Mat4, Vec3, Vec4};
 use ifc_core::geometry::{Geometry, MeshF};
-use ifc_core::measure::{self, Body, Distance, Feature, Shape, Touch};
+use ifc_core::measure::{self, Body, Distance, Feature, Shape, Touch, Way};
 use ifc_core::section;
 use rayon::prelude::*;
 use std::cell::RefCell;
@@ -801,6 +801,10 @@ pub enum Find {
     Point,
     Line,
     Surface,
+    /// Centres of circles and axes of tubes and holes.
+    Centre,
+    /// Three points: the angle at the second.
+    Angle,
 }
 
 /// Something under the cursor to measure from or to, in the coordinates of the view.
@@ -808,30 +812,102 @@ pub enum Find {
 pub struct Target {
     pub feature: Feature,
     pub name: &'static str,
+    /// What it is the centre of.
+    of: Option<Feature>,
+    /// Its name and how large it is.
+    text: String,
 }
 
 impl Target {
-    /// Its name, and how long it is.
-    pub fn text(&self, unit: f64) -> String {
-        match self.feature.length() {
-            Some(l) => format!("{}  {}", self.name, length_text(l * unit)),
-            None => self.name.into(),
+    fn new(name: &'static str, feature: Feature, of: Option<Feature>, unit: f64) -> Target {
+        let shown = of.as_ref().unwrap_or(&feature);
+        let mut size = Vec::new();
+        if let Some(r) = shown.round() {
+            size.push(if r.whole {
+                format!("Ø {}", length_text(r.radius * 2.0 * unit))
+            } else {
+                format!("R {}", length_text(r.radius * unit))
+            });
+        }
+        if of.is_none() {
+            size.extend(feature.length().map(|l| length_text(l * unit)));
+            size.extend(feature.area().map(|a| area_text(a * unit * unit)));
+        }
+        let text = format!("{name}  {}", size.join("  ·  "));
+        Target {
+            name,
+            text: text.trim_end().into(),
+            feature,
+            of,
         }
     }
 }
 
-/// A measured distance.
+/// Something measured.
 #[derive(Clone, Debug)]
 pub struct Measure {
     pub a: Target,
     pub b: Target,
     pub distance: Distance,
+    /// Where the angle between `a` and `b` is.
+    corner: Option<[f64; 3]>,
 }
 
 impl Measure {
     pub fn new(a: Target, b: Target) -> Measure {
-        let distance = measure::distance(&a.feature, &b.feature);
-        Measure { a, b, distance }
+        Measure {
+            distance: measure::distance(&a.feature, &b.feature),
+            corner: None,
+            a,
+            b,
+        }
+    }
+
+    fn angle(a: Target, corner: &Target, b: Target) -> Measure {
+        let at = corner.feature.at;
+        Measure {
+            distance: measure::angle(a.feature.at, at, b.feature.at),
+            corner: Some(at),
+            a,
+            b,
+        }
+    }
+
+    /// What was measured, in words.
+    pub fn what(&self) -> String {
+        let name = self.a.name.to_lowercase();
+        match self.distance.way {
+            Way::Length => format!("Length of the {name}"),
+            Way::Diameter => format!("Diameter of the {name}"),
+            Way::Radius => format!("Radius of the {name}"),
+            Way::Area(_) => format!("Area of the {name}"),
+            Way::Angle => "Angle".into(),
+            _ => format!("{} to {}", self.a.name, self.b.name.to_lowercase()),
+        }
+    }
+
+    /// The result, without the angle that comes with a distance.
+    pub fn result(&self, unit: f64) -> String {
+        let length = length_text(self.distance.length() * unit);
+        match self.distance.way {
+            Way::Area(a) => area_text(a * unit * unit),
+            Way::Diameter => format!("Ø {length}"),
+            Way::Radius => format!("R {length}"),
+            Way::Angle => angle_text(self.distance.angle.unwrap_or_default()),
+            _ => length,
+        }
+    }
+
+    /// A distance has a direction; an area or angle has none.
+    pub fn is_distance(&self) -> bool {
+        !matches!(self.distance.way, Way::Area(_) | Way::Angle)
+    }
+
+    fn label(&self, unit: f64) -> String {
+        match self.distance.angle.filter(|_| self.is_distance()) {
+            Some(a) => format!("{}  ·  {}", self.result(unit), angle_text(a)),
+            None => self.result(unit),
+        }
     }
 }
 
@@ -847,17 +923,32 @@ pub fn angle_text(degrees: f64) -> String {
     format!("{}°", a.trim_end_matches('0').trim_end_matches('.'))
 }
 
+/// Whole numbers with a comma between thousands.
+fn thousands(n: u64) -> String {
+    let n = n.to_string();
+    let mut out = String::new();
+    for (i, c) in n.chars().enumerate() {
+        if i > 0 && (n.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// An area in square metres, or square millimetres when it is small.
+pub fn area_text(square_metres: f64) -> String {
+    if square_metres < 0.01 {
+        return format!("{} mm²", thousands((square_metres * 1e6).round() as u64));
+    }
+    let n = (square_metres * 1000.0).round() as u64;
+    format!("{}.{:03} m²", thousands(n / 1000), n % 1000)
+}
+
 /// A length in millimetres (and metres when it is long).
 pub fn length_text(metres: f64) -> String {
     let tenths = (metres.abs() * 10_000.0).round() as u64;
-    let whole = (tenths / 10).to_string();
-    let mut mm = String::new();
-    for (i, c) in whole.chars().enumerate() {
-        if i > 0 && (whole.len() - i) % 3 == 0 {
-            mm.push(',');
-        }
-        mm.push(c);
-    }
+    let mut mm = thousands(tenths / 10);
     if tenths % 10 != 0 {
         mm.push_str(&format!(".{}", tenths % 10));
     }
@@ -907,17 +998,36 @@ struct Slot {
     cut: Option<CutBuffers>,
 }
 
+/// Draws lines and texts on pictures.
+struct Over {
+    ctx: egui::Context,
+    renderer: egui_wgpu::Renderer,
+}
+
+impl Over {
+    fn new(device: &wgpu::Device) -> Over {
+        Over {
+            ctx: egui::Context::default(),
+            renderer: egui_wgpu::Renderer::new(device, COLOR_FORMAT, Default::default()),
+        }
+    }
+}
+
 pub struct Viewer {
     /// Measured distances, drawn over the model while `measuring`.
     pub measures: Vec<Measure>,
     /// Where the next one starts.
     pub measure_from: Option<Target>,
+    /// The second of three points.
+    pub measure_via: Option<Target>,
     pub measuring: bool,
     pub find: Find,
     /// What a click would take, and the distance to it.
     hover: Option<Target>,
     preview: Option<Measure>,
     hovered: Option<Seen>,
+    /// Pixels per point of the user interface.
+    points: f32,
     /// Elements the cursor was over.
     bodies: RefCell<HashMap<Elem, Arc<Body>>>,
     planes: [Option<Plane>; MAX_PLANES],
@@ -1115,6 +1225,8 @@ impl Viewer {
         Viewer {
             measures: Vec::new(),
             measure_from: None,
+            measure_via: None,
+            points: 1.0,
             measuring: false,
             find: Find::Any,
             hover: None,
@@ -1443,6 +1555,10 @@ impl Viewer {
 
     /// What there is to measure to within `reach` pixels of a place in the picture.
     pub fn target_at(&self, at: [f32; 2], reach: f32, find: Find) -> Option<Target> {
+        let find = match find {
+            Find::Angle => Find::Point,
+            f => f,
+        };
         let [w, h] = self.size()?.map(|x| x as f32);
         let (cx, cy) = ((at[0] + 1.0) * 0.5 * w, (1.0 - at[1]) * 0.5 * h);
         let lo = |c: f32| (c - reach).max(0.0) as u32;
@@ -1477,9 +1593,13 @@ impl Viewer {
                 })
             }
         };
-        let target = |name, layer: usize, f: Feature| Target {
-            name,
-            feature: f.placed(&self.layers[layer].place),
+        let unit = self.space().unit;
+        let target = |name, layer: usize, f: Feature| {
+            Target::new(name, f.placed(&self.layers[layer].place), None, unit)
+        };
+        let centre = |name, layer: usize, f: Feature| {
+            let f = f.placed(&self.layers[layer].place);
+            Some(Target::new(name, f.centre()?, Some(f), unit))
         };
         let mut found = Vec::new();
         for &(id, _) in near.iter().take(16).filter(|_| find != Find::Surface) {
@@ -1491,9 +1611,9 @@ impl Viewer {
             for s in body.snaps([cx as f64, cy as f64], reach, project(layer)) {
                 // Corners win from the edges that meet there; surfaces need room between lines.
                 let order = match (s.corner, find) {
-                    (true, Find::Line) => continue,
+                    (true, Find::Line | Find::Centre) => continue,
                     (true, _) => s.distance - reach * 0.5,
-                    (false, Find::Line) => s.distance,
+                    (false, Find::Line | Find::Centre) => s.distance,
                     (false, _) if s.distance > reach * 0.6 => continue,
                     (false, _) => s.distance,
                 };
@@ -1537,6 +1657,12 @@ impl Viewer {
                 return Some(target("Corner", layer, Feature::point(s.point)));
             }
             let line = self.body(layer, product).line(s.edge, s.point);
+            if find == Find::Centre {
+                match centre("Centre", layer, line) {
+                    Some(t) => return Some(t),
+                    None => continue,
+                }
+            }
             if find != Find::Point {
                 let name = if matches!(line.shape, Shape::Line(_)) {
                     "Line"
@@ -1568,6 +1694,9 @@ impl Viewer {
                 return Some(target("Point on surface", layer, f));
             }
             let f = self.body(layer, product).surface(&touch);
+            if find == Find::Centre {
+                return centre("Axis", layer, f);
+            }
             let name = if matches!(f.shape, Shape::Round(_)) {
                 "Round surface"
             } else {
@@ -1592,8 +1721,10 @@ impl Viewer {
     }
 
     fn update_preview(&mut self) {
-        self.preview = match (&self.measure_from, &self.hover) {
-            (Some(a), Some(b)) => Some(Measure::new(a.clone(), b.clone())),
+        let from = self.measure_from.clone();
+        self.preview = match (from, &self.measure_via, self.hover.clone()) {
+            (Some(a), Some(via), Some(b)) => Some(Measure::angle(a, via, b)),
+            (Some(a), None, Some(b)) if self.find != Find::Angle => Some(Measure::new(a, b)),
             _ => None,
         };
     }
@@ -1602,9 +1733,14 @@ impl Viewer {
     pub fn measure_click(&mut self, at: [f32; 2], reach: f32) {
         self.update_hover(Some(at), reach);
         let Some(b) = self.hover.clone() else { return };
-        match self.measure_from.take() {
-            None => self.measure_from = Some(b),
-            Some(a) => self.measures.push(Measure::new(a, b)),
+        let done = self.preview.take();
+        if self.measure_from.is_none() {
+            self.measure_from = Some(b);
+        } else if done.is_none() {
+            self.measure_via = Some(b);
+        } else {
+            self.measures.extend(done);
+            (self.measure_from, self.measure_via) = (None, None);
         }
         self.update_preview();
     }
@@ -1612,7 +1748,16 @@ impl Viewer {
     /// Forgets the started measurement. False if there is none.
     pub fn cancel_measure(&mut self) -> bool {
         self.preview = None;
+        self.measure_via = None;
         self.measure_from.take().is_some()
+    }
+
+    /// What the cursor looks for. Three points and two things do not mix.
+    pub fn set_find(&mut self, find: Find) {
+        if (find == Find::Angle) != (self.find == Find::Angle) {
+            self.cancel_measure();
+        }
+        self.find = find;
     }
 
     fn body(&self, layer: usize, product: u32) -> Arc<Body> {
@@ -1739,10 +1884,11 @@ impl Viewer {
         shapes
     }
 
-    fn draw_measures(&self, ui: &egui::Ui, rect: egui::Rect) {
-        let Some(vp) = self.view_proj() else { return };
+    /// Draws the measurements over a view that fills `rect`. `live`: also what the cursor is on
+    /// and what is not finished yet.
+    fn draw_measures(&self, painter: &egui::Painter, rect: egui::Rect, live: bool) {
+        let vp = self.camera.view_proj(rect.width() / rect.height());
         let unit = self.space().unit;
-        let painter = ui.painter().with_clip_rect(rect);
         let clip = |p: [f64; 3]| (vp.as_dmat4() * DVec3::from(p).extend(1.0)).as_vec4();
         let near = self.camera.near();
         let screen = |q: Vec4| {
@@ -1824,61 +1970,110 @@ impl Viewer {
             painter.rect_filled(at.expand(3.0), 3.0, egui::Color32::from_white_alpha(230));
             painter.galley(at.min, text, egui::Color32::BLACK);
         };
-        let result = |d: &Distance| {
-            let mut text = length_text(d.length() * unit);
-            if let Some(a) = d.angle {
-                text += &format!("  ·  {}", angle_text(a));
-            }
-            text
-        };
         let pink = egui::Color32::from_rgb(255, 70, 160);
         let blue = egui::Color32::from_rgb(0, 190, 255);
-        let distance = |d: &Distance, color: egui::Color32, named: bool| {
-            for (end, beside) in d.ends.iter().zip(&d.beside) {
-                // The line or surface would go on to here.
-                if let Some(e) = beside.and_then(|b| ends([*end, b])) {
-                    let stroke = egui::Stroke::new(1.5, color);
-                    painter.extend(egui::Shape::dashed_line(&e, stroke, 6.0, 4.0));
-                }
+        let stretch = |a: [f64; 3], b: [f64; 3], color: egui::Color32| {
+            if let Some(e) = ends([a, b]) {
+                painter.line_segment(e, egui::Stroke::new(4.0, white));
+                painter.line_segment(e, egui::Stroke::new(2.0, color));
             }
-            let Some([p, q]) = ends(d.ends) else { return };
-            painter.line_segment([p, q], egui::Stroke::new(4.0, white));
-            painter.line_segment([p, q], egui::Stroke::new(2.0, color));
-            for p in d.ends.iter().filter_map(|p| spot(*p)) {
+        };
+        let dots = |points: &[[f64; 3]], color: egui::Color32| {
+            for p in points.iter().filter_map(|p| spot(*p)) {
                 painter.circle(p, 4.0, color, egui::Stroke::new(1.5, white));
             }
-            if named {
-                label(p + (q - p) * 0.5, egui::Align2::CENTER_CENTER, result(d));
+        };
+        let measured = |m: &Measure, color: egui::Color32, named: bool| {
+            let d = &m.distance;
+            // Where the text goes.
+            let mut middle = ends(d.ends).map(|[p, q]| p + (q - p) * 0.5);
+            if let Some(c) = m.corner {
+                let at = DVec3::from(c);
+                let [a, b] = d.ends.map(|e| DVec3::from(e) - at);
+                let r = a.length().min(b.length()) * 0.3;
+                let (x, turn) = (a.normalize_or_zero(), d.angle.unwrap_or(0.0).to_radians());
+                let y = (b - x * b.dot(x)).try_normalize();
+                let y = y.unwrap_or(x.any_orthonormal_vector());
+                let arc = |k: usize| {
+                    let t = turn * k as f64 / 24.0;
+                    (at + (x * t.cos() + y * t.sin()) * r).to_array()
+                };
+                d.ends.iter().for_each(|e| stretch(c, *e, color));
+                (0..24).for_each(|k| stretch(arc(k), arc(k + 1), color));
+                dots(&[c, d.ends[0], d.ends[1]], color);
+                middle = spot(arc(12));
+            } else if let Way::Area(_) = d.way {
+                // Without it nobody knows what the area is of.
+                if named {
+                    show(&m.a.feature, color.gamma_multiply(0.35));
+                    middle = spot(d.ends[0]);
+                }
+            } else {
+                for (end, beside) in d.ends.iter().zip(&d.beside) {
+                    // The line or surface would go on to here.
+                    if let Some(e) = beside.and_then(|b| ends([*end, b])) {
+                        let stroke = egui::Stroke::new(1.5, color);
+                        painter.extend(egui::Shape::dashed_line(&e, stroke, 6.0, 4.0));
+                    }
+                }
+                stretch(d.ends[0], d.ends[1], color);
+                dots(&d.ends, color);
+            }
+            if let Some(at) = middle.filter(|_| named) {
+                label(at, egui::Align2::CENTER_CENTER, m.label(unit));
             }
         };
         // What the last one was measured between, until the next one starts.
-        if let (Some(m), None) = (self.measures.last(), &self.measure_from) {
-            show(&m.a.feature, pink.gamma_multiply(0.35));
-            show(&m.b.feature, pink.gamma_multiply(0.35));
+        if let (Some(m), None, true) = (self.measures.last(), &self.measure_from, live) {
+            if m.corner.is_none() && !matches!(m.distance.way, Way::Area(_)) {
+                show(&m.a.feature, pink.gamma_multiply(0.35));
+                show(&m.b.feature, pink.gamma_multiply(0.35));
+            }
         }
         for m in &self.measures {
-            distance(&m.distance, pink, true);
+            measured(m, pink, true);
         }
-        if let Some(t) = &self.measure_from {
+        if !live {
+            return;
+        }
+        for t in [&self.measure_from, &self.measure_via]
+            .into_iter()
+            .flatten()
+        {
             show(&t.feature, pink);
         }
         if let Some(t) = &self.hover {
+            if let Some(of) = &t.of {
+                show(of, blue.gamma_multiply(0.45));
+            }
             show(&t.feature, blue);
             if let Some(m) = &self.preview {
-                distance(&m.distance, blue, false);
+                measured(m, blue, false);
+            } else if let Some(a) = &self.measure_from {
+                stretch(a.feature.at, t.feature.at, blue);
             }
             if let Some(([x, y], ..)) = self.hovered {
                 let at = rect.min + (egui::vec2(x + 1.0, 1.0 - y) * 0.5) * rect.size();
                 // Not under the cursor, and inside the view.
-                let (side, dx) = if at.x > rect.max.x - 220.0 {
+                let (side, dx) = if at.x > rect.max.x - 260.0 {
                     (egui::Align2::RIGHT_TOP, -14.0)
                 } else {
                     (egui::Align2::LEFT_TOP, 16.0)
                 };
-                // The distance goes here too: on a short one the labels would overlap.
+                // The result goes here too: on a short distance the labels would overlap.
                 let text = match &self.preview {
-                    Some(m) => format!("{}\nDistance  {}", t.text(unit), result(&m.distance)),
-                    None => t.text(unit),
+                    Some(m) => {
+                        let what = match m.distance.way {
+                            Way::Length => "Length",
+                            Way::Diameter => "Diameter",
+                            Way::Radius => "Radius",
+                            Way::Area(_) => "Area",
+                            Way::Angle => "Angle",
+                            _ => "Distance",
+                        };
+                        format!("{}\n{what}  {}", t.text, m.label(unit))
+                    }
+                    None => t.text.clone(),
                 };
                 label(at + egui::vec2(dx, 18.0), side, text);
             }
@@ -2242,7 +2437,8 @@ impl Viewer {
 
     /// The view as a picture of any size: red, green and blue of each pixel, row by row. Drawn in
     /// tiles, so large ones need little memory on the graphics card.
-    pub fn picture(&self, size: [u32; 2], white: bool) -> Result<Vec<u8>, String> {
+    pub fn picture(&self, size: [u32; 2], white: bool, measures: bool) -> Result<Vec<u8>, String> {
+        let mut over = measures.then(|| Over::new(&self.device));
         const TILE: u32 = 2048;
         let margin = if self.quality {
             post::margin(size[1])
@@ -2262,6 +2458,9 @@ impl Viewer {
                     None => self.post.frame(&self.device, want),
                 };
                 self.render_to(&f, size, start, white, self.full_detail);
+                if let Some(o) = &mut over {
+                    self.draw_over(o, &f, size, start);
+                }
                 let from = [x - start[0], y - start[1]];
                 let part = [inner.min(w - x), inner.min(h - y)];
                 let pixels = self
@@ -2278,6 +2477,58 @@ impl Viewer {
             }
         }
         Ok(out)
+    }
+
+    /// Draws the measurements on the part of a picture of size `full` that starts at `start`.
+    fn draw_over(&self, over: &mut Over, f: &post::Frame, full: [u32; 2], start: [u32; 2]) {
+        // Lines and texts as large as on the screen, compared to the model.
+        let width = self.size().map_or(full[0], |s| s[0]);
+        let points = self.points * full[0] as f32 / width as f32;
+        let size = |s: [u32; 2]| egui::vec2(s[0] as f32, s[1] as f32) / points;
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, size(f.size));
+        let view = egui::Rect::from_min_size(egui::Pos2::ZERO - size(start), size(full));
+        let mut input = egui::RawInput {
+            screen_rect: Some(rect),
+            ..Default::default()
+        };
+        let window = input.viewports.entry(input.viewport_id).or_default();
+        window.native_pixels_per_point = Some(points);
+        let out = over.ctx.run_ui(input, |ui| {
+            let layer = egui::LayerId::background();
+            let painter = egui::Painter::new(ui.ctx().clone(), layer, rect);
+            self.draw_measures(&painter, view, false);
+        });
+        let r = &mut over.renderer;
+        for (id, images) in &out.textures_delta.set {
+            for image in images {
+                r.update_texture(&self.device, &self.queue, *id, image);
+            }
+        }
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: f.size,
+            pixels_per_point: points,
+        };
+        let shapes = over.ctx.tessellate(out.shapes, points);
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        let mut work = r.update_buffers(&self.device, &self.queue, &mut enc, &shapes, &screen);
+        {
+            let pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("measurements"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &f.result_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            r.render(&mut pass.forget_lifetime(), &shapes, &screen);
+        }
+        work.push(enc.finish());
+        self.queue.submit(work);
     }
 
     /// Reads part of a texture with 4 bytes per pixel.
@@ -2628,7 +2879,8 @@ impl Viewer {
                 self.hovered = None;
             }
             self.update_hover(at, REACH * ppp);
-            self.draw_measures(ui, rect);
+            self.points = ui.ctx().pixels_per_point();
+            self.draw_measures(&ui.painter().with_clip_rect(rect), rect, true);
         } else {
             self.update_hover(None, 0.0);
         }
@@ -3025,7 +3277,7 @@ mod tests {
                 v.full_detail = detail;
                 v.render(false);
                 let all = v.pick_pixels(0, 0, size[0], size[1]).unwrap();
-                results.push((v.picture(size, false).unwrap(), all, v.drawn.get()));
+                results.push((v.picture(size, false, false).unwrap(), all, v.drawn.get()));
             }
             let (all, some) = (&results[0], &results[1]);
             let other = all.0.iter().zip(&some.0).filter(|(a, b)| a != b).count();

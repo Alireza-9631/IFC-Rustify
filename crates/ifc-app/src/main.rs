@@ -393,6 +393,7 @@ struct PictureDialog {
     /// Width in pixels; None: as on the screen.
     width: Option<u32>,
     white: bool,
+    measures: bool,
 }
 
 /// The part of the model inside a box.
@@ -974,9 +975,21 @@ impl App {
                 ),
                 (viewer::Find::Line, "Lines", "Only lines and round edges"),
                 (viewer::Find::Surface, "Surfaces", "Only whole surfaces"),
+                (
+                    viewer::Find::Centre,
+                    "Centres",
+                    "Centres of round edges, and axes of tubes and holes",
+                ),
+                (
+                    viewer::Find::Angle,
+                    "Angle",
+                    "Three points: the angle at the second one",
+                ),
             ] {
-                ui.selectable_value(&mut v.find, f, name)
-                    .on_hover_text(hint);
+                let button = egui::Button::selectable(v.find == f, name);
+                if ui.add(button).on_hover_text(hint).clicked() {
+                    v.set_find(f);
+                }
             }
             if v.find != before {
                 ui.ctx().request_repaint();
@@ -988,25 +1001,27 @@ impl App {
                 ui.weak("Nothing measured yet.");
                 return;
             };
-            let (text, d) = (|x: f64| viewer::length_text(x * unit), &m.distance);
-            let what = match d.way {
-                Way::Length => format!("Length of the {}", m.a.name.to_lowercase()),
-                _ => format!("{} to {}", m.a.name, m.b.name.to_lowercase()),
-            };
-            ui.strong(format!("{what}: {}", text(d.length())))
+            let d = &m.distance;
+            ui.strong(format!("{}: {}", m.what(), m.result(unit)))
                 .on_hover_text(match d.way {
                     Way::Direct => "Straight from the one point to the other",
                     Way::Length => "You chose the same line twice",
                     Way::Perpendicular => "Measured at a right angle",
                     Way::Shortest => "The shortest distance between the two",
+                    Way::Diameter | Way::Radius => "You chose the same round thing twice",
+                    Way::Area(_) => "You chose the same surface twice",
+                    Way::Angle => "At the second of the three points",
                 });
-            if let Some(a) = d.angle {
-                ui.label(format!("Angle {}", viewer::angle_text(a)));
+            ui.separator();
+            if m.is_distance() {
+                if let Some(a) = d.angle {
+                    ui.label(format!("Angle {}", viewer::angle_text(a)));
+                    ui.separator();
+                }
+                let [x, y, z] = d.delta().map(|x| viewer::length_text(x * unit));
+                ui.label(format!("X {x}  ·  Y {y}  ·  Height {z}"));
+                ui.separator();
             }
-            ui.separator();
-            let [x, y, z] = d.delta().map(text);
-            ui.label(format!("X {x}  ·  Y {y}  ·  Height {z}"));
-            ui.separator();
             if ui.button("Remove last").clicked() {
                 v.measures.pop();
             }
@@ -1307,7 +1322,13 @@ impl App {
             let hint = if self.sections.pick_face {
                 "Click a face to cut along it"
             } else if let Some(v) = measuring {
-                if v.measure_from.is_some() {
+                if v.find == viewer::Find::Angle {
+                    match (&v.measure_from, &v.measure_via) {
+                        (None, _) => "Click the first of three points",
+                        (_, None) => "Click the point where the angle is · Esc: cancel",
+                        _ => "Click the last point · Esc: cancel",
+                    }
+                } else if v.measure_from.is_some() {
                     "Click where to measure to · Esc: cancel"
                 } else {
                     "Click a point, line or surface to measure from"
@@ -3341,6 +3362,7 @@ impl App {
             self.picture = Some(PictureDialog {
                 width: Some(3840),
                 white: v.light_background(),
+                measures: v.measuring,
             });
         }
     }
@@ -3461,6 +3483,7 @@ impl App {
     }
 
     fn picture_window(&mut self, ctx: &egui::Context) {
+        let measured = self.viewer.as_ref().is_some_and(|v| !v.measures.is_empty());
         let Some(d) = &mut self.picture else { return };
         let mut open = true;
         egui::Window::new("Save picture")
@@ -3480,6 +3503,9 @@ impl App {
                     ui.radio_value(&mut d.width, w, text);
                 }
                 ui.checkbox(&mut d.white, "White background");
+                if measured {
+                    ui.checkbox(&mut d.measures, "With the measurements");
+                }
                 ui.add_space(4.0);
                 if ui.button("Save picture…").clicked() {
                     self.want_picture = true;
@@ -3511,7 +3537,7 @@ impl App {
         }
         self.picture = None;
         let size = v.picture_size(d.width);
-        let pixels = match v.picture(size, d.white) {
+        let pixels = match v.picture(size, d.white, d.measures && !v.measures.is_empty()) {
             Ok(p) => p,
             Err(e) => {
                 self.status = format!("The picture could not be made: {e}");

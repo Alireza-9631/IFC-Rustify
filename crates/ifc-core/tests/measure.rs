@@ -1,6 +1,6 @@
 //! Lines and surfaces of elements, and the distances between them.
 use ifc_core::geometry::{Geometry, MeshF};
-use ifc_core::measure::{distance, Body, Feature, Index, Shape, Way};
+use ifc_core::measure::{angle, distance, Body, Feature, Index, Shape, Way};
 
 fn add(m: &mut MeshF, t: [[f32; 3]; 3]) {
     let b = m.positions.len() as u32;
@@ -177,6 +177,93 @@ fn distances_between_all_kinds() {
     check(&point(10., 0., 7.0), &rim, Way::Shortest, 5f64.sqrt());
 }
 
+#[test]
+fn circles_cylinders_areas_and_angles() {
+    let turn = glam::DMat3::from_rotation_x(0.7) * glam::DMat3::from_rotation_y(0.4);
+    let at = |angle: f64, z: f64| {
+        let p = glam::DVec3::new(250.0 * angle.cos(), 250.0 * angle.sin(), z);
+        (turn * p + glam::DVec3::new(5000.0, -300.0, 40.0)).to_array()
+    };
+    let part = |sides: usize, all: f64| {
+        let a = |k: usize| all * k as f64 / sides as f64;
+        let rim = (0..sides).map(|k| [at(a(k), 0.0), at(a(k + 1), 0.0)]);
+        let wall = (0..sides).flat_map(|k| {
+            let q = [(k, 0.0), (k + 1, 0.0), (k + 1, 800.0), (k, 800.0)];
+            let q = q.map(|(k, z)| at(a(k), z));
+            [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]
+        });
+        let shapes = [Shape::Curve(rim.collect()), Shape::Round(wall.collect())];
+        shapes.map(|shape| Feature {
+            shape,
+            at: at(0.1, 300.0),
+        })
+    };
+    let tau = std::f64::consts::TAU;
+    let [rim, wall] = part(24, tau);
+    let d = distance(&rim, &rim);
+    assert_eq!(d.way, Way::Diameter);
+    close(d.length(), 500.0);
+    close(rim.length().unwrap(), tau * 250.0);
+    close(wall.area().unwrap(), tau * 250.0 * 800.0);
+    assert_eq!(distance(&wall, &wall).way, Way::Diameter);
+    close(distance(&wall, &wall).length(), 500.0);
+
+    let gap = |a: [f64; 3], b: [f64; 3]| glam::DVec3::from(a).distance(b.into());
+    let Shape::Point(c) = rim.centre().unwrap().shape else {
+        panic!("a circle has a centre")
+    };
+    close(gap(c, [5000.0, -300.0, 40.0]), 0.0);
+    let axis = wall.centre().unwrap();
+    close(axis.length().unwrap(), 800.0);
+    // The centre lies on the axis.
+    close(distance(&rim.centre().unwrap(), &axis).length(), 0.0);
+
+    let [rim, wall] = part(8, tau / 4.0);
+    let d = distance(&rim, &rim);
+    assert_eq!(d.way, Way::Radius);
+    close(d.length(), 250.0);
+    assert_eq!(distance(&wall, &wall).way, Way::Radius);
+
+    // An ellipse and a cone are round, but have no radius.
+    let oval = |k: usize| {
+        let a = tau * k as f64 / 40.0;
+        [300.0 * a.cos(), 200.0 * a.sin(), 0.0]
+    };
+    let cone = |k: usize| {
+        let a = tau * k as f64 / 40.0;
+        [200.0 * a.cos(), 200.0 * a.sin(), 0.0]
+    };
+    let oval = Shape::Curve((0..40).map(|k| [oval(k), oval(k + 1)]).collect());
+    let cone = Shape::Round(
+        (0..40)
+            .map(|k| [cone(k), cone(k + 1), [0.0, 0.0, 300.0]])
+            .collect(),
+    );
+    for shape in [oval, cone] {
+        assert!(Feature {
+            shape,
+            at: [0.0; 3]
+        }
+        .round()
+        .is_none());
+    }
+
+    let flat = Feature {
+        shape: Shape::Flat {
+            normal: [0.0, 0.0, 1.0],
+            triangles: vec![
+                [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 3.0, 0.0]],
+                [[0.0, 0.0, 0.0], [4.0, 3.0, 0.0], [0.0, 3.0, 0.0]],
+            ],
+        },
+        at: [1.0, 1.0, 0.0],
+    };
+    assert_eq!(distance(&flat, &flat).way, Way::Area(12.0));
+
+    let a = angle([1.0, 0.0, 0.0], [0.0; 3], [-1.0, 1.0, 0.0]);
+    close(a.angle.unwrap(), 135.0);
+}
+
 /// IFC_FILE=model.ifc cargo test --release -p ifc-core --test measure -- --ignored --nocapture
 ///
 /// Where round edges only meet themselves, no corner may be found.
@@ -190,6 +277,7 @@ fn round_edges_of_a_real_file() {
     let start = std::time::Instant::now();
     let index = Index::new(&g);
     let (mut bodies, mut round, mut slowest) = (0, 0, 0.0f64);
+    let (mut circles, mut curves) = (0, 0);
     for p in 0..g.product_bounds.len() as u32 {
         if g.product_bounds[p as usize][0].is_nan() {
             continue;
@@ -202,6 +290,11 @@ fn round_edges_of_a_real_file() {
             .collect();
         slowest = slowest.max(t.elapsed().as_secs_f64());
         bodies += 1;
+        for l in &lines {
+            let circle = l.round().filter(|r| r.whole);
+            circles += usize::from(circle.is_some());
+            curves += usize::from(matches!(l.shape, Shape::Curve(_)));
+        }
         if edges.len() > 1000 || !lines.iter().all(|l| matches!(l.shape, Shape::Curve(_))) {
             continue;
         }
@@ -216,6 +309,7 @@ fn round_edges_of_a_real_file() {
             assert!(corner.is_none(), "element {p}: {corner:?}");
         }
     }
+    println!("{circles} pieces of whole circles, of {curves} of round edges");
     println!(
         "{bodies} elements ({round} with only round edges) in {:.1?}, at most {:.0} ms",
         start.elapsed(),
