@@ -58,7 +58,7 @@ pub struct Geometry {
     pub products_with_geometry: usize,
     pub triangles: usize,
     /// Per product index: its colour from the file (styled items, or its material's style)
-    /// as sRGB 0xBBGGRR, or [`NO_COLOR`].
+    /// as sRGB 0xBBGGRR, or [`NO_COLOR`]. The top byte is the transparency (0: solid).
     pub product_colors: Vec<u32>,
     /// Geometry item types that are not supported yet, with counts.
     pub unsupported: Vec<(String, usize)>,
@@ -783,7 +783,13 @@ impl<'a> Ctx<'a> {
                     let v = self.f(rgb, &p, name).unwrap_or(0.7).clamp(0.0, 1.0);
                     (v * 255.0).round() as u32
                 };
-                Some(ch("Red") | ch("Green") << 8 | ch("Blue") << 16)
+                let clear = self
+                    .attr(s, "Transparency")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0);
+                let clear = (clear * 254.0).round() as u32;
+                Some(ch("Red") | ch("Green") << 8 | ch("Blue") << 16 | clear << 24)
             }
             _ => None,
         }

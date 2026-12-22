@@ -380,7 +380,7 @@ fn run(cli: Cli) -> Result<(), String> {
             let mut by_color: std::collections::BTreeMap<u32, usize> = Default::default();
             for &c in &g.product_colors {
                 if c != ifc_core::geometry::NO_COLOR {
-                    *by_color.entry(c).or_default() += 1;
+                    *by_color.entry(c & 0xffffff).or_default() += 1;
                 }
             }
             if !by_color.is_empty() {

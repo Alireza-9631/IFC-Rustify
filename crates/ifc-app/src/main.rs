@@ -313,6 +313,8 @@ struct App {
     show_3d: bool,
     show_spaces: bool,
     filters_3d: bool,
+    /// Show everything but the selection faintly.
+    fade_others: bool,
     sections: Sections,
     hidden_3d: HashSet<u32>,
     isolate_3d: Option<HashSet<u32>>,
@@ -381,6 +383,7 @@ impl App {
             show_3d: true,
             show_spaces: false,
             filters_3d: true,
+            fade_others: false,
             sections: Sections::default(),
             hidden_3d: HashSet::new(),
             isolate_3d: None,
@@ -525,6 +528,7 @@ impl App {
                 in_filter[i as usize] = true;
             }
         }
+        let fade = self.fade_others && !self.selected.is_empty();
         let state: Vec<u32> = (0..m.products.len())
             .into_par_iter()
             .map(|i| {
@@ -534,6 +538,7 @@ impl App {
                     .get(i)
                     .copied()
                     .filter(|&c| self.use_file_colors && c != ifc_core::geometry::NO_COLOR);
+                let file = file.map(|c| c & 0xffffff | viewer::transparency(c >> 24));
                 let mut s = file.unwrap_or_else(|| {
                     self.class_colors
                         .get(p.class as usize)
@@ -553,7 +558,10 @@ impl App {
                     s |= viewer::HIDDEN;
                 }
                 if self.selected.contains(&(i as u32)) {
-                    s |= viewer::SELECTED;
+                    // A selected element is always solid.
+                    s = s & (viewer::FADED - 1) | viewer::SELECTED;
+                } else if fade {
+                    s = s & (viewer::FADED - 1) | viewer::FADED;
                 }
                 s
             })
@@ -789,6 +797,13 @@ impl App {
                     "Colours from the file (styles of the shapes or their materials). \
                      Off: colour by class.",
                 )
+                .changed()
+            {
+                self.touch_3d();
+            }
+            if ui
+                .checkbox(&mut self.fade_others, "Fade others")
+                .on_hover_text("Make everything but the selected elements see-through (T)")
                 .changed()
             {
                 self.touch_3d();
@@ -2469,6 +2484,10 @@ impl App {
             self.sections.on = !self.sections.on && !self.sections.planes.is_empty();
             self.sections.pick_face = false;
             self.section_start();
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::T)) {
+            self.fade_others = !self.fade_others;
+            self.touch_3d();
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::M)) {
             if let Some(v) = self.viewer.as_mut() {

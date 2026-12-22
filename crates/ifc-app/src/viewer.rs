@@ -17,6 +17,18 @@ const MAX_CHUNK_INSTANCES: usize = 1 << 20;
 
 pub const HIDDEN: u32 = 1 << 24;
 pub const SELECTED: u32 = 1 << 25;
+/// Bits 26-31: transparency in 1/64ths, where 1 stands for "faded".
+pub const FADED: u32 = 1 << 26;
+
+/// State bits for a transparency of 0 to 255.
+pub fn transparency(t: u32) -> u32 {
+    if t == 0 {
+        0
+    } else {
+        // Never so clear that the element cannot be seen.
+        (t / 4).clamp(2, 56) << 26
+    }
+}
 
 /// Section planes that can be on at the same time.
 pub const MAX_PLANES: usize = 4;
@@ -63,31 +75,86 @@ struct Globals { view_proj: mat4x4<f32>, eye: vec4<f32>, sel: vec4<f32>, planes:
 @group(0) @binding(1) var<storage, read> state: array<u32>;
 
 struct VOut {
-    @builtin(position) pos: vec4<f32>,
+    @invariant @builtin(position) pos: vec4<f32>,
     @location(0) world: vec3<f32>,
     @location(1) @interpolate(flat) id: u32,
 };
 
-fn finish(w: vec3<f32>, id: u32) -> VOut {
+// The elements a pipeline draws.
+const ALL = 0u;
+const OPAQUE = 1u;
+const CLEAR = 2u;
+// For finding elements: faded ones only count where nothing else is.
+const IDS = 3u;
+
+fn finish(w: vec3<f32>, id: u32, part: u32) -> VOut {
     var o: VOut;
     o.world = w;
     o.id = id;
-    if ((state[id] & 0x1000000u) != 0u) {
+    let s = state[id];
+    let clear = s >> 26u;
+    if ((s & 0x1000000u) != 0u || (part == OPAQUE && clear != 0u) || (part == CLEAR && clear == 0u)) {
         o.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
-    } else {
-        o.pos = g.view_proj * vec4<f32>(w, 1.0);
+        return o;
+    }
+    o.pos = g.view_proj * vec4<f32>(w, 1.0);
+    if (part == IDS && clear == 1u) {
+        o.pos.z = o.pos.z * 1e-4;
     }
     return o;
 }
 
+fn placed(p: vec3<f32>, r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>) -> vec3<f32> {
+    let q = vec4<f32>(p, 1.0);
+    return vec3<f32>(dot(r0, q), dot(r1, q), dot(r2, q));
+}
+
 @vertex fn vs_inline(@location(0) p: vec3<f32>, @location(1) id: u32) -> VOut {
-    return finish(p, id);
+    return finish(p, id, OPAQUE);
 }
 
 @vertex fn vs_inst(@location(0) p: vec3<f32>, @location(1) r0: vec4<f32>, @location(2) r1: vec4<f32>,
                    @location(3) r2: vec4<f32>, @location(4) id: u32) -> VOut {
-    let q = vec4<f32>(p, 1.0);
-    return finish(vec3<f32>(dot(r0, q), dot(r1, q), dot(r2, q)), id);
+    return finish(placed(p, r0, r1, r2), id, OPAQUE);
+}
+
+@vertex fn vs_inline_clear(@location(0) p: vec3<f32>, @location(1) id: u32) -> VOut {
+    return finish(p, id, CLEAR);
+}
+
+@vertex fn vs_inst_clear(@location(0) p: vec3<f32>, @location(1) r0: vec4<f32>, @location(2) r1: vec4<f32>,
+                   @location(3) r2: vec4<f32>, @location(4) id: u32) -> VOut {
+    return finish(placed(p, r0, r1, r2), id, CLEAR);
+}
+
+@vertex fn vs_inline_id(@location(0) p: vec3<f32>, @location(1) id: u32) -> VOut {
+    return finish(p, id, IDS);
+}
+
+@vertex fn vs_inst_id(@location(0) p: vec3<f32>, @location(1) r0: vec4<f32>, @location(2) r1: vec4<f32>,
+                   @location(3) r2: vec4<f32>, @location(4) id: u32) -> VOut {
+    return finish(placed(p, r0, r1, r2), id, IDS);
+}
+
+// How much of an element's colour covers what is behind it. 1: faded; else 1/64ths of transparency.
+fn cover(s: u32) -> f32 {
+    let clear = s >> 26u;
+    if (clear == 1u) { return 0.16; }
+    return 1.0 - f32(clear) / 64.0;
+}
+
+@fragment fn fs_depth(i: VOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
+}
+
+@fragment fn fs_depth_cut(i: VOut) -> @location(0) vec4<f32> {
+    if (cut_away(i.world, 9u)) { discard; }
+    return vec4<f32>(0.0);
+}
+
+@fragment fn fs_cap_depth(i: COut) -> @location(0) vec4<f32> {
+    if (cut_away(i.world, i.plane)) { discard; }
+    return vec4<f32>(0.0);
 }
 
 fn shade(i: VOut) -> vec4<f32> {
@@ -102,7 +169,7 @@ fn shade(i: VOut) -> vec4<f32> {
     if ((s & 0x2000000u) != 0u) {
         c = mix(c, g.sel.rgb, 0.7);
     }
-    return vec4<f32>(c, 1.0);
+    return vec4<f32>(c, cover(s));
 }
 
 @fragment fn fs_color(i: VOut) -> @location(0) vec4<f32> {
@@ -136,14 +203,14 @@ fn cut_away(w: vec3<f32>, own: u32) -> bool {
 
 // Cut surfaces and their outlines.
 struct COut {
-    @builtin(position) pos: vec4<f32>,
+    @invariant @builtin(position) pos: vec4<f32>,
     @location(0) world: vec3<f32>,
     @location(1) @interpolate(flat) id: u32,
     @location(2) @interpolate(flat) plane: u32,
 };
 
-fn on_plane(p: vec3<f32>, id: u32, tag: u32, lift: f32) -> COut {
-    let v = finish(p, id);
+fn on_plane(p: vec3<f32>, id: u32, tag: u32, lift: f32, part: u32) -> COut {
+    let v = finish(p, id, part);
     var o: COut;
     o.pos = v.pos;
     // Surfaces in the same plane overlap where bodies do: the smaller one is drawn in front.
@@ -155,11 +222,23 @@ fn on_plane(p: vec3<f32>, id: u32, tag: u32, lift: f32) -> COut {
 }
 
 @vertex fn vs_cap(@location(0) p: vec3<f32>, @location(1) id: u32, @location(2) tag: u32) -> COut {
-    return on_plane(p, id, tag, 0.0);
+    return on_plane(p, id, tag, 0.0, OPAQUE);
+}
+
+@vertex fn vs_cap_clear(@location(0) p: vec3<f32>, @location(1) id: u32, @location(2) tag: u32) -> COut {
+    return on_plane(p, id, tag, 0.0, CLEAR);
+}
+
+@vertex fn vs_cap_id(@location(0) p: vec3<f32>, @location(1) id: u32, @location(2) tag: u32) -> COut {
+    return on_plane(p, id, tag, 0.0, IDS);
 }
 
 @vertex fn vs_line(@location(0) p: vec3<f32>, @location(1) id: u32, @location(2) tag: u32) -> COut {
-    return on_plane(p, id, tag, 2e-4);
+    var o = on_plane(p, id, tag, 2e-4, ALL);
+    if ((state[id] >> 26u) == 1u) {
+        o.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    }
+    return o;
 }
 
 @fragment fn fs_cap(i: COut) -> @location(0) vec4<f32> {
@@ -169,7 +248,7 @@ fn on_plane(p: vec3<f32>, id: u32, tag: u32, lift: f32) -> COut {
     if ((s & 0x2000000u) != 0u) {
         c = mix(c, g.sel.rgb, 0.7);
     }
-    return vec4<f32>(c, 1.0);
+    return vec4<f32>(c, cover(s));
 }
 
 @fragment fn fs_cap_id(i: COut) -> @location(0) u32 {
@@ -373,6 +452,32 @@ impl Camera {
         self.dist = r / (self.fov * 0.5).sin() * 1.05;
     }
 
+    /// Moves the point the camera looks at to the depth of `p`. The picture stays the same, but
+    /// zooming and panning now go at the pace that suits `p`.
+    fn focus_on(&mut self, p: Vec3) {
+        let eye = self.eye();
+        let fwd = (self.target - eye).normalize();
+        let depth = (p - eye).dot(fwd);
+        if depth > 1e-3 {
+            self.target = eye + fwd * depth;
+            self.dist = depth;
+        }
+    }
+
+    /// Turns the view around `p`, which stays where it is on the screen.
+    fn orbit(&mut self, p: Vec3, yaw: f32, pitch: f32) {
+        let axes = |c: &Camera| {
+            let (right, up) = c.basis();
+            [right, up, (c.target - c.eye()).normalize()]
+        };
+        let seen = axes(self).map(|a| a.dot(p - self.eye()));
+        self.yaw += yaw;
+        self.pitch = (self.pitch + pitch).clamp(-1.55, 1.55);
+        let [right, up, fwd] = axes(self);
+        let eye = p - right * seen[0] - up * seen[1] - fwd * seen[2];
+        self.target = eye + fwd * self.dist;
+    }
+
     fn basis(&self) -> (Vec3, Vec3) {
         let fwd = (self.target - self.eye()).normalize();
         let right = fwd.cross(Vec3::Z).normalize_or(Vec3::X);
@@ -474,6 +579,23 @@ pub struct Plane {
     pub pos: f64,
 }
 
+/// Pipelines for element meshes, copies of shared meshes, and cut surfaces.
+struct Pipes {
+    inline: wgpu::RenderPipeline,
+    inst: wgpu::RenderPipeline,
+    cap: wgpu::RenderPipeline,
+}
+
+/// How a pipeline treats what is drawn already.
+#[derive(Clone, Copy, PartialEq)]
+enum Pass {
+    Solid,
+    /// Only depth.
+    Depth,
+    /// Blend over it, at the depth written before.
+    Blend,
+}
+
 /// The cut surfaces of one plane on the GPU: (triangles, corners, lines, line ends).
 struct CutBuffers {
     plane: Plane,
@@ -499,20 +621,20 @@ pub struct Viewer {
     scene_no: u64,
     cut_tx: mpsc::Sender<(u64, usize, CutBuffers)>,
     cut_rx: mpsc::Receiver<(u64, usize, CutBuffers)>,
-    color_inline_cut: wgpu::RenderPipeline,
-    color_inst_cut: wgpu::RenderPipeline,
-    id_inline_cut: wgpu::RenderPipeline,
-    id_inst_cut: wgpu::RenderPipeline,
-    cap: wgpu::RenderPipeline,
-    cap_id: wgpu::RenderPipeline,
+    /// Without and with section planes.
+    solid: [Pipes; 2],
+    /// Transparent elements: first the depth of the nearest one, then its colour.
+    clear_depth: [Pipes; 2],
+    clear_color: [Pipes; 2],
+    ids: [Pipes; 2],
+    /// Some element is transparent.
+    any_clear: bool,
+    /// The point the view turns around while dragging.
+    pivot: Option<Vec3>,
     cap_line: wgpu::RenderPipeline,
     device: wgpu::Device,
     queue: wgpu::Queue,
     renderer: Arc<egui::mutex::RwLock<egui_wgpu::Renderer>>,
-    color_inline: wgpu::RenderPipeline,
-    color_inst: wgpu::RenderPipeline,
-    id_inline: wgpu::RenderPipeline,
-    id_inst: wgpu::RenderPipeline,
     bgl: wgpu::BindGroupLayout,
     globals: wgpu::Buffer,
     state_buf: Option<wgpu::Buffer>,
@@ -586,7 +708,8 @@ impl Viewer {
                     fs: &str,
                     format: wgpu::TextureFormat,
                     samples: u32,
-                    topology: wgpu::PrimitiveTopology| {
+                    topology: wgpu::PrimitiveTopology,
+                    mode: Pass| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(fs),
                 layout: Some(&layout),
@@ -603,8 +726,12 @@ impl Viewer {
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    depth_write_enabled: Some(mode != Pass::Blend),
+                    depth_compare: Some(if mode == Pass::Blend {
+                        wgpu::CompareFunction::Equal
+                    } else {
+                        wgpu::CompareFunction::Greater
+                    }),
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
@@ -618,8 +745,12 @@ impl Viewer {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
+                        blend: (mode == Pass::Blend).then_some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: if mode == Pass::Depth {
+                            wgpu::ColorWrites::empty()
+                        } else {
+                            wgpu::ColorWrites::ALL
+                        },
                     })],
                 }),
                 multiview_mask: None,
@@ -635,19 +766,27 @@ impl Viewer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Uint32],
         })];
-        let color = |vs, buffers, fs| make(vs, buffers, fs, COLOR_FORMAT, MSAA, tri);
-        let ids = |vs, buffers, fs| make(vs, buffers, fs, id_format, 1, tri);
-        let color_inline = color("vs_inline", &inline, "fs_color");
-        let color_inst = color("vs_inst", &inst, "fs_color");
-        let id_inline = ids("vs_inline", &inline, "fs_id");
-        let id_inst = ids("vs_inst", &inst, "fs_id");
+        let color = |vs, buffers, fs, mode| make(vs, buffers, fs, COLOR_FORMAT, MSAA, tri, mode);
+        let ids = |vs, buffers, fs| make(vs, buffers, fs, id_format, 1, tri, Pass::Solid);
         // Separate ones for sections: discarding fragments slows the GPU down.
-        let color_inline_cut = color("vs_inline", &inline, "fs_color_cut");
-        let color_inst_cut = color("vs_inst", &inst, "fs_color_cut");
-        let id_inline_cut = ids("vs_inline", &inline, "fs_id_cut");
-        let id_inst_cut = ids("vs_inst", &inst, "fs_id_cut");
-        let cap = color("vs_cap", &cut, "fs_cap");
-        let cap_id = ids("vs_cap", &cut, "fs_cap_id");
+        let pair = |vs: [&'static str; 3], fs: [&'static str; 3], mode| {
+            [fs[0], fs[1]].map(|f| Pipes {
+                inline: color(vs[0], &inline, f, mode),
+                inst: color(vs[1], &inst, f, mode),
+                cap: color(vs[2], &cut, fs[2], mode),
+            })
+        };
+        let clear = ["vs_inline_clear", "vs_inst_clear", "vs_cap_clear"];
+        let shades = ["fs_color", "fs_color_cut", "fs_cap"];
+        let depths = ["fs_depth", "fs_depth_cut", "fs_cap_depth"];
+        let solid = pair(["vs_inline", "vs_inst", "vs_cap"], shades, Pass::Solid);
+        let clear_depth = pair(clear, depths, Pass::Depth);
+        let clear_color = pair(clear, shades, Pass::Blend);
+        let ids = ["fs_id", "fs_id_cut"].map(|f| Pipes {
+            inline: ids("vs_inline_id", &inline, f),
+            inst: ids("vs_inst_id", &inst, f),
+            cap: ids("vs_cap_id", &cut, "fs_cap_id"),
+        });
         let cap_line = make(
             "vs_line",
             &cut,
@@ -655,6 +794,7 @@ impl Viewer {
             COLOR_FORMAT,
             MSAA,
             wgpu::PrimitiveTopology::LineList,
+            Pass::Solid,
         );
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals"),
@@ -671,20 +811,16 @@ impl Viewer {
             scene_no: 0,
             cut_tx,
             cut_rx,
-            color_inline_cut,
-            color_inst_cut,
-            id_inline_cut,
-            id_inst_cut,
-            cap,
-            cap_id,
+            solid,
+            clear_depth,
+            clear_color,
+            ids,
+            any_clear: false,
+            pivot: None,
             cap_line,
             device,
             queue: rs.queue.clone(),
             renderer: rs.renderer.clone(),
-            color_inline,
-            color_inst,
-            id_inline,
-            id_inst,
             bgl,
             globals,
             state_buf: None,
@@ -1012,8 +1148,9 @@ impl Viewer {
         self.dirty = true;
     }
 
-    /// Per-product colour and flags (see [`HIDDEN`], [`SELECTED`]).
+    /// Per-product colour and flags (see [`HIDDEN`], [`SELECTED`], [`FADED`]).
     pub fn set_state(&mut self, state: &[u32]) {
+        self.any_clear = state.iter().any(|s| s >> 26 != 0 && s & HIDDEN == 0);
         let bytes: &[u8] = bytemuck::cast_slice(state);
         let fits = self
             .state_buf
@@ -1199,6 +1336,15 @@ impl Viewer {
         }
     }
 
+    /// Draws the elements, and their cut surfaces if there are section planes.
+    fn draw_all<'p>(&'p self, pass: &mut wgpu::RenderPass<'p>, pipes: &'p [Pipes; 2]) {
+        let p = &pipes[self.sectioned() as usize];
+        self.draw(pass, &p.inline, &p.inst);
+        if self.sectioned() {
+            self.draw_cuts(pass, &p.cap, false);
+        }
+    }
+
     fn render(&mut self) {
         let Some(t) = &self.targets else { return };
         self.write_globals(t.size[0] as f32 / t.size[1] as f32);
@@ -1236,12 +1382,13 @@ impl Viewer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            self.draw_all(&mut pass, &self.solid);
             if self.sectioned() {
-                self.draw(&mut pass, &self.color_inline_cut, &self.color_inst_cut);
-                self.draw_cuts(&mut pass, &self.cap, false);
                 self.draw_cuts(&mut pass, &self.cap_line, true);
-            } else {
-                self.draw(&mut pass, &self.color_inline, &self.color_inst);
+            }
+            if self.any_clear {
+                self.draw_all(&mut pass, &self.clear_depth);
+                self.draw_all(&mut pass, &self.clear_color);
             }
         }
         self.queue.submit([enc.finish()]);
@@ -1339,12 +1486,7 @@ impl Viewer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            if self.sectioned() {
-                self.draw(&mut pass, &self.id_inline_cut, &self.id_inst_cut);
-                self.draw_cuts(&mut pass, &self.cap_id, false);
-            } else {
-                self.draw(&mut pass, &self.id_inline, &self.id_inst);
-            }
+            self.draw_all(&mut pass, &self.ids);
         }
         enc.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
@@ -1462,8 +1604,23 @@ impl Viewer {
             }
         } else if resp.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift)
         {
-            self.camera.yaw -= delta.x * 0.008;
-            self.camera.pitch = (self.camera.pitch + delta.y * 0.008).clamp(-1.55, 1.55);
+            if resp.drag_started_by(egui::PointerButton::Primary) {
+                let from = ui.input(|i| i.pointer.press_origin());
+                self.pivot = from.and_then(|p| {
+                    let (x, y) = ((p.x - rect.min.x) * ppp, (p.y - rect.min.y) * ppp);
+                    let at = [
+                        (p.x - rect.min.x) / rect.width() * 2.0 - 1.0,
+                        1.0 - (p.y - rect.min.y) / rect.height() * 2.0,
+                    ];
+                    let hit = self.surface_at(self.pick(x as u32, y as u32)?, at)?;
+                    Some(Vec3::from(hit.point.map(|x| x as f32)))
+                });
+                if let Some(p) = self.pivot {
+                    self.camera.focus_on(p);
+                }
+            }
+            let p = self.pivot.unwrap_or(self.camera.target);
+            self.camera.orbit(p, -delta.x * 0.008, delta.y * 0.008);
             self.dirty = true;
         } else if resp.dragged_by(egui::PointerButton::Secondary)
             || resp.dragged_by(egui::PointerButton::Middle)
@@ -1513,6 +1670,21 @@ impl Viewer {
                     egui::Color32::WHITE,
                 );
             }
+        }
+        if !resp.dragged_by(egui::PointerButton::Primary) {
+            self.pivot = None;
+        }
+        if let (Some(p), Some(vp)) = (self.pivot, self.view_proj()) {
+            let q = vp * p.extend(1.0);
+            let at = egui::pos2(
+                rect.min.x + (q.x / q.w + 1.0) * 0.5 * rect.width(),
+                rect.min.y + (1.0 - q.y / q.w) * 0.5 * rect.height(),
+            );
+            let ring = |r, w, c| {
+                ui.painter().circle_stroke(at, r, egui::Stroke::new(w, c));
+            };
+            ring(6.0, 3.5, egui::Color32::WHITE);
+            ring(6.0, 1.5, egui::Color32::BLACK);
         }
         if self.measuring {
             self.draw_measures(ui, rect);
@@ -1632,6 +1804,29 @@ pub fn class_color(class: &str) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turning_keeps_the_clicked_point_in_place() {
+        let mut c = Camera {
+            target: Vec3::new(10.0, 20.0, 5.0),
+            dist: 50.0,
+            ..Default::default()
+        };
+        let p = Vec3::new(14.0, 13.0, 9.0);
+        let at = |c: &Camera| {
+            let q = c.view_proj(1.5) * p.extend(1.0);
+            [q.x / q.w, q.y / q.w]
+        };
+        let before = at(&c);
+        let near = |a: [f32; 2]| (a[0] - before[0]).abs() + (a[1] - before[1]).abs() < 1e-4;
+        c.focus_on(p);
+        assert!(near(at(&c)));
+        for _ in 0..200 {
+            c.orbit(p, 0.03, 0.01);
+        }
+        assert!(near(at(&c)), "{before:?} {:?}", at(&c));
+        assert!(c.pitch == 1.55 && c.yaw > 3.0);
+    }
 
     #[test]
     fn lengths_and_gaps() {
