@@ -15,6 +15,7 @@ use std::sync::{mpsc, Arc};
 mod assembly;
 mod cull;
 mod explore;
+mod groups;
 mod lists;
 mod post;
 mod sequence;
@@ -154,7 +155,8 @@ enum Msg {
     Found(u64, FindAction, String, Vec<bool>),
     Names(u64, Vec<String>),
     /// File, state of its edits, and what was listed.
-    Values(u64, u64, String, ifc_core::query::Values),
+    /// (Elements that have more than one value: with the place of each other one.)
+    Values(u64, u64, String, ifc_core::query::Values, Vec<(u32, u32)>),
     /// File, state of its edits, and columns of the table.
     Cells(u64, u64, Vec<(String, Arc<ifc_core::table::Cells>)>),
     Exported(Result<String, String>),
@@ -478,11 +480,10 @@ fn value_color(k: usize) -> u32 {
 }
 
 /// Colours of the values, per product.
-fn value_colors(v: &ifc_core::query::Values) -> Vec<u32> {
-    let color = |&v: &u32| match v {
-        ifc_core::query::NO_VALUE => NO_VALUE_COLOR,
-        v => value_color(v as usize),
-    };
+fn value_colors(field: &str, v: &ifc_core::query::Values) -> Vec<u32> {
+    let texts = v.texts.iter().enumerate();
+    let colors: Vec<u32> = texts.map(|(k, t)| groups::color_of(field, t, k)).collect();
+    let color = |&v: &u32| colors.get(v as usize).copied().unwrap_or(NO_VALUE_COLOR);
     v.of.iter().map(color).collect()
 }
 
@@ -544,6 +545,10 @@ struct Doc {
     rows: lists::Rows,
     /// Property names in the model (`Pset.Property`), for suggestions.
     find_names: Option<Vec<String>>,
+    /// The groups in the file, without changes.
+    groups_base: std::sync::OnceLock<Arc<Vec<ifc_core::groups::Group>>>,
+    /// Names of the groups, for a state of the edits.
+    group_titles: Option<(u64, Arc<Vec<String>>)>,
 
     // Selection (product indices).
     selected: HashSet<u32>,
@@ -773,6 +778,7 @@ struct App {
     whole: bool,
     /// Changes to a selected assembly also change its parts.
     with_parts: bool,
+    name_dialog: Option<groups::NameDialog>,
     show_spaces: bool,
     /// Show everything but the selection faintly.
     fade_others: bool,
@@ -839,6 +845,7 @@ impl App {
             show_table: !setting(NO_TABLE),
             whole: false,
             with_parts: false,
+            name_dialog: None,
             show_spaces: false,
             fade_others: false,
             sections: Sections::default(),
@@ -969,7 +976,8 @@ impl App {
                 Edit::SetProp { .. }
                 | Edit::AddProp { .. }
                 | Edit::SetColor { .. }
-                | Edit::Schedules(_) => {}
+                | Edit::Schedules(_)
+                | Edit::Groups(_) => {}
             }
         }
         self.doc.new_colors = ifc_core::color::new_colors(&self.doc.edits)
@@ -1458,11 +1466,10 @@ impl App {
             }
         }
         let any = !self.doc.selected.is_empty();
-        let phase = self.phase_field();
-        let whole = self.whole_item();
+        let info = self.menu_info();
         let mut act = None;
         if let Some(r) = area {
-            r.context_menu(|ui| act = explore::act_menu(ui, any, phase.as_deref(), whole));
+            r.context_menu(|ui| act = explore::act_menu(ui, any, &info));
         }
         if let Some(a) = act {
             self.act(a);
@@ -1677,13 +1684,17 @@ impl App {
                         self.apply_found(action, desc, hits);
                     }
                 }
-                Msg::Names(gen, names) => {
+                Msg::Names(gen, mut names) => {
+                    let status = ifc_core::groups::STATUS_FIELD;
+                    if !names.iter().any(|n| n == status) {
+                        names.insert(0, status.into());
+                    }
                     if gen == self.doc.key {
                         self.doc.find_names = Some(names);
                     }
                 }
-                Msg::Values(key, generation, field, data) => {
-                    self.values_ready(key, generation, field, data)
+                Msg::Values(key, generation, field, data, more) => {
+                    self.values_ready(key, generation, field, data, more)
                 }
                 Msg::Note(text) => {
                     self.busy = None;
@@ -1895,13 +1906,15 @@ impl App {
         e.rows_dirty = true;
         self.doc.filtered = visible.clone();
         if let Some(l) = &mut e.list {
-            l.counts = vec![0; l.data.texts.len() + 1];
+            let mut counts = vec![0; l.data.texts.len() + 1];
             for &i in &visible {
-                let k = l.at(i);
-                l.counts[k] += 1;
+                for k in l.places(i) {
+                    counts[k] += 1;
+                }
             }
+            l.counts = counts;
             if filters && !l.ticked.is_empty() {
-                self.doc.filtered.retain(|&i| l.ticked.contains(&l.at(i)));
+                self.doc.filtered.retain(|&i| l.passes(i));
             }
         }
         e.pool = visible;
@@ -3457,6 +3470,7 @@ impl App {
         }
         ui.strong(self.display_attr(&m, pi, "Name"));
         ui.weak(format!("{class}  ·  #{}  ·  {}", m.id(rec), p.guid));
+        self.standing(ui, &m, pi);
         self.parts_list(ui, &m, pi);
         if self.doc.focus != Some(pi) {
             return;
@@ -3718,6 +3732,7 @@ impl App {
     fn dialogs(&mut self, ctx: &egui::Context) {
         self.prop_window(ctx);
         self.add_window(ctx);
+        self.name_window(ctx);
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -3733,7 +3748,7 @@ impl App {
             }
         }
         // (The question about unsaved changes comes first.)
-        if ctx.egui_wants_keyboard_input() || self.leaving.is_some() {
+        if ctx.egui_wants_keyboard_input() || self.leaving.is_some() || self.name_dialog.is_some() {
             return;
         }
         use egui::{Key, Modifiers};
@@ -4084,6 +4099,7 @@ fn change_text(edits: &[Edit], batch: &Option<Batch>) -> String {
         Some(Edit::AddProp { targets, name, .. }) => format!("adding {name} to {}", n(targets)),
         Some(Edit::SetColor { targets, .. }) => format!("colouring {}", n(targets)),
         Some(Edit::Schedules(_)) => "a change of the build sequence".into(),
+        Some(Edit::Groups(_)) => "a change of the groups".into(),
         None => "nothing".into(),
     }
 }

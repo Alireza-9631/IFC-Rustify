@@ -394,8 +394,7 @@ impl App {
         let mut clicked: Option<(usize, u32)> = None;
         // The row of a menu, and what was chosen in it.
         let (mut about, mut act) = (None, None);
-        let phase = self.phase_field();
-        let whole = self.whole_item();
+        let info = self.menu_info();
         let mut toggled: Option<u32> = None;
         let mut title: Option<Title> = None;
         let columns = &self.layout.columns;
@@ -539,9 +538,7 @@ impl App {
                     if r.secondary_clicked() {
                         about = Some(pi);
                     }
-                    r.context_menu(|ui| {
-                        act = explore::act_menu(ui, true, phase.as_deref(), whole.clone())
-                    });
+                    r.context_menu(|ui| act = explore::act_menu(ui, true, &info));
                 });
             });
         if let Some(p) = about {

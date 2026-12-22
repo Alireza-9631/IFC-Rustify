@@ -215,7 +215,7 @@ impl Step {
 /// Keys of steps that are not in the file start here.
 const NEW: u64 = 1 << 40;
 
-fn reference(m: &Model, r: u32, attr: &str) -> Option<u32> {
+pub(crate) fn reference(m: &Model, r: u32, attr: &str) -> Option<u32> {
     m.idx_of(m.attr(r, attr)?.as_ref_id()?)
 }
 
@@ -277,7 +277,7 @@ fn text(m: &Model, r: u32, attr: &str) -> String {
     v.unwrap_or_default()
 }
 
-fn related(m: &Model, rel: u32) -> Vec<u32> {
+pub(crate) fn related(m: &Model, rel: u32) -> Vec<u32> {
     let Some(Value::List(l)) = m.attr(rel, "RelatedObjects") else {
         return Vec::new();
     };
@@ -953,7 +953,7 @@ pub(crate) fn removed(m: &Model, edits: &[Edit]) -> Vec<u32> {
     out
 }
 
-struct Writer<'a, 'p> {
+pub(crate) struct Writer<'a, 'p> {
     m: &'a Model,
     plan: &'p mut SavePlan,
     next: u64,
@@ -968,30 +968,47 @@ struct Writer<'a, 'p> {
     old_dates: Vec<u32>,
 }
 
+fn project(m: &Model) -> Option<u32> {
+    (0..m.len() as u32).find(|&r| m.type_name(r) == "IFCPROJECT")
+}
+
+impl<'a, 'p> Writer<'a, 'p> {
+    pub(crate) fn new(m: &'a Model, plan: &'p mut SavePlan) -> Writer<'a, 'p> {
+        let next = m.ids.iter().copied().max().unwrap_or(0) + 1;
+        let next = plan.added.iter().fold(next, |n, a| n.max(a.id + 1));
+        let owner = project(m).and_then(|p| m.attr(p, "OwnerHistory"));
+        let owner = owner.filter(|v| *v != Value::Null).or_else(|| {
+            let r = (0..m.len() as u32).find(|&r| m.type_name(r) == "IFCOWNERHISTORY")?;
+            Some(Value::Ref(m.id(r)))
+        });
+        Writer {
+            m,
+            plan,
+            next,
+            guids: Guids::new(),
+            owner: owner.unwrap_or(Value::Null),
+            times: FxHashMap::default(),
+            old: m.schema.name == "IFC2X3",
+            ids: FxHashMap::default(),
+            old_dates: Vec::new(),
+        }
+    }
+
+    pub(crate) fn is_deleted(&self, r: u32) -> bool {
+        self.plan.deleted[r as usize]
+    }
+
+    pub(crate) fn patch(&mut self, r: u32, params: Vec<Value>) {
+        self.plan.patched.insert(r, params);
+    }
+}
+
 pub(crate) fn apply(m: &Model, edits: &[Edit], plan: &mut SavePlan) -> Result<(), String> {
     let Some(new) = edited(edits) else {
         return Ok(());
     };
-    let next = m.ids.iter().copied().max().unwrap_or(0) + 1;
-    let next = plan.added.iter().fold(next, |n, a| n.max(a.id + 1));
-    let all = 0..m.len() as u32;
-    let project = all.clone().find(|&r| m.type_name(r) == "IFCPROJECT");
-    let owner = project.and_then(|p| m.attr(p, "OwnerHistory"));
-    let owner = owner.filter(|v| *v != Value::Null).or_else(|| {
-        let r = all.clone().find(|&r| m.type_name(r) == "IFCOWNERHISTORY")?;
-        Some(Value::Ref(m.id(r)))
-    });
-    let mut w = Writer {
-        m,
-        plan,
-        next,
-        guids: Guids::new(),
-        owner: owner.unwrap_or(Value::Null),
-        times: FxHashMap::default(),
-        old: m.schema.name == "IFC2X3",
-        ids: FxHashMap::default(),
-        old_dates: Vec::new(),
-    };
+    let mut w = Writer::new(m, plan);
+    let project = project(m);
     let before = read(m);
     let was: FxHashMap<u32, &Step> = before
         .iter()
@@ -1027,7 +1044,7 @@ pub(crate) fn apply(m: &Model, edits: &[Edit], plan: &mut SavePlan) -> Result<()
 
 impl Writer<'_, '_> {
     /// Adds a record with these attributes; the others are empty.
-    fn put(&mut self, id: Option<u64>, class: &str, attrs: Vec<(&str, Value)>) -> u64 {
+    pub(crate) fn put(&mut self, id: Option<u64>, class: &str, attrs: Vec<(&str, Value)>) -> u64 {
         let id = id.unwrap_or_else(|| {
             self.next += 1;
             self.next - 1
@@ -1052,14 +1069,14 @@ impl Writer<'_, '_> {
         id
     }
 
-    fn params(&self, r: u32) -> Result<Vec<Value>, String> {
+    pub(crate) fn params(&self, r: u32) -> Result<Vec<Value>, String> {
         match self.plan.patched.get(&r) {
             Some(p) => Ok(p.clone()),
             None => self.m.params(r),
         }
     }
 
-    fn set(&mut self, r: u32, attr: &str, v: Value) -> Result<(), String> {
+    pub(crate) fn set(&mut self, r: u32, attr: &str, v: Value) -> Result<(), String> {
         let mut p = self.params(r)?;
         if let Some(x) = self.m.attr_index(r, attr).and_then(|k| p.get_mut(k)) {
             *x = v;
@@ -1068,7 +1085,7 @@ impl Writer<'_, '_> {
         Ok(())
     }
 
-    fn delete(&mut self, r: u32) {
+    pub(crate) fn delete(&mut self, r: u32) {
         self.plan.deleted[r as usize] = true;
         self.plan.patched.remove(&r);
     }

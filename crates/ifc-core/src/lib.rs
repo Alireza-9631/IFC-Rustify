@@ -7,6 +7,7 @@ pub mod compare;
 pub mod csg;
 pub mod edit;
 pub mod geometry;
+pub mod groups;
 pub mod measure;
 pub mod merge;
 pub mod model;

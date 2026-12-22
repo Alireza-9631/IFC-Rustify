@@ -2,7 +2,9 @@
 //! property; a click shows only a group, fades the others, or selects it. Also what acts on the
 //! selection, and which filters are on.
 
+use super::groups::{join_menu, status_menu, MenuInfo, Naming, GROUP};
 use super::*;
+use ifc_core::groups::STATUS_FIELD;
 
 /// The spatial structure instead of the values of a field.
 pub const STRUCTURE: &str = "Structure";
@@ -25,6 +27,8 @@ pub struct ValueList {
     /// Elements that have each value and pass the other filters; the last one: that have none.
     pub counts: Vec<usize>,
     pub ticked: HashSet<usize>,
+    /// Other values of elements that have several (product, place in `counts`), sorted.
+    pub more: Vec<(u32, u32)>,
 }
 
 impl ValueList {
@@ -33,8 +37,23 @@ impl ValueList {
         (self.data.of[product as usize] as usize).min(self.data.texts.len())
     }
 
+    /// The places of all values of a product.
+    pub fn places(&self, product: u32) -> impl Iterator<Item = usize> + '_ {
+        let from = self.more.partition_point(|x| x.0 < product);
+        let more = self.more[from..].iter();
+        let more = more.take_while(move |x| x.0 == product).map(|x| x.1);
+        std::iter::once(self.at(product)).chain(more.map(|k| k as usize))
+    }
+
+    /// Is one of its values ticked?
+    pub fn passes(&self, product: u32) -> bool {
+        self.places(product).any(|k| self.ticked.contains(&k))
+    }
+
     pub fn title(&self, k: usize) -> String {
         match self.data.texts.get(k) {
+            None if self.field == GROUP => "(in no group)".into(),
+            None if self.field == STATUS_FIELD => "(no status)".into(),
             None => "(no value)".into(),
             Some(t) if self.field == "Class" => plain_class(t),
             Some(t) => t.clone(),
@@ -46,9 +65,17 @@ impl ValueList {
         let first = self.ticked.iter().min();
         let first = first.map_or(String::new(), |&k| short(&self.title(k)));
         match self.ticked.len() {
-            0 | 1 => format!("{}: {first}", self.field),
-            n => format!("{}: {first} + {} more", self.field, n - 1),
+            0 | 1 => format!("{}: {first}", field_title(&self.field)),
+            n => format!("{}: {first} + {} more", field_title(&self.field), n - 1),
         }
+    }
+}
+
+/// A field as people call it.
+pub fn field_title(field: &str) -> &str {
+    match field {
+        STATUS_FIELD => "Status",
+        f => f,
     }
 }
 
@@ -131,6 +158,11 @@ enum GroupDo {
     Remove,
     Hide,
     Zoom,
+    // Only for groups with a name.
+    Join,
+    Leave,
+    Rename,
+    Delete,
 }
 
 /// What can be done with the selected elements.
@@ -146,6 +178,12 @@ pub enum Act {
     /// Only the clicked part of the assembly.
     Part,
     Color,
+    Status(Option<String>),
+    /// Asks for the name of something.
+    Name(Naming),
+    /// Into a group, or out of it.
+    Join(usize),
+    Leave(usize),
     AddProperty,
     Delete,
     Clear,
@@ -233,13 +271,8 @@ pub fn big_item(ui: &mut egui::Ui, title: &str, about: &str) -> bool {
 }
 
 /// The actions for selected elements, as a menu.
-pub fn act_menu(
-    ui: &mut egui::Ui,
-    any: bool,
-    phase: Option<&str>,
-    whole: Option<Act>,
-) -> Option<Act> {
-    let mut act = None;
+pub fn act_menu(ui: &mut egui::Ui, any: bool, info: &MenuInfo) -> Option<Act> {
+    let (mut act, mut chosen) = (None, None);
     let mut item = |ui: &mut egui::Ui, text: &str, key: &str, a: Act| {
         if ui.add(egui::Button::new(text).shortcut_text(key)).clicked() {
             act = Some(a);
@@ -254,11 +287,11 @@ pub fn act_menu(
         item(ui, "Fade everything else", "T", Act::Fade);
         ui.separator();
         ui.menu_button("Select similar", |ui| {
-            for (text, field) in similar(phase) {
+            for (text, field) in similar(info.phase.as_deref()) {
                 item(ui, &text, "", Act::Similar(field));
             }
         });
-        match whole {
+        match info.whole.clone() {
             Some(Act::Part) => item(ui, "Select only this part", "", Act::Part),
             Some(a) => item(ui, "Select whole assembly", "", a),
             None => {}
@@ -266,11 +299,15 @@ pub fn act_menu(
         item(ui, "Colour…", "C", Act::Color);
         item(ui, "Add property…", "", Act::AddProperty);
         ui.separator();
+        let status = ui.menu_button("Status", |ui| status_menu(ui, &info.statuses));
+        let group = ui.menu_button("Group", |ui| join_menu(ui, info));
+        chosen = status.inner.flatten().or(group.inner.flatten());
+        ui.separator();
         item(ui, "Delete", "Del", Act::Delete);
         ui.separator();
     }
     item(ui, "Show everything", "Shift+H", Act::Everything);
-    act
+    act.or(chosen)
 }
 
 /// Text and field of the ways to be similar.
@@ -310,14 +347,20 @@ impl App {
             e.facets.push(Facet {
                 text: l.words(),
                 from: Some((l.field.clone(), names.collect())),
-                hit: Arc::new(all.map(|p| l.ticked.contains(&l.at(p))).collect()),
+                hit: Arc::new(all.map(|p| l.passes(p)).collect()),
             });
         }
         if select {
             self.doc.node_filter = None;
         }
         e.chosen = None;
-        e.recolor = self.doc.value_colors.is_some();
+        // A status is there to be seen. Its colours go when something else is listed.
+        let was = e.field == STATUS_FIELD;
+        if was {
+            self.doc.value_colors = None;
+            self.doc.state_sig = (u64::MAX, 0);
+        }
+        e.recolor = self.doc.value_colors.is_some() || field == STATUS_FIELD;
         e.field = field;
         e.search.clear();
         e.open.clear();
@@ -341,8 +384,14 @@ impl App {
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         let (field, edits) = (e.field.clone(), edits.clone());
         std::thread::spawn(move || {
-            let v = ifc_core::query::values(&m, &Field::parse(&field), &edits);
-            tx.send(Msg::Values(key, generation, field, v)).ok();
+            let (v, more) = if field == GROUP {
+                let all = ifc_core::groups::current(&m, &edits);
+                ifc_core::groups::values(&m, &all)
+            } else {
+                let v = ifc_core::query::values(&m, &Field::parse(&field), &edits);
+                (v, Vec::new())
+            };
+            tx.send(Msg::Values(key, generation, field, v, more)).ok();
             ctx.request_repaint();
         });
     }
@@ -353,6 +402,7 @@ impl App {
         generation: u64,
         field: String,
         data: ifc_core::query::Values,
+        more: Vec<(u32, u32)>,
     ) {
         let Some(d) = self.doc_mut(key) else { return };
         let e = &mut d.explore;
@@ -383,7 +433,8 @@ impl App {
         let ticked = ticked.collect();
         let same = d.value_colors.as_ref().is_some_and(|c| c.0 == field);
         if same || std::mem::take(&mut e.recolor) {
-            d.value_colors = Some((field.clone(), value_colors(&data)));
+            d.value_colors = Some((field.clone(), value_colors(&field, &data)));
+            d.state_sig = (u64::MAX, 0);
         }
         e.list = Some(ValueList {
             field,
@@ -391,6 +442,7 @@ impl App {
             counts: vec![0; data.texts.len() + 1],
             data,
             ticked,
+            more,
         });
         d.filter_dirty = true;
     }
@@ -416,7 +468,7 @@ impl App {
                 .par_iter()
                 .copied()
                 .filter(|&p| node.is_none_or(|n| in_node(&m, p, n)))
-                .filter(|&p| list.is_none_or(|l| l.ticked.contains(&l.at(p))))
+                .filter(|&p| list.is_none_or(|l| l.passes(p)))
                 .collect(),
         };
         self.doc.explore.chosen = Some(found.len());
@@ -451,7 +503,7 @@ impl App {
         let e = &self.doc.explore;
         let all = e.pool.par_iter().copied();
         match (g, &e.list) {
-            (Group::Value(k), Some(l)) => all.filter(|&p| l.at(p) == k).collect(),
+            (Group::Value(k), Some(l)) => all.filter(|&p| l.places(p).any(|x| x == k)).collect(),
             (Group::Value(_), None) => Vec::new(),
             (Group::Node(n), _) => {
                 // (The tree counts everything, whatever is chosen now.)
@@ -539,6 +591,21 @@ impl App {
                 self.doc.hidden_3d.extend(all);
                 self.touch_3d();
             }
+            GroupDo::Join | GroupDo::Leave | GroupDo::Rename | GroupDo::Delete => {
+                let list = self.doc.explore.list.as_ref();
+                let title = match (g, list) {
+                    (Group::Value(k), Some(l)) => l.data.texts.get(k).cloned(),
+                    _ => None,
+                };
+                let Some(k) = title.and_then(|t| self.doc.group_named(&t)) else {
+                    return;
+                };
+                match what {
+                    GroupDo::Rename => self.ask_name(Naming::Rename(k)),
+                    GroupDo::Delete => self.delete_group(k),
+                    _ => self.change_group(k, matches!(what, GroupDo::Join)),
+                }
+            }
             GroupDo::Zoom => {
                 let all = self.members(g);
                 if let Some(v) = &mut self.viewer {
@@ -624,6 +691,8 @@ impl App {
             if let Some(p) = &phase {
                 chips.push(("Phase", p));
             }
+            chips.push(("Groups", GROUP));
+            chips.push(("Status", STATUS_FIELD));
             let other = short(&now);
             if !chips.iter().any(|c| c.1 == now) {
                 chips.push((&other, &now));
@@ -729,7 +798,7 @@ impl App {
                 *todo = Some((n, GroupDo::Pick(false)));
             }
             r.context_menu(|ui| {
-                if let Some(a) = group_menu(ui) {
+                if let Some(a) = group_menu(ui, false) {
                     *todo = Some((n, a));
                 }
             });
@@ -759,18 +828,20 @@ impl App {
         e.rows_dirty = false;
         let q = e.search.trim().to_lowercase();
         let fits = |&k: &usize| {
-            (l.counts[k] > 0 || l.ticked.contains(&k))
+            let named = l.field == GROUP && k < l.data.texts.len();
+            (l.counts[k] > 0 || l.ticked.contains(&k) || named)
                 && (q.is_empty() || l.title(k).to_lowercase().contains(&q))
         };
         let mut groups: Vec<usize> = (0..l.counts.len()).filter(fits).collect();
         if e.by_count {
             groups.sort_by_key(|&k| std::cmp::Reverse(l.counts[k]));
+        } else if l.field == STATUS_FIELD {
+            groups.sort_by_key(|&k| super::groups::rank(l.data.texts.get(k)));
         }
         let mut inside: HashMap<usize, Vec<Row>> = HashMap::new();
         if !e.open.is_empty() {
             for &p in &e.pool {
-                let k = l.at(p);
-                if e.open.contains(&k) {
+                for k in l.places(p).filter(|k| e.open.contains(k)) {
                     inside.entry(k).or_default().push(Row::Element(p));
                 }
             }
@@ -785,6 +856,9 @@ impl App {
     fn value_list(&mut self, ui: &mut egui::Ui, m: &Model) {
         self.make_rows();
         let field = self.doc.explore.field.clone();
+        if field == GROUP {
+            self.groups_bar(ui);
+        }
         let e = &mut self.doc.explore;
         let Some(l) = e.list.as_ref().filter(|l| l.field == field) else {
             ui.horizontal(|ui| {
@@ -807,7 +881,9 @@ impl App {
                 e.by_count = !e.by_count;
                 e.rows_dirty = true;
             }
-            let groups = l.counts.iter().filter(|&&n| n > 0).count();
+            let rest = usize::from(field == GROUP);
+            let all = &l.counts[..l.counts.len() - rest];
+            let groups = all.iter().filter(|&&n| n > 0 || rest > 0).count();
             ui.weak(format!("{} groups", fmt_n(groups)));
         });
         if l.counts.len() > 15 {
@@ -817,7 +893,7 @@ impl App {
             e.rows_dirty |= ui.add(search).changed();
         }
         if color != colored {
-            self.doc.value_colors = color.then(|| (field, value_colors(&l.data)));
+            self.doc.value_colors = color.then(|| (field.clone(), value_colors(&field, &l.data)));
             self.doc.state_sig = (u64::MAX, 0);
         }
         let none = l.data.texts.len();
@@ -871,7 +947,7 @@ impl App {
                             let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                             let c = match k == none {
                                 true => NO_VALUE_COLOR,
-                                false => value_color(k),
+                                false => super::groups::color_of(&field, &l.data.texts[k], k),
                             };
                             ui.painter().rect_filled(r, 3.0, tools::color32(c));
                         }
@@ -890,7 +966,7 @@ impl App {
                                     todo = Some((k, GroupDo::Pick(more)));
                                 }
                                 r.context_menu(|ui| {
-                                    if let Some(a) = group_menu(ui) {
+                                    if let Some(a) = group_menu(ui, field == GROUP && k != none) {
                                         todo = Some((k, a));
                                     }
                                 });
@@ -1000,7 +1076,7 @@ impl App {
                 self.fade_others = false;
                 changed = true;
             }
-            if let Some(f) = doc.value_colors.as_ref().map(|c| short(&c.0)) {
+            if let Some(f) = doc.value_colors.as_ref().map(|c| short(field_title(&c.0))) {
                 if chip(ui, format!("Colours by {f}")) {
                     doc.value_colors = None;
                     changed = true;
@@ -1035,6 +1111,10 @@ impl App {
             Act::Similar(field) => self.select_similar(field),
             Act::Whole => self.select_whole(),
             Act::Part => self.select_part(),
+            Act::Status(s) => self.set_status(s.as_deref()),
+            Act::Name(what) => self.ask_name(what),
+            Act::Join(k) => self.change_group(k, true),
+            Act::Leave(k) => self.change_group(k, false),
             Act::Color => self.color_dialog = Some(self.last_color),
             Act::AddProperty => {
                 self.add_dialog = Some(AddDialog {
@@ -1096,7 +1176,7 @@ impl App {
     /// The buttons at the top of the right panel.
     pub fn act_buttons(&mut self, ui: &mut egui::Ui) {
         let mut act = None;
-        let phase = self.phase_field();
+        let info = self.menu_info();
         ui.horizontal_wrapped(|ui| {
             for (text, hint, a) in [
                 ("Zoom to", "F", Act::Zoom),
@@ -1109,12 +1189,16 @@ impl App {
                 }
             }
             ui.menu_button("Select similar", |ui| {
-                for (text, field) in similar(phase.as_deref()) {
+                for (text, field) in similar(info.phase.as_deref()) {
                     if ui.button(text).clicked() {
                         act = Some(Act::Similar(field));
                     }
                 }
             });
+            let r = ui.menu_button("Status", |ui| status_menu(ui, &info.statuses));
+            act = act.take().or(r.inner.flatten());
+            let r = ui.menu_button("Group", |ui| join_menu(ui, &info));
+            act = act.take().or(r.inner.flatten());
             let red = egui::RichText::new("Delete").color(egui::Color32::from_rgb(235, 95, 85));
             let hint = "Nothing is lost: you can undo it, and your original file stays as it is \
                         (Del)";
@@ -1175,7 +1259,8 @@ fn arrow(ui: &mut egui::Ui, open: bool) -> bool {
     resp.clicked()
 }
 
-fn group_menu(ui: &mut egui::Ui) -> Option<GroupDo> {
+/// `named`: for a group with a name, which can be changed.
+fn group_menu(ui: &mut egui::Ui, named: bool) -> Option<GroupDo> {
     let mut out = None;
     ui.set_min_width(180.0);
     let mut item = |ui: &mut egui::Ui, text: &str, a: GroupDo| {
@@ -1192,6 +1277,13 @@ fn group_menu(ui: &mut egui::Ui) -> Option<GroupDo> {
     item(ui, "Select it", GroupDo::Mode(Mode::Select));
     item(ui, "Add to the selection", GroupDo::Add);
     item(ui, "Take out of the selection", GroupDo::Remove);
+    if named {
+        ui.separator();
+        item(ui, "Put the selection into this group", GroupDo::Join);
+        item(ui, "Take the selection out of this group", GroupDo::Leave);
+        item(ui, "Rename…", GroupDo::Rename);
+        item(ui, "Delete the group (keeps the elements)", GroupDo::Delete);
+    }
     out
 }
 

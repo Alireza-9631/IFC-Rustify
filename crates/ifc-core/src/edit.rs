@@ -48,6 +48,8 @@ pub enum Edit {
     },
     /// The build sequences are now these (see [`crate::schedule`]).
     Schedules(std::sync::Arc<Vec<crate::schedule::Schedule>>),
+    /// The groups are now these (see [`crate::groups`]).
+    Groups(std::sync::Arc<Vec<crate::groups::Group>>),
 }
 
 /// A new record.
@@ -70,6 +72,8 @@ pub struct SavePlan {
     pub colors_changed: usize,
     /// Steps, dates or elements of a build sequence change.
     pub schedule_changed: bool,
+    /// Names or elements of groups change.
+    pub groups_changed: bool,
     pub warnings: Vec<String>,
 }
 
@@ -134,6 +138,7 @@ pub fn plan(m: &Model, edits: &[Edit]) -> Result<SavePlan, String> {
     for t in targets
         .into_iter()
         .chain(crate::schedule::removed(m, edits))
+        .chain(crate::groups::removed(m, edits))
     {
         st.delete(t);
     }
@@ -142,6 +147,7 @@ pub fn plan(m: &Model, edits: &[Edit]) -> Result<SavePlan, String> {
     crate::props::apply(m, edits, &mut plan)?;
     crate::color::apply(m, edits, &mut plan)?;
     crate::schedule::apply(m, edits, &mut plan)?;
+    crate::groups::apply(m, edits, &mut plan)?;
     Ok(plan)
 }
 

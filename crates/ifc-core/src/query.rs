@@ -8,6 +8,7 @@
 //! - `Pset_X.Fire rating exists`, `Finish missing`
 //! - `Anything ~ HEA200`: in any attribute or property
 //! - `Material = S355`, `Storey = Level 2`, `Container = Level 2` (the storey, space, ... it is in)
+//! - `Group ~ Lot 1`: the names of all groups it is in
 //! - `Changed exists`, `Changed = Tag`: elements with unsaved changes
 //!
 //! Text comparisons ignore case. `>`, `<`, `>=`, `<=` compare numbers. An instance's own
@@ -33,12 +34,13 @@ pub const ATTRIBUTES: &[&str] = &[
     "Material",
     "Storey",
     "Container",
+    "Group",
     "Anything",
     "Changed",
 ];
 
 /// Those of [`ATTRIBUTES`] that say what an element is made of and where it is.
-pub const DERIVED: &[&str] = &["Material", "Storey", "Container"];
+pub const DERIVED: &[&str] = &["Material", "Storey", "Container", "Group"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Field {
@@ -357,6 +359,7 @@ fn derived(m: &Model, attr: &str, edits: &[Edit]) -> Option<Vec<Option<String>>>
         }
         "Storey" => Some(place(true)),
         "Container" => Some(place(false)),
+        "Group" => Some(crate::groups::names(m, edits)),
         _ => None,
     }
 }

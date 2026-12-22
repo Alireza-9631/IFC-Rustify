@@ -69,6 +69,16 @@ const TASKS: &[(&str, &str)] = &[
          parts. Turn it off to select single elements. The list of parts is on the right.",
     ),
     (
+        "Keep a group of elements",
+        "Select them, then Group > New group… on the right (or right-click). Organise by Groups \
+         on the left finds it again. Right-click a group there to change, rename or delete it.",
+    ),
+    (
+        "Follow the work: fabricated, delivered, erected",
+        "Select elements, then Status on the right. Organise by Status on the left shows the \
+         model in these colours, and how many there are of each.",
+    ),
+    (
         "Change a name, tag or property",
         "Select one or more elements. On the right, type the new value and click Apply, or \
          double-click a property.",

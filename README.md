@@ -145,6 +145,14 @@ The window has a simple order: **left** you find elements and choose what is sho
   data of the assembly and its parts: click a part to select only that one. A new name, tag or
   property goes to the assembly only, unless **Also the parts** is ticked. With Assemblies off,
   right-click an element for **Select whole assembly**.
+- **Groups:** keep a set of elements under a name, such as "Lot 1". Select elements, then
+  **Group > New group…** on the right or in the right-click menu. **Organise by Groups** on the left
+  lists them: click one to show, fade or select, right-click it to add elements, rename or delete it.
+  An element can be in several groups. They are saved as standard IFC groups (`IfcGroup`); zones and
+  systems in the file are listed too.
+- **Status:** mark elements as Fabricated, Delivered, Erected, Checked, Problem, or with a word of
+  your own. **Organise by Status** shows the model in these colours, with the number of elements of
+  each. It is saved as the property `Construction.Status`, which other software shows as well.
 - **Select box (B):** turn it on above the 3D view, then drag a box. Dragging to the right selects
   elements fully inside the box (hidden ones behind included); dragging to the left also selects
   visible elements the box touches. Hold Ctrl to add to the selection, Alt to remove.
@@ -246,6 +254,11 @@ ifc-rustify-cli split model.ifc storeys --by Storey
 # Show the build sequence of a file, what stands on a date, or make a step for each phase
 ifc-rustify-cli schedule model.ifc --on 2027-03-15
 ifc-rustify-cli schedule model.ifc --by "Tekla Commun.Phase" --start 2027-01-04 --days 5 -o planned.ifc
+
+# Make a group; list the groups; count the elements of each status
+ifc-rustify-cli groups model.ifc --add "Lot 1" --where "Class = IfcBeam" -o new.ifc
+ifc-rustify-cli groups new.ifc
+ifc-rustify-cli values new.ifc Construction.Status
 
 # What changed between two versions; which elements run into each other by more than 2 mm
 ifc-rustify-cli compare old.ifc new.ifc changes.xlsx
@@ -352,6 +365,7 @@ cargo test --release
 - [x] Splitting files; comparing versions; clash check; saved views
 - [x] Build sequences (IFC work schedules) with a time slider
 - [x] Selecting whole assemblies
+- [x] Named groups (IFC groups), and the status of elements
 - [x] Everything to find elements in one panel, actions with a right-click, help, redo
 - [x] Faster drawing of huge models: what is off screen, cut away, hidden or smaller than a pixel
   is not drawn

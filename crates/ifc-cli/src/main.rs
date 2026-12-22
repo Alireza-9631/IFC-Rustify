@@ -191,6 +191,21 @@ enum Cmd {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
+    /// List the groups of elements in a file, or make one.
+    ///
+    /// The status of elements is the property Construction.Status: see `values` and `set`.
+    Groups {
+        input: PathBuf,
+        /// Make a group with this name; needs --where and --output.
+        #[arg(long)]
+        add: Option<String>,
+        /// The elements for it: those matching all these conditions. Repeatable. See `find --help`
+        #[arg(long = "where", value_name = "COND")]
+        conds: Vec<String>,
+        /// The new file
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
     /// Show what changed between two versions of a model.
     Compare {
         old: PathBuf,
@@ -766,6 +781,37 @@ fn run(cli: Cli) -> Result<(), String> {
                     eprintln!("Saved {}", o.display());
                 }
                 None => {}
+            }
+        }
+        Cmd::Groups {
+            input,
+            add,
+            conds,
+            output,
+        } => {
+            use ifc_core::groups;
+            let m = open(&input)?;
+            let mut all = groups::read(&m);
+            if let Some(name) = &add {
+                let output = output.ok_or("--add needs --output for the new file")?;
+                if conds.is_empty() {
+                    return Err("--add needs --where: which elements?".into());
+                }
+                let hits = find(&m, &conds)?;
+                let list = (0..).zip(hits).filter(|x| x.1).map(|x| x.0);
+                let list: Vec<u32> = list.collect();
+                let mut g = groups::Group::new(name);
+                g.change(&m, &list, true);
+                all.push(g);
+                let edits = [Edit::Groups(std::sync::Arc::new(all.clone()))];
+                save_as(&m, &ifc_core::plan(&m, &edits)?, &output, &mut |_| {})?;
+                eprintln!("Saved {}", output.display());
+            }
+            for (t, g) in groups::titles(&all).iter().zip(&all) {
+                println!("{:>8}  {t}", g.elements.len());
+            }
+            if all.is_empty() {
+                println!("No groups in this file.");
             }
         }
         Cmd::Compare {

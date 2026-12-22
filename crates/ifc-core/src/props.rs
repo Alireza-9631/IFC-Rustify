@@ -78,6 +78,11 @@ pub struct NewProp {
 }
 
 impl NewProp {
+    /// The value as it was typed.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     /// `kind`: a value type (`IfcLabel`), choices (`=NEW|EXISTING`) or a quantity (`#Length`).
     pub fn parse(kind: &str, text: &str) -> Result<NewProp, String> {
         if text.trim().is_empty() {

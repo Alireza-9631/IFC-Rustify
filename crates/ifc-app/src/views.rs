@@ -323,7 +323,8 @@ impl App {
         let (key, edits) = (self.doc.key, self.doc.edits.clone());
         std::thread::spawn(move || {
             let v = ifc_core::query::values(&m, &Field::parse(&field), &edits);
-            tx.send(Msg::Colors(key, field, value_colors(&v))).ok();
+            tx.send(Msg::Colors(key, field.clone(), value_colors(&field, &v)))
+                .ok();
             ctx.request_repaint();
         });
     }
