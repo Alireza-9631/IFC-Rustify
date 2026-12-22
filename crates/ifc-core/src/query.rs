@@ -32,7 +32,10 @@ pub enum Field {
     Class,
     Attr(String),
     /// Property `name` in property sets named `pset` (None: any property set).
-    Prop { pset: Option<String>, name: String },
+    Prop {
+        pset: Option<String>,
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +138,10 @@ impl Field {
         match self {
             Field::Class => "Class".into(),
             Field::Attr(a) => a.clone(),
-            Field::Prop { pset: Some(p), name } => format!("{p}.{name}"),
+            Field::Prop {
+                pset: Some(p),
+                name,
+            } => format!("{p}.{name}"),
             Field::Prop { pset: None, name } => name.clone(),
         }
     }
@@ -215,13 +221,11 @@ impl Cond {
                         || (bool_word(t).is_some() && bool_word(t) == bool_word(v))
                 }
             },
-            Op::NotEquals => {
-                !Cond {
-                    op: Op::Equals,
-                    ..self.clone()
-                }
-                .test(text)
+            Op::NotEquals => !Cond {
+                op: Op::Equals,
+                ..self.clone()
             }
+            .test(text),
             Op::Contains => t.to_lowercase().contains(&v.to_lowercase()),
             Op::NotContains => !t.to_lowercase().contains(&v.to_lowercase()),
             Op::StartsWith => t.to_lowercase().starts_with(&v.to_lowercase()),
@@ -258,7 +262,11 @@ fn parse_num(s: &str) -> Option<f64> {
     let end = s
         .char_indices()
         .take_while(|&(i, c)| {
-            c.is_ascii_digit() || c == '.' || ((c == '-' || c == '+') && i == 0) || c == 'e' || c == 'E'
+            c.is_ascii_digit()
+                || c == '.'
+                || ((c == '-' || c == '+') && i == 0)
+                || c == 'e'
+                || c == 'E'
         })
         .map(|(i, c)| i + c.len_utf8())
         .last()?;
@@ -393,7 +401,10 @@ fn eval_prop(
         .par_iter()
         .filter(|p| m.flags(p.rec) & flags::TYPE_OBJECT != 0)
         .filter_map(|p| {
-            let s = m.attr(p.rec, "HasPropertySets").map(|v| sets_of(&v)).unwrap_or(0);
+            let s = m
+                .attr(p.rec, "HasPropertySets")
+                .map(|v| sets_of(&v))
+                .unwrap_or(0);
             (s != 0).then_some((p.rec, s))
         })
         .collect();
@@ -557,7 +568,10 @@ mod tests {
         assert_eq!(c.op, Op::Equals);
         assert_eq!(c.value, "EI 60");
         assert_eq!(Cond::parse("tag exists").unwrap().op, Op::Exists);
-        assert_eq!(Cond::parse("tag exists").unwrap().field, Field::Attr("Tag".into()));
+        assert_eq!(
+            Cond::parse("tag exists").unwrap().field,
+            Field::Attr("Tag".into())
+        );
         assert_eq!(Cond::parse("*.Length >= 6000").unwrap().op, Op::GreaterEq);
         assert_eq!(Cond::parse("Name != 'a=b'").unwrap().value, "a=b");
         assert_eq!(Cond::parse("class = IfcBeam").unwrap().field, Field::Class);

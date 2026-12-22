@@ -10,7 +10,7 @@ Fast tools for viewing and editing very large IFC files, written in Rust.
 - Saves to a new file. Everything you didn't change is copied byte for byte.
 - Supports IFC2X3, IFC4 and IFC4X3.
 
-Status: Phase 2 (3D view) done. Next: cutting openings and more geometry types
+Status: Phase 2 (3D view) done; openings and boolean cuts are shown. Next: more geometry types
 (see [Roadmap](#roadmap)).
 
 ## Download (Windows)
@@ -138,9 +138,15 @@ ids to an off-screen buffer and reads back the pixel under the cursor.
 On a 2 GB test file (1 million elements, 11.5 million triangles) the geometry is ready about 2 s
 after the file opens.
 
-Not supported yet: openings are not cut (walls show without holes), and clipped elements show
-uncut; advanced B-reps with curved (NURBS) surfaces are skipped. `ifc-rustify-cli geom` lists any shape
-types in your file that aren't supported yet.
+Openings (`IfcRelVoidsElement`) are cut out of their host, and boolean results (differences,
+including Tekla's cut and bolt-hole chains, half-space clipping, intersections and unions) are
+computed with a built-in BSP solid modeller (`ifc-core::csg`). Faces split by a cut are merged back
+afterwards, so a plate with a hole stays a few dozen triangles. A cut is about 0.1 ms; an operand
+with more than 20,000 triangles is shown uncut. Circles get more sides the larger they are (at most
+1 mm from the true circle), so large pipes look round and small bolts stay light.
+
+Not supported yet: advanced B-reps with curved (NURBS) surfaces are skipped.
+`ifc-rustify-cli geom` lists any shape types in your file that aren't supported yet.
 
 ## Building from source
 
@@ -166,7 +172,8 @@ cargo test --release
 - [x] Orbit, pan and zoom, click to select (synced with the table), hide and isolate, colour by class
 
 **Phase 3: more geometry and polish**
-- [ ] Boolean cuts (openings, clipping), advanced B-reps (NURBS), IfcSectionedSolid, more curve types
+- [x] Boolean cuts: openings, differences, half-space clipping, intersections, unions
+- [ ] Advanced B-reps (NURBS), IfcSectionedSolid, more curve types
 - [x] Box select, find and filter by class, attributes and property values
 - [ ] Bulk property editing
 - [ ] Rendering performance work for huge models

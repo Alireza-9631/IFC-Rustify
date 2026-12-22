@@ -124,7 +124,11 @@ fn protect(m: &Model, edits: &[Edit], warnings: &mut Vec<String>) -> Vec<u32> {
                 continue;
             }
             if let Some(Value::List(l)) = get("RelatedObjects") {
-                v.extend(l.iter().filter_map(|x| x.as_ref_id()).filter_map(|id| m.idx_of(id)));
+                v.extend(
+                    l.iter()
+                        .filter_map(|x| x.as_ref_id())
+                        .filter_map(|id| m.idx_of(id)),
+                );
             }
         }
         v
@@ -200,7 +204,11 @@ fn protect(m: &Model, edits: &[Edit], warnings: &mut Vec<String>) -> Vec<u32> {
         !targeted[p.rec as usize]
             && m.flags(p.rec) & (flags::SPATIAL | flags::TYPE_OBJECT | flags::PROJECT) == 0
     });
-    if !elements_left && m.products.iter().any(|p| m.flags(p.rec) & (flags::SPATIAL | flags::TYPE_OBJECT | flags::PROJECT) == 0) {
+    if !elements_left
+        && m.products
+            .iter()
+            .any(|p| m.flags(p.rec) & (flags::SPATIAL | flags::TYPE_OBJECT | flags::PROJECT) == 0)
+    {
         warnings.push("Every element is deleted: the saved file will have no elements and nothing to show in 3D.".into());
     }
     if project > 0 {
@@ -350,7 +358,11 @@ impl Planner<'_> {
         if !is_annotating(m, r) {
             return Ok(false);
         }
-        let attr = if m.type_name(r).starts_with("IFCPRESENTATIONLAYER") { 2 } else { 0 };
+        let attr = if m.type_name(r).starts_with("IFCPRESENTATIONLAYER") {
+            2
+        } else {
+            0
+        };
         let tid = m.id(t);
         if self.plan.deleted[r as usize] {
             // Deleted records are not patched; read them as written.
@@ -361,7 +373,10 @@ impl Planner<'_> {
             });
         }
         if let Some(ix) = self.ref_index(r)? {
-            return Ok(ix.at.get(&tid).is_some_and(|v| v.iter().any(|(a, _)| *a == attr)));
+            return Ok(ix
+                .at
+                .get(&tid)
+                .is_some_and(|v| v.iter().any(|(a, _)| *a == attr)));
         }
         let params = self.params_mut(r)?;
         Ok(match params.get(attr) {
@@ -455,8 +470,10 @@ impl Planner<'_> {
                 let attr = |name: &str| m.attr_index(r, name).and_then(|i| params.get(i)).cloned();
                 match tn {
                     "IFCRELVOIDSELEMENT" => {
-                        if attr("RelatingBuildingElement").and_then(|v| v.as_ref_id()) == Some(xid) {
-                            cascade.extend(attr("RelatedOpeningElement").and_then(|v| v.as_ref_id()));
+                        if attr("RelatingBuildingElement").and_then(|v| v.as_ref_id()) == Some(xid)
+                        {
+                            cascade
+                                .extend(attr("RelatedOpeningElement").and_then(|v| v.as_ref_id()));
                         }
                     }
                     "IFCRELAGGREGATES" | "IFCRELNESTS" => {

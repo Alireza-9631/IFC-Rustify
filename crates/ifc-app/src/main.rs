@@ -25,7 +25,11 @@ fn log(msg: &str) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log_path()) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path())
+    {
         writeln!(f, "[{t}] {msg}").ok();
     }
 }
@@ -634,7 +638,12 @@ impl App {
                     ctx2.request_repaint();
                 })?;
                 let size = std::fs::metadata(&path)
-                    .map_err(|e| format!("the file was written but cannot be found at {}: {e}", path.display()))?
+                    .map_err(|e| {
+                        format!(
+                            "the file was written but cannot be found at {}: {e}",
+                            path.display()
+                        )
+                    })?
                     .len();
                 let abs = std::fs::canonicalize(&path).unwrap_or(path.clone());
                 let msg = format!(
@@ -878,7 +887,11 @@ impl App {
             self.status = "Find: enter at least one condition.".into();
             return;
         }
-        let desc = conds.iter().map(|c| c.text()).collect::<Vec<_>>().join(" AND ");
+        let desc = conds
+            .iter()
+            .map(|c| c.text())
+            .collect::<Vec<_>>()
+            .join(" AND ");
         self.busy = Some(("Searching".into(), 0.0));
         let (tx, ctx, gen) = (self.tx.clone(), self.ctx.clone(), self.model_gen);
         std::thread::spawn(move || {
@@ -925,7 +938,9 @@ impl App {
             .filter(|&i| hits[i as usize])
             .filter(|&i| !self.is_hidden(m.products[i as usize].rec))
             .filter(|&i| shown.as_ref().is_none_or(|s| s.contains(&i)))
-            .filter(|&i| self.show_types || m.flags(m.products[i as usize].rec) & flags::TYPE_OBJECT == 0)
+            .filter(|&i| {
+                self.show_types || m.flags(m.products[i as usize].rec) & flags::TYPE_OBJECT == 0
+            })
             .collect();
         let n = found.len();
         match action {
@@ -944,7 +959,11 @@ impl App {
         self.status = format!(
             "{} element(s) where {desc}{}. {} selected.",
             fmt_n(n),
-            if self.find_in_shown { " (among those shown)" } else { "" },
+            if self.find_in_shown {
+                " (among those shown)"
+            } else {
+                ""
+            },
             fmt_n(self.selected.len())
         );
     }
@@ -1151,9 +1170,18 @@ impl App {
     }
 
     /// Applies a box drawn in the 3D view.
-    fn box_select(&mut self, rect: [f32; 4], window: bool, touched: Vec<u32>, add: bool, remove: bool) {
+    fn box_select(
+        &mut self,
+        rect: [f32; 4],
+        window: bool,
+        touched: Vec<u32>,
+        add: bool,
+        remove: bool,
+    ) {
         let Some(v) = &self.viewer else { return };
-        let (Some(vp), Some(scene)) = (v.view_proj(), v.scene.as_ref()) else { return };
+        let (Some(vp), Some(scene)) = (v.view_proj(), v.scene.as_ref()) else {
+            return;
+        };
         let state = &self.state_3d;
         let visible = |i: usize| state.get(i).is_some_and(|s| s & viewer::HIDDEN == 0);
         // Fully inside: every corner of the element's box projects inside the rectangle.
@@ -1331,10 +1359,7 @@ impl App {
                 self.pick_and_open();
             }
             if ui
-                .add_enabled(
-                    has_model && idle,
-                    egui::Button::new("Save as…"),
-                )
+                .add_enabled(has_model && idle, egui::Button::new("Save as…"))
                 .on_hover_text("Ctrl+S")
                 .clicked()
             {
@@ -1575,8 +1600,14 @@ impl App {
             let mut clear = false;
             if let Some((desc, _)) = &self.data_filter {
                 ui.separator();
-                ui.label(egui::RichText::new(format!("Only: {desc}")).color(egui::Color32::from_rgb(120, 180, 255)));
-                clear = ui.small_button("x").on_hover_text("Remove this filter").clicked();
+                ui.label(
+                    egui::RichText::new(format!("Only: {desc}"))
+                        .color(egui::Color32::from_rgb(120, 180, 255)),
+                );
+                clear = ui
+                    .small_button("x")
+                    .on_hover_text("Remove this filter")
+                    .clicked();
             }
             if clear {
                 self.data_filter = None;
@@ -1777,8 +1808,11 @@ impl App {
                                             },
                                         };
                                     let r1 = ui.label(&name);
-                                    let r2 = ui.add(egui::Label::new(&text).wrap().sense(egui::Sense::click()));
-                                    let searchable = ifc_core::query::ATTRIBUTES.contains(&name.as_str())
+                                    let r2 = ui.add(
+                                        egui::Label::new(&text).wrap().sense(egui::Sense::click()),
+                                    );
+                                    let searchable = ifc_core::query::ATTRIBUTES
+                                        .contains(&name.as_str())
                                         && !matches!(v, Value::Ref(_) | Value::List(_));
                                     if searchable {
                                         let value = text.trim_end_matches("  (edited)").to_string();
@@ -1827,7 +1861,11 @@ impl App {
                                                 format!("{}.{n}", ps.name)
                                             };
                                             let r1 = ui.label(n);
-                                            let r2 = ui.add(egui::Label::new(v).wrap().sense(egui::Sense::click()));
+                                            let r2 = ui.add(
+                                                egui::Label::new(v)
+                                                    .wrap()
+                                                    .sense(egui::Sense::click()),
+                                            );
                                             let mut chosen = None;
                                             for r in [r1, r2] {
                                                 r.context_menu(|ui| {
@@ -2017,12 +2055,16 @@ impl eframe::App for App {
         self.sync_3d();
         if let Some(e) = self.error.clone() {
             let mut open = true;
-            egui::Window::new("Error").collapsible(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).open(&mut open).show(&ctx, |ui| {
-                ui.label(e);
-                if ui.button("OK").clicked() {
-                    self.error = None;
-                }
-            });
+            egui::Window::new("Error")
+                .collapsible(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .open(&mut open)
+                .show(&ctx, |ui| {
+                    ui.label(e);
+                    if ui.button("OK").clicked() {
+                        self.error = None;
+                    }
+                });
             if !open {
                 self.error = None;
             }
@@ -2030,19 +2072,23 @@ impl eframe::App for App {
         if let Some((path, size)) = self.saved.clone() {
             let mut open = true;
             let mut close = false;
-            egui::Window::new("Saved").collapsible(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).open(&mut open).show(&ctx, |ui| {
-                ui.label("The edited model was saved to:");
-                ui.monospace(path.display().to_string());
-                ui.label(format!("Size: {:.1} MB", size as f64 / 1e6));
-                ui.horizontal(|ui| {
-                    if ui.button("Show in folder").clicked() {
-                        show_in_folder(&path);
-                    }
-                    if ui.button("OK").clicked() {
-                        close = true;
-                    }
+            egui::Window::new("Saved")
+                .collapsible(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .open(&mut open)
+                .show(&ctx, |ui| {
+                    ui.label("The edited model was saved to:");
+                    ui.monospace(path.display().to_string());
+                    ui.label(format!("Size: {:.1} MB", size as f64 / 1e6));
+                    ui.horizontal(|ui| {
+                        if ui.button("Show in folder").clicked() {
+                            show_in_folder(&path);
+                        }
+                        if ui.button("OK").clicked() {
+                            close = true;
+                        }
+                    });
                 });
-            });
             if !open || close {
                 self.saved = None;
             }
@@ -2054,7 +2100,11 @@ impl eframe::App for App {
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(&ctx, |ui| {
                     ui.label(format!("{stage}… do not close the app."));
-                    ui.add(egui::ProgressBar::new(f).show_percentage().desired_width(300.0));
+                    ui.add(
+                        egui::ProgressBar::new(f)
+                            .show_percentage()
+                            .desired_width(300.0),
+                    );
                 });
         }
         if std::mem::take(&mut self.want_save) {

@@ -298,7 +298,10 @@ struct Targets {
 
 /// What the user did in the 3D view this frame.
 pub enum ViewEvent {
-    Picked { product: Option<u32>, add: bool },
+    Picked {
+        product: Option<u32>,
+        add: bool,
+    },
     /// A box drawn in box-select mode. `rect` is in normalised device coordinates
     /// (x0, y0, x1, y1 with x0 < x1, y0 < y1). `window`: dragged left to right, select only what
     /// is fully inside; otherwise also what the box touches (`touched`: visible ids under it).
@@ -850,14 +853,22 @@ impl Viewer {
                 let window = b.x >= a.x;
                 // Window (left to right): solid blue. Crossing (right to left): green.
                 let (fill, stroke) = if window {
-                    (egui::Color32::from_rgba_unmultiplied(60, 140, 255, 40), egui::Color32::from_rgb(60, 140, 255))
+                    (
+                        egui::Color32::from_rgba_unmultiplied(60, 140, 255, 40),
+                        egui::Color32::from_rgb(60, 140, 255),
+                    )
                 } else {
-                    (egui::Color32::from_rgba_unmultiplied(60, 200, 100, 40), egui::Color32::from_rgb(60, 200, 100))
+                    (
+                        egui::Color32::from_rgba_unmultiplied(60, 200, 100, 40),
+                        egui::Color32::from_rgb(60, 200, 100),
+                    )
                 };
                 if resp.drag_stopped_by(egui::PointerButton::Primary) {
                     self.drag_from = None;
-                    let (now_add, now_remove) = ui.input(|i| (i.modifiers.command, i.modifiers.alt));
-                    let (mods_add, mods_remove) = (now_add || self.drag_mods.0, now_remove || self.drag_mods.1);
+                    let (now_add, now_remove) =
+                        ui.input(|i| (i.modifiers.command, i.modifiers.alt));
+                    let (mods_add, mods_remove) =
+                        (now_add || self.drag_mods.0, now_remove || self.drag_mods.1);
                     let px = |p: egui::Pos2| {
                         (
                             ((p.x - rect.min.x) * ppp).max(0.0) as u32,
@@ -884,7 +895,8 @@ impl Viewer {
                     preview = Some((r, fill, stroke));
                 }
             }
-        } else if resp.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift) {
+        } else if resp.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift)
+        {
             self.camera.yaw -= delta.x * 0.008;
             self.camera.pitch = (self.camera.pitch + delta.y * 0.008).clamp(-1.55, 1.55);
             self.dirty = true;
@@ -933,7 +945,13 @@ impl Viewer {
             }
         }
         if let Some((r, fill, stroke)) = preview {
-            ui.painter().rect(r, 0.0, fill, egui::Stroke::new(1.5, stroke), egui::StrokeKind::Inside);
+            ui.painter().rect(
+                r,
+                0.0,
+                fill,
+                egui::Stroke::new(1.5, stroke),
+                egui::StrokeKind::Inside,
+            );
             ui.ctx().request_repaint();
         }
         event

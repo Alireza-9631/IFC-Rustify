@@ -3,12 +3,14 @@
 //! Supported: local placements, extrusions of parametric and arbitrary profiles (with holes),
 //! revolved solids, swept disks (pipes), blocks and cylinders, triangulated and polygonal face
 //! sets, faceted B-reps, shell/face based surface models, bounding boxes and mapped items
-//! (shared geometry, returned once and instanced). Boolean results show their first operand,
-//! so openings are not cut yet.
+//! (shared geometry, returned once and instanced). Boolean results (differences, including
+//! half-space clipping, intersections and unions) are computed with [`crate::csg`], and
+//! openings (IfcRelVoidsElement) are cut out of their host.
 //!
 //! Coordinates are returned as f32 relative to [`Geometry::origin`] so that models far from
 //! the world origin keep their precision.
 
+use crate::csg;
 use crate::model::{flags, Model};
 use crate::step::Value;
 use glam::{DMat4, DVec2, DVec3, DVec4};
@@ -58,7 +60,20 @@ pub struct Geometry {
     pub seconds: f32,
 }
 
-const CIRCLE_SEGMENTS: usize = 24;
+/// Largest gap between a true circle and its polygon, in metres.
+const CIRCLE_TOLERANCE_M: f64 = 0.001;
+
+/// Sides for a full circle of radius `r` (model units, `unit` metres each): small circles
+/// get few sides, large pipes enough to look round.
+fn circle_segments(r: f64, unit: f64) -> usize {
+    let tol = CIRCLE_TOLERANCE_M / unit.max(1e-12);
+    let r = r.abs();
+    if !r.is_finite() || r <= tol {
+        return 16;
+    }
+    let half_angle = (1.0 - tol / r).clamp(-1.0, 1.0).acos();
+    ((std::f64::consts::PI / half_angle).ceil() as usize).clamp(16, 96)
+}
 
 /// Products that never get geometry.
 fn skip_class(name: &str) -> bool {
@@ -101,6 +116,18 @@ pub fn build(m: &Model, progress: &(dyn Fn(f32) + Sync)) -> Geometry {
         .and_then(|r| cx.attr(r, "ObjectPlacement").and_then(|v| cx.r(&v)))
         .map(|pl| cx.placement(pl, 0).w_axis.truncate())
         .unwrap_or(DVec3::ZERO);
+
+    // Openings cut into each product (IfcRelVoidsElement).
+    let mut openings: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    for i in 0..m.len() as u32 {
+        if m.type_name(i) == "IFCRELVOIDSELEMENT" {
+            let host = cx.attr(i, "RelatingBuildingElement").and_then(|v| cx.r(&v));
+            let hole = cx.attr(i, "RelatedOpeningElement").and_then(|v| cx.r(&v));
+            if let (Some(h), Some(o)) = (host, hole) {
+                openings.entry(h).or_default().push(o);
+            }
+        }
+    }
 
     // Shared meshes for every representation map used by a mapped item.
     let map_recs: Vec<u32> = (0..m.len() as u32)
@@ -158,9 +185,36 @@ pub fn build(m: &Model, progress: &(dyn Fn(f32) + Sync)) -> Geometry {
                 .and_then(|v| cx.r(&v))
                 .map(|pl| cx.placement(pl, 0))
                 .unwrap_or(DMat4::IDENTITY);
+            let holes = openings.get(&rec);
             if let Some(pds) = cx.attr(rec, "Representation").and_then(|v| cx.r(&v)) {
                 if let Some(rep) = cx.best_representation(pds) {
-                    cx.representation_top(rep, &world, &mut mesh, &mut maps, &mut uns);
+                    if holes.is_some() {
+                        // Cut: shared geometry is expanded into this product's own mesh.
+                        cx.representation(rep, &world, &mut mesh, &mut uns, 0);
+                    } else {
+                        cx.representation_top(rep, &world, &mut mesh, &mut maps, &mut uns);
+                    }
+                }
+            }
+            if let Some(holes) = holes {
+                for &o in holes {
+                    if mesh.indices.is_empty() {
+                        break;
+                    }
+                    let mut tool = Mesh::default();
+                    let o_world = cx
+                        .attr(o, "ObjectPlacement")
+                        .and_then(|v| cx.r(&v))
+                        .map(|pl| cx.placement(pl, 0))
+                        .unwrap_or(DMat4::IDENTITY);
+                    if let Some(rep) = cx
+                        .attr(o, "Representation")
+                        .and_then(|v| cx.r(&v))
+                        .and_then(|pds| cx.best_representation(pds))
+                    {
+                        cx.representation(rep, &o_world, &mut tool, &mut uns, 0);
+                    }
+                    mesh = combine(std::mem::take(&mut mesh), tool, csg::Op::Difference);
                 }
             }
             let mut bounds: Option<(DVec3, DVec3)> = None;
@@ -257,6 +311,32 @@ pub fn build(m: &Model, progress: &(dyn Fn(f32) + Sync)) -> Geometry {
     g
 }
 
+/// `a op b` on closed meshes. When the operation can't be done (too large), `a` is kept.
+fn combine(mut a: Mesh, mut b: Mesh, op: csg::Op) -> Mesh {
+    if b.indices.is_empty() {
+        return match op {
+            csg::Op::Intersection => Mesh::default(),
+            _ => a,
+        };
+    }
+    if a.indices.is_empty() {
+        return match op {
+            csg::Op::Union => b,
+            _ => a,
+        };
+    }
+    a.orient_outward();
+    b.orient_outward();
+    let ta = (a.positions, a.indices);
+    match csg::boolean(&ta, &(b.positions, b.indices), op) {
+        Some((positions, indices)) => Mesh { positions, indices },
+        None => Mesh {
+            positions: ta.0,
+            indices: ta.1,
+        },
+    }
+}
+
 fn corners(lo: DVec3, hi: DVec3) -> [DVec3; 8] {
     [
         DVec3::new(lo.x, lo.y, lo.z),
@@ -312,6 +392,32 @@ impl Mesh {
             hi = hi.max(*p);
         }
         (lo, hi)
+    }
+
+    fn append(&mut self, o: &Mesh) {
+        let base = self.base();
+        self.positions.extend_from_slice(&o.positions);
+        self.indices.extend(o.indices.iter().map(|i| i + base));
+    }
+
+    /// Flips every triangle when the signed volume is negative (inside out).
+    fn orient_outward(&mut self) {
+        let c = self.positions.first().copied().unwrap_or_default();
+        let vol: f64 = self
+            .indices
+            .chunks_exact(3)
+            .map(|t| {
+                let a = self.positions[t[0] as usize] - c;
+                let b = self.positions[t[1] as usize] - c;
+                let d = self.positions[t[2] as usize] - c;
+                a.dot(b.cross(d))
+            })
+            .sum();
+        if vol < 0.0 {
+            for t in self.indices.chunks_exact_mut(3) {
+                t.swap(1, 2);
+            }
+        }
     }
 
     fn to_f32(&self, origin: DVec3) -> MeshF {
@@ -417,6 +523,8 @@ fn rect(w: f64, h: f64) -> Vec<DVec2> {
 struct Ctx<'a> {
     m: &'a Model,
     angle_scale: f64,
+    /// Metres per model length unit.
+    unit: f64,
 }
 
 impl<'a> Ctx<'a> {
@@ -424,24 +532,92 @@ impl<'a> Ctx<'a> {
         let mut cx = Ctx {
             m,
             angle_scale: 1.0,
+            unit: 1.0,
         };
-        // Plane angle unit: a conversion based unit (degrees) changes the scale.
-        for i in 0..m.len() as u32 {
-            if m.type_name(i) == "IFCCONVERSIONBASEDUNIT" {
-                let Some(p) = cx.params(i) else { continue };
-                if cx.a(i, &p, "UnitType") == Some(&Value::Enum("PLANEANGLEUNIT".into())) {
-                    let f = cx
-                        .a(i, &p, "ConversionFactor")
+        // Plane angle unit: the one in the project's unit assignment. Files often define
+        // a DEGREE unit they don't use, so only fall back to any conversion based plane
+        // angle unit when the project doesn't say.
+        let angle_unit = |u: u32| -> Option<f64> {
+            let p = cx.params(u)?;
+            match cx.m.type_name(u) {
+                "IFCSIUNIT" => (cx.a(u, &p, "UnitType")
+                    == Some(&Value::Enum("PLANEANGLEUNIT".into())))
+                .then_some(1.0),
+                "IFCCONVERSIONBASEDUNIT" => {
+                    if cx.a(u, &p, "UnitType") != Some(&Value::Enum("PLANEANGLEUNIT".into())) {
+                        return None;
+                    }
+                    cx.a(u, &p, "ConversionFactor")
                         .and_then(|v| cx.r(v))
                         .and_then(|mw| cx.attr(mw, "ValueComponent"))
-                        .and_then(|v| v.as_f64());
-                    if let Some(f) = f.filter(|f| *f > 0.0) {
-                        cx.angle_scale = f;
-                    }
+                        .and_then(|v| v.as_f64())
+                        .filter(|f| *f > 0.0)
+                }
+                _ => None,
+            }
+        };
+        let project = (0..m.len() as u32).find(|&i| m.flags(i) & flags::PROJECT != 0);
+        let units: Vec<u32> = project
+            .and_then(|pr| cx.attr(pr, "UnitsInContext"))
+            .and_then(|v| cx.r(&v))
+            .and_then(|ua| cx.attr(ua, "Units"))
+            .and_then(|v| {
+                Some(
+                    v.as_list()?
+                        .iter()
+                        .filter_map(|u| u.as_ref_id().and_then(|id| m.idx_of(id)))
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
+        let assigned = units.iter().find_map(|&u| angle_unit(u));
+        match assigned {
+            Some(f) => cx.angle_scale = f,
+            None => {
+                if let Some(f) = (0..m.len() as u32)
+                    .filter(|&i| m.type_name(i) == "IFCCONVERSIONBASEDUNIT")
+                    .find_map(angle_unit)
+                {
+                    cx.angle_scale = f;
                 }
             }
         }
+        let length_unit = |u: u32| -> Option<f64> {
+            let p = cx.params(u)?;
+            if cx.a(u, &p, "UnitType") != Some(&Value::Enum("LENGTHUNIT".into())) {
+                return None;
+            }
+            match cx.m.type_name(u) {
+                "IFCSIUNIT" => Some(match cx.a(u, &p, "Prefix") {
+                    Some(Value::Enum(e)) => match e.as_str() {
+                        "MILLI" => 1e-3,
+                        "CENTI" => 1e-2,
+                        "DECI" => 1e-1,
+                        "KILO" => 1e3,
+                        "MICRO" => 1e-6,
+                        _ => 1.0,
+                    },
+                    _ => 1.0,
+                }),
+                // Feet and inches: the factor is in metres when the base unit is the metre.
+                "IFCCONVERSIONBASEDUNIT" => cx
+                    .a(u, &p, "ConversionFactor")
+                    .and_then(|v| cx.r(v))
+                    .and_then(|mw| cx.attr(mw, "ValueComponent"))
+                    .and_then(|v| v.as_f64())
+                    .filter(|f| *f > 0.0),
+                _ => None,
+            }
+        };
+        if let Some(f) = units.iter().find_map(|&u| length_unit(u)) {
+            cx.unit = f;
+        }
         cx
+    }
+
+    /// Sides for a full circle of radius `r` in model units.
+    fn segs(&self, r: f64) -> usize {
+        circle_segments(r, self.unit)
     }
 
     fn params(&self, idx: u32) -> Option<Vec<Value>> {
@@ -698,7 +874,10 @@ impl<'a> Ctx<'a> {
                     let polys = self.profile(prof, uns, 0);
                     let full = *xf * pos;
                     for poly in &polys {
-                        extrude(poly, dir * depth_v, &full, mesh);
+                        let mut one = Mesh::default();
+                        extrude(poly, dir * depth_v, &full, &mut one);
+                        one.orient_outward();
+                        mesh.append(&one);
                     }
                 }
             }
@@ -725,7 +904,11 @@ impl<'a> Ctx<'a> {
                 if let Some(prof) = self.a(idx, &p, "SweptArea").and_then(|v| self.r(v)) {
                     let full = *xf * pos;
                     for poly in self.profile(prof, uns, 0) {
-                        revolve(&poly, aloc, adir, angle, &full, mesh);
+                        // Built in its own mesh so it can be turned outward on its own.
+                        let mut one = Mesh::default();
+                        revolve(&poly, aloc, adir, angle, self.unit, &full, &mut one);
+                        one.orient_outward();
+                        mesh.append(&one);
                     }
                 }
             }
@@ -733,7 +916,7 @@ impl<'a> Ctx<'a> {
                 let r = self.f(idx, &p, "Radius").unwrap_or(0.0);
                 if let Some(c) = self.a(idx, &p, "Directrix").and_then(|v| self.r(v)) {
                     let pts = self.curve(c, uns, 0);
-                    pipe(&pts, r, xf, mesh);
+                    pipe(&pts, r, self.segs(r), xf, mesh);
                 }
             }
             "IFCBLOCK" => {
@@ -767,7 +950,7 @@ impl<'a> Ctx<'a> {
                 let h = self.f(idx, &p, "Height").unwrap_or(0.0);
                 let r = self.f(idx, &p, "Radius").unwrap_or(0.0);
                 let poly = Polygon {
-                    outer: circle(r, r, r, CIRCLE_SEGMENTS),
+                    outer: circle(r, r, r, self.segs(r)),
                     holes: vec![],
                 };
                 extrude(&poly, DVec3::new(0.0, 0.0, h), &(*xf * pos), mesh);
@@ -800,16 +983,52 @@ impl<'a> Ctx<'a> {
                 );
             }
             "IFCBOOLEANRESULT" | "IFCBOOLEANCLIPPINGRESULT" => {
-                // Not cut yet: show the first operand (and both for a union).
-                let union = self.a(idx, &p, "Operator") == Some(&Value::Enum("UNION".into()));
-                if let Some(a) = self.a(idx, &p, "FirstOperand").and_then(|v| self.r(v)) {
-                    self.item(a, xf, mesh, uns, depth + 1);
-                }
-                if union {
-                    if let Some(b) = self.a(idx, &p, "SecondOperand").and_then(|v| self.r(v)) {
-                        self.item(b, xf, mesh, uns, depth + 1);
+                // Tekla nests one boolean per cut (FirstOperand is the previous result), so
+                // walk the chain in a loop rather than recursing once per cut.
+                let mut chain: Vec<(csg::Op, Option<u32>)> = Vec::new();
+                let mut base = Some(idx);
+                while let Some(cur) = base {
+                    if !matches!(
+                        self.tn(cur),
+                        "IFCBOOLEANRESULT" | "IFCBOOLEANCLIPPINGRESULT"
+                    ) || chain.len() >= 100_000
+                    {
+                        break;
                     }
+                    let Some(cp) = self.params(cur) else { break };
+                    let op = match self.a(cur, &cp, "Operator") {
+                        Some(Value::Enum(e)) if e == "UNION" => csg::Op::Union,
+                        Some(Value::Enum(e)) if e == "INTERSECTION" => csg::Op::Intersection,
+                        _ => csg::Op::Difference,
+                    };
+                    chain.push((
+                        op,
+                        self.a(cur, &cp, "SecondOperand").and_then(|v| self.r(v)),
+                    ));
+                    base = self.a(cur, &cp, "FirstOperand").and_then(|v| self.r(v));
                 }
+                let mut a = Mesh::default();
+                if let Some(first) = base {
+                    self.item(first, xf, &mut a, uns, depth + 1);
+                }
+                for (op, second) in chain.into_iter().rev() {
+                    let mut b = Mesh::default();
+                    if let Some(second) = second {
+                        match self.tn(second) {
+                            "IFCHALFSPACESOLID"
+                            | "IFCBOXEDHALFSPACE"
+                            | "IFCPOLYGONALBOUNDEDHALFSPACE" => {
+                                if !a.indices.is_empty() {
+                                    let (lo, hi) = a.bounds();
+                                    self.half_space(second, xf, lo, hi, &mut b, uns);
+                                }
+                            }
+                            _ => self.item(second, xf, &mut b, uns, depth + 1),
+                        }
+                    }
+                    a = combine(a, b, op);
+                }
+                mesh.append(&a);
                 return;
             }
             "IFCCSGSOLID" => {
@@ -924,6 +1143,98 @@ impl<'a> Ctx<'a> {
         let _ = before;
     }
 
+    /// A half space as a closed mesh large enough to cover the box `lo..hi` (world).
+    fn half_space(
+        &self,
+        idx: u32,
+        xf: &DMat4,
+        lo: DVec3,
+        hi: DVec3,
+        out: &mut Mesh,
+        uns: &mut Vec<u16>,
+    ) {
+        let Some(p) = self.params(idx) else { return };
+        let Some(surf) = self.a(idx, &p, "BaseSurface").and_then(|v| self.r(v)) else {
+            return;
+        };
+        if self.tn(surf) != "IFCPLANE" {
+            uns.push(self.m.recs[surf as usize].ty);
+            return;
+        }
+        let plane = self
+            .attr(surf, "Position")
+            .and_then(|v| self.r(&v))
+            .map(|i| self.axis2(i))
+            .unwrap_or(DMat4::IDENTITY);
+        // TRUE: the plane normal points away from the material.
+        let agree = self.a(idx, &p, "AgreementFlag") != Some(&Value::Enum("F".into()));
+        // Size: big enough to reach every corner of the other operand from the plane.
+        let world_plane = *xf * plane;
+        let inv = world_plane.inverse();
+        let mut r = 1.0f64;
+        for c in corners(lo, hi) {
+            r = r.max(inv.transform_point3(c).abs().max_element());
+        }
+        let l = r * 2.0 + 1.0;
+        let (z0, z1) = if agree { (-l, 0.0) } else { (0.0, l) };
+        let square = Polygon {
+            outer: vec![
+                DVec2::new(-l, -l),
+                DVec2::new(l, -l),
+                DVec2::new(l, l),
+                DVec2::new(-l, l),
+            ],
+            holes: vec![],
+        };
+        let mut box_mesh = Mesh::default();
+        extrude(
+            &square,
+            DVec3::new(0.0, 0.0, z1 - z0),
+            &(world_plane * DMat4::from_translation(DVec3::new(0.0, 0.0, z0))),
+            &mut box_mesh,
+        );
+        if self.tn(idx) != "IFCPOLYGONALBOUNDEDHALFSPACE" {
+            out.append(&box_mesh);
+            return;
+        }
+        // Polygonal boundary: a prism along the Position's z, cut to the half space.
+        let pos = self
+            .a(idx, &p, "Position")
+            .and_then(|v| self.r(v))
+            .map(|i| self.axis2(i))
+            .unwrap_or(DMat4::IDENTITY);
+        let Some(bc) = self.a(idx, &p, "PolygonalBoundary").and_then(|v| self.r(v)) else {
+            return;
+        };
+        let ring: Vec<DVec2> = self
+            .curve(bc, uns, 0)
+            .iter()
+            .map(|q| q.truncate())
+            .collect();
+        let ring = clean_ring(ring);
+        if ring.len() < 3 {
+            return;
+        }
+        let world_pos = *xf * pos;
+        let inv = world_pos.inverse();
+        let mut r = 1.0f64;
+        for c in corners(lo, hi) {
+            r = r.max(inv.transform_point3(c).z.abs());
+        }
+        let l = r * 2.0 + 1.0;
+        let mut prism = Mesh::default();
+        extrude(
+            &Polygon {
+                outer: ring,
+                holes: vec![],
+            },
+            DVec3::new(0.0, 0.0, 2.0 * l),
+            &(world_pos * DMat4::from_translation(DVec3::new(0.0, 0.0, -l))),
+            &mut prism,
+        );
+        out.append(&combine(prism, box_mesh, csg::Op::Intersection));
+    }
+
     fn shell(&self, idx: u32, xf: &DMat4, mesh: &mut Mesh) {
         let Some(p) = self.params(idx) else { return };
         for face in self.refs(self.a(idx, &p, "CfsFaces")) {
@@ -1020,7 +1331,7 @@ impl<'a> Ctx<'a> {
                                 .filter_map(get)
                                 .collect();
                             let seg = if kind == "IFCARCINDEX" && ids.len() == 3 {
-                                arc3(ids[0], ids[1], ids[2])
+                                arc3(ids[0], ids[1], ids[2], self.unit)
                             } else {
                                 ids
                             };
@@ -1064,7 +1375,7 @@ impl<'a> Ctx<'a> {
                     .and_then(|v| self.r(v))
                     .map(|i| self.axis2(i))
                     .unwrap_or(DMat4::IDENTITY);
-                circle(rx, rx, ry, CIRCLE_SEGMENTS)
+                circle(rx, rx, ry, self.segs(rx.max(ry)))
                     .into_iter()
                     .map(|q| pos.transform_point3(q.extend(0.0)))
                     .collect()
@@ -1138,7 +1449,9 @@ impl<'a> Ctx<'a> {
                 while a2 <= a1 {
                     a2 += TAU;
                 }
-                let n = (((a2 - a1) / TAU) * CIRCLE_SEGMENTS as f64).ceil().max(2.0) as usize;
+                let n = (((a2 - a1) / TAU) * self.segs(rx.max(ry)) as f64)
+                    .ceil()
+                    .max(2.0) as usize;
                 let mut pts: Vec<DVec3> = (0..=n)
                     .map(|i| {
                         let a = a1 + (a2 - a1) * i as f64 / n as f64;
@@ -1218,20 +1531,25 @@ impl<'a> Ctx<'a> {
             "IFCCIRCLEPROFILEDEF" => {
                 let r = f("Radius");
                 vec![Polygon {
-                    outer: circle(r, r, r, CIRCLE_SEGMENTS),
+                    outer: circle(r, r, r, self.segs(r)),
                     holes: vec![],
                 }]
             }
             "IFCCIRCLEHOLLOWPROFILEDEF" => {
                 let (r, t) = (f("Radius"), f("WallThickness"));
                 vec![Polygon {
-                    outer: circle(r, r, r, CIRCLE_SEGMENTS),
-                    holes: vec![circle(r - t, r - t, r - t, CIRCLE_SEGMENTS)],
+                    outer: circle(r, r, r, self.segs(r)),
+                    holes: vec![circle(r - t, r - t, r - t, self.segs(r))],
                 }]
             }
             "IFCELLIPSEPROFILEDEF" => {
                 vec![Polygon {
-                    outer: circle(0.0, f("SemiAxis1"), f("SemiAxis2"), CIRCLE_SEGMENTS),
+                    outer: circle(
+                        0.0,
+                        f("SemiAxis1"),
+                        f("SemiAxis2"),
+                        self.segs(f("SemiAxis1").max(f("SemiAxis2"))),
+                    ),
                     holes: vec![],
                 }]
             }
@@ -1457,7 +1775,7 @@ impl<'a> Ctx<'a> {
 }
 
 /// Circular arc through three points.
-fn arc3(a: DVec3, b: DVec3, c: DVec3) -> Vec<DVec3> {
+fn arc3(a: DVec3, b: DVec3, c: DVec3, unit: f64) -> Vec<DVec3> {
     let ab = b - a;
     let ac = c - a;
     let n = ab.cross(ac);
@@ -1480,7 +1798,9 @@ fn arc3(a: DVec3, b: DVec3, c: DVec3) -> Vec<DVec3> {
         t
     };
     let total = angle_of(c);
-    let segs = ((total / TAU) * CIRCLE_SEGMENTS as f64).ceil().max(2.0) as usize;
+    let segs = ((total / TAU) * circle_segments(r, unit) as f64)
+        .ceil()
+        .max(2.0) as usize;
     (0..=segs)
         .map(|i| {
             let t = total * i as f64 / segs as f64;
@@ -1514,7 +1834,27 @@ fn rings(poly: &Polygon) -> Vec<&Vec<DVec2>> {
         .collect()
 }
 
+/// Outer ring counter-clockwise, holes clockwise, so the faces of a solid agree.
+fn wound(poly: &Polygon) -> Polygon {
+    let area = |r: &[DVec2]| -> f64 {
+        (0..r.len())
+            .map(|i| r[i].perp_dot(r[(i + 1) % r.len()]))
+            .sum::<f64>()
+    };
+    let mut p = poly.clone();
+    if area(&p.outer) < 0.0 {
+        p.outer.reverse();
+    }
+    for h in &mut p.holes {
+        if area(h) > 0.0 {
+            h.reverse();
+        }
+    }
+    p
+}
+
 fn extrude(poly: &Polygon, v: DVec3, xf: &DMat4, mesh: &mut Mesh) {
+    let poly = &wound(poly);
     let tris = triangulate(poly);
     let all: Vec<DVec2> = rings(poly).into_iter().flatten().copied().collect();
     let n = all.len() as u32;
@@ -1544,9 +1884,28 @@ fn extrude(poly: &Polygon, v: DVec3, xf: &DMat4, mesh: &mut Mesh) {
     }
 }
 
-fn revolve(poly: &Polygon, aloc: DVec3, adir: DVec3, angle: f64, xf: &DMat4, mesh: &mut Mesh) {
+fn revolve(
+    poly: &Polygon,
+    aloc: DVec3,
+    adir: DVec3,
+    angle: f64,
+    unit: f64,
+    xf: &DMat4,
+    mesh: &mut Mesh,
+) {
+    let poly = &wound(poly);
     let angle = angle.clamp(-TAU, TAU);
-    let steps = ((angle.abs() / TAU) * CIRCLE_SEGMENTS as f64)
+    // Sides from the point farthest from the axis.
+    let axis_n = adir.normalize_or(DVec3::Z);
+    let reach = rings(poly)
+        .into_iter()
+        .flatten()
+        .map(|q| {
+            let d = q.extend(0.0) - aloc;
+            (d - axis_n * d.dot(axis_n)).length()
+        })
+        .fold(0.0f64, f64::max);
+    let steps = ((angle.abs() / TAU) * circle_segments(reach, unit) as f64)
         .ceil()
         .max(2.0) as usize;
     let all: Vec<DVec2> = rings(poly).into_iter().flatten().copied().collect();
@@ -1587,13 +1946,13 @@ fn revolve(poly: &Polygon, aloc: DVec3, adir: DVec3, angle: f64, xf: &DMat4, mes
     }
 }
 
-fn pipe(pts: &[DVec3], r: f64, xf: &DMat4, mesh: &mut Mesh) {
+fn pipe(pts: &[DVec3], r: f64, segs: usize, xf: &DMat4, mesh: &mut Mesh) {
     let pts: Vec<DVec3> = pts.iter().map(|q| xf.transform_point3(*q)).collect();
     if pts.len() < 2 || r <= 0.0 {
         return;
     }
     let r = r * xf.x_axis.truncate().length();
-    const SEG: usize = 8;
+    let seg = segs.max(3);
     let b = mesh.base();
     let mut normal: Option<DVec3> = None;
     for i in 0..pts.len() {
@@ -1610,29 +1969,36 @@ fn pipe(pts: &[DVec3], r: f64, xf: &DMat4, mesh: &mut Mesh) {
         nrm = (nrm - t * nrm.dot(t)).normalize_or(t.any_orthonormal_vector());
         normal = Some(nrm);
         let bin = t.cross(nrm);
-        for k in 0..SEG {
-            let a = TAU * k as f64 / SEG as f64;
+        // At a bend the ring is a mitre: stretched across the bend so both runs keep their
+        // full radius.
+        let (bend, stretch) = if i > 0 && i < pts.len() - 1 {
+            let t1 = (pts[i] - pts[i - 1]).normalize_or_zero();
+            let t2 = (pts[i + 1] - pts[i]).normalize_or_zero();
+            let k = (t2 - t1).normalize_or_zero();
+            let c = t.dot(t1).clamp(0.25, 1.0);
+            (k, 1.0 / c)
+        } else {
+            (DVec3::ZERO, 1.0)
+        };
+        for k in 0..seg {
+            let a = TAU * k as f64 / seg as f64;
+            let w = (nrm * a.cos() + bin * a.sin()) * r;
             mesh.positions
-                .push(pts[i] + (nrm * a.cos() + bin * a.sin()) * r);
+                .push(pts[i] + w + bend * (w.dot(bend) * (stretch - 1.0)));
         }
     }
+    let seg = seg as u32;
     for i in 0..pts.len() as u32 - 1 {
-        for k in 0..SEG as u32 {
-            let a = b + i * SEG as u32 + k;
-            let c = b + i * SEG as u32 + (k + 1) % SEG as u32;
-            mesh.indices.extend_from_slice(&[
-                a,
-                c,
-                c + SEG as u32,
-                a,
-                c + SEG as u32,
-                a + SEG as u32,
-            ]);
+        for k in 0..seg {
+            let a = b + i * seg + k;
+            let c = b + i * seg + (k + 1) % seg;
+            mesh.indices
+                .extend_from_slice(&[a, c, c + seg, a, c + seg, a + seg]);
         }
     }
     // End caps.
-    let last = b + (pts.len() as u32 - 1) * SEG as u32;
-    for k in 1..SEG as u32 - 1 {
+    let last = b + (pts.len() as u32 - 1) * seg;
+    for k in 1..seg - 1 {
         mesh.indices
             .extend_from_slice(&[b, b + k + 1, b + k, last, last + k, last + k + 1]);
     }

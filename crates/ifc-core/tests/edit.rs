@@ -160,11 +160,19 @@ fn deleting_everything_but_one_wall_keeps_project_and_cleans_geometry() {
         assert_eq!(out.count_dangling_refs(), 0, "{f}");
         assert_eq!(count_class(&out, "IfcProject"), 1, "{f}");
         assert_eq!(count_class(&out, "IfcWall"), 1, "{f}");
-        assert_eq!(count_class(&out, "IfcBuildingStorey"), 1, "{f}: only the wall's storey");
+        assert_eq!(
+            count_class(&out, "IfcBuildingStorey"),
+            1,
+            "{f}: only the wall's storey"
+        );
         assert_eq!(count_class(&out, "IfcBuilding"), 1, "{f}");
         assert_eq!(count_class(&out, "IfcSite"), 1, "{f}");
         // The kept wall sits inside its storey in the tree.
-        let w = out.products.iter().find(|p| out.is_a(p.rec, "IfcWall")).unwrap();
+        let w = out
+            .products
+            .iter()
+            .find(|p| out.is_a(p.rec, "IfcWall"))
+            .unwrap();
         assert_ne!(w.container, ifc_core::NONE, "{f}");
         // No leftover geometry held only by layers or styles.
         assert_eq!(only_annotated(&out, "IfcShapeRepresentation"), 0, "{f}");
@@ -173,7 +181,10 @@ fn deleting_everything_but_one_wall_keeps_project_and_cleans_geometry() {
         // The shared style stays because the wall still uses it.
         assert_eq!(count_class(&out, "IfcSurfaceStyle"), 1, "{f}");
         assert!(count_class(&out, "IfcStyledItem") > 0, "{f}");
-        assert!(count_class(&out, "IfcPresentationLayerAssignment") >= 1, "{f}");
+        assert!(
+            count_class(&out, "IfcPresentationLayerAssignment") >= 1,
+            "{f}"
+        );
     }
 }
 
@@ -201,7 +212,12 @@ fn deleting_furniture_removes_its_styles_and_layer_entries() {
 }
 
 fn stair_and_flights(m: &Model) -> (u32, Vec<u32>) {
-    let stair = m.products.iter().find(|p| m.is_a(p.rec, "IfcStair")).unwrap().rec;
+    let stair = m
+        .products
+        .iter()
+        .find(|p| m.is_a(p.rec, "IfcStair"))
+        .unwrap()
+        .rec;
     let flights: Vec<u32> = m
         .products
         .iter()
@@ -225,7 +241,11 @@ fn select_all_but_one_part_keeps_that_part_and_its_assembly() {
             .collect();
         let edits = [Edit::Delete(all)];
         let p = plan(&m, &edits).unwrap();
-        assert!(p.warnings.iter().any(|w| w.contains("assembl")), "{f}: {:?}", p.warnings);
+        assert!(
+            p.warnings.iter().any(|w| w.contains("assembl")),
+            "{f}: {:?}",
+            p.warnings
+        );
         let out = roundtrip(&m, &edits);
         assert_eq!(out.count_dangling_refs(), 0, "{f}");
         assert_eq!(count_class(&out, "IfcStairFlight"), 1, "{f}");

@@ -224,7 +224,13 @@ fn run(cli: Cli) -> Result<(), String> {
                 let p = &m.products[i];
                 *counts.entry(m.class_name(p.class).to_string()).or_default() += 1;
                 if list {
-                    println!("{}\t{}\t{}\t{}", p.guid, m.class_name(p.class), p.name, p.tag);
+                    println!(
+                        "{}\t{}\t{}\t{}",
+                        p.guid,
+                        m.class_name(p.class),
+                        p.name,
+                        p.tag
+                    );
                 }
             }
             let total: usize = counts.values().sum();
@@ -300,7 +306,26 @@ fn run(cli: Cli) -> Result<(), String> {
                 println!("  not supported yet: {t} ({n})");
             }
             if let Some(path) = bounds_csv {
-                let mut out = String::from("guid,class,minx,miny,minz,maxx,maxy,maxz\n");
+                // Volume of each product's inline mesh (instanced geometry not counted).
+                let mut volume = vec![0.0f64; m.products.len()];
+                for (pi, mesh) in &g.inline {
+                    volume[*pi as usize] += mesh
+                        .indices
+                        .chunks_exact(3)
+                        .map(|t| {
+                            let v = |k: usize| {
+                                let q = mesh.positions[t[k] as usize];
+                                [q[0] as f64, q[1] as f64, q[2] as f64]
+                            };
+                            let (a, b, c) = (v(0), v(1), v(2));
+                            (a[0] * (b[1] * c[2] - b[2] * c[1])
+                                - a[1] * (b[0] * c[2] - b[2] * c[0])
+                                + a[2] * (b[0] * c[1] - b[1] * c[0]))
+                                / 6.0
+                        })
+                        .sum::<f64>();
+                }
+                let mut out = String::from("guid,class,minx,miny,minz,maxx,maxy,maxz,volume\n");
                 for (i, b) in g.product_bounds.iter().enumerate() {
                     if b[0].is_nan() {
                         continue;
@@ -308,7 +333,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     let p = &m.products[i];
                     let o = g.origin;
                     out.push_str(&format!(
-                        "{},{},{},{},{},{},{},{}\n",
+                        "{},{},{},{},{},{},{},{},{}\n",
                         p.guid,
                         m.class_name(p.class),
                         b[0] as f64 + o[0],
@@ -316,7 +341,8 @@ fn run(cli: Cli) -> Result<(), String> {
                         b[2] as f64 + o[2],
                         b[3] as f64 + o[0],
                         b[4] as f64 + o[1],
-                        b[5] as f64 + o[2]
+                        b[5] as f64 + o[2],
+                        volume[i]
                     ));
                 }
                 std::fs::write(&path, out).map_err(|e| e.to_string())?;

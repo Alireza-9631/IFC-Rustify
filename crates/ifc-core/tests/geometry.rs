@@ -61,3 +61,52 @@ fn mapped_items_are_instanced() {
     assert_eq!(g.instances.len(), 12, "12 tables share one mesh");
     assert!(g.triangles > 0);
 }
+
+/// Boolean cuts, half spaces, openings and a revolve in radians (with an unused DEGREE
+/// unit in the file): bounds and volumes against IfcOpenShell
+/// (tests/data/cuts_ifc2x3_ref.csv, made with tools/make_cut_test.py).
+#[test]
+fn cuts_match_ifcopenshell() {
+    let m = Model::open(&data("cuts_ifc2x3.ifc"), &|_, _| {}).unwrap();
+    let g = geometry::build(&m, &|_| {});
+    assert!(g.unsupported.is_empty(), "unsupported: {:?}", g.unsupported);
+    let mut volume = vec![0.0f64; m.products.len()];
+    for (pi, mesh) in &g.inline {
+        let p = |i: u32| {
+            let q = mesh.positions[i as usize];
+            glam::DVec3::new(q[0] as f64, q[1] as f64, q[2] as f64)
+        };
+        volume[*pi as usize] += mesh
+            .indices
+            .chunks_exact(3)
+            .map(|t| p(t[0]).dot(p(t[1]).cross(p(t[2]))) / 6.0)
+            .sum::<f64>();
+    }
+    let text = std::fs::read_to_string(data("cuts_ifc2x3_ref.csv")).unwrap();
+    let mut n = 0;
+    for line in text.lines().filter(|l| !l.is_empty()) {
+        let cols: Vec<&str> = line.split(',').collect();
+        let (guid, name) = (cols[0], cols[1]);
+        let want: Vec<f64> = cols[2..9].iter().map(|v| v.parse().unwrap()).collect();
+        let pi = m
+            .product_by_guid(guid)
+            .unwrap_or_else(|| panic!("{name} not found"));
+        let b = g.product_bounds[pi as usize];
+        assert!(!b[0].is_nan(), "{name} has no geometry");
+        for k in 0..6 {
+            let got = b[k] as f64 + g.origin[k % 3];
+            assert!(
+                (got - want[k]).abs() <= 1.0,
+                "{name}: bound {k} is {got} but IfcOpenShell says {}",
+                want[k]
+            );
+        }
+        let (got, want) = (volume[pi as usize], want[6]);
+        assert!(
+            (got - want).abs() <= 0.02 * want,
+            "{name}: volume {got} but IfcOpenShell says {want}"
+        );
+        n += 1;
+    }
+    assert_eq!(n, 8);
+}
