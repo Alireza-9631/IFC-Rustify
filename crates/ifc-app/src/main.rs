@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 
+mod assembly;
 mod cull;
 mod explore;
 mod lists;
@@ -548,6 +549,10 @@ struct Doc {
     selected: HashSet<u32>,
     anchor: Option<usize>,
     focus: Option<u32>,
+    /// The part that was clicked when its whole assembly was selected.
+    part: Option<u32>,
+    /// How many elements an edit changes, for a state of the selection.
+    edit_count: Option<((u64, usize, bool, Option<u32>), usize)>,
     focus_psets: Option<(u32, Vec<PropertySet>)>,
     scroll_to: Option<usize>,
     edit_for: Option<(u32, String)>,
@@ -764,6 +769,10 @@ struct App {
     viewer: Option<Viewer>,
     show_3d: bool,
     show_table: bool,
+    /// A click selects whole assemblies.
+    whole: bool,
+    /// Changes to a selected assembly also change its parts.
+    with_parts: bool,
     show_spaces: bool,
     /// Show everything but the selection faintly.
     fade_others: bool,
@@ -828,6 +837,8 @@ impl App {
             viewer: None,
             show_3d: true,
             show_table: !setting(NO_TABLE),
+            whole: false,
+            with_parts: false,
             show_spaces: false,
             fade_others: false,
             sections: Sections::default(),
@@ -927,6 +938,9 @@ impl App {
                 ctx2.request_repaint();
             };
             let res = Model::open(&path, &progress);
+            if let Ok(m) = &res {
+                m.assemblies();
+            }
             tx.send(Msg::Loaded(path, res)).ok();
             ctx.request_repaint();
         });
@@ -1313,6 +1327,17 @@ impl App {
                          Ctrl: add to selection · Alt: remove from selection",
                     );
             }
+            let mut whole = self.whole;
+            if ui
+                .toggle_value(&mut whole, "Assemblies")
+                .on_hover_text(
+                    "On: a click selects the whole assembly (A).\n\
+                     Off: only the element.",
+                )
+                .changed()
+            {
+                self.set_whole(whole);
+            }
             if !self.sections.planes.is_empty()
                 && ui
                     .toggle_value(&mut self.sections.on, "Section")
@@ -1415,16 +1440,7 @@ impl App {
                 // An element of another file: that file is edited from now on.
                 Some((key, pi)) => {
                     self.activate(key);
-                    if add {
-                        if !self.doc.selected.remove(&pi) {
-                            self.doc.selected.insert(pi);
-                            self.doc.focus = Some(pi);
-                        }
-                    } else {
-                        self.doc.selected.clear();
-                        self.doc.selected.insert(pi);
-                        self.doc.focus = Some(pi);
-                    }
+                    self.pick(pi, add);
                     self.scroll_to(pi);
                 }
                 None if !add => {
@@ -1437,18 +1453,16 @@ impl App {
             // The menu is about the element under the cursor, or the selection it is part of.
             if let Some((key, pi)) = product {
                 self.activate(key);
-                if !self.doc.selected.contains(&pi) {
-                    self.doc.selected = [pi].into();
-                }
-                self.doc.focus = Some(pi);
+                self.pick_for_menu(pi);
                 self.scroll_to(pi);
             }
         }
         let any = !self.doc.selected.is_empty();
         let phase = self.phase_field();
+        let whole = self.whole_item();
         let mut act = None;
         if let Some(r) = area {
-            r.context_menu(|ui| act = explore::act_menu(ui, any, phase.as_deref()));
+            r.context_menu(|ui| act = explore::act_menu(ui, any, phase.as_deref(), whole));
         }
         if let Some(a) = act {
             self.act(a);
@@ -2377,6 +2391,14 @@ impl App {
         if !window {
             found.extend(touched.into_iter().filter(|&i| visible(i as usize)));
         }
+        if self.whole {
+            // Fully inside: all that can be seen of the assembly.
+            let has_shape = |i: u32| {
+                let b = layer.scene.product_bounds.get(i as usize);
+                b.is_some_and(|b| !b[0].is_nan()) && visible(i as usize)
+            };
+            found = self.whole_found(found, |i| window && has_shape(i));
+        }
         let n = found.len();
         if remove {
             for i in &found {
@@ -2474,8 +2496,7 @@ impl App {
         };
         let attr = self.edit_attr.clone();
         let targets: Vec<u32> = self
-            .doc
-            .selected
+            .edit_targets()
             .iter()
             .map(|&i| m.products[i as usize].rec)
             .filter(|&r| m.attr_index(r, &attr).is_some())
@@ -2511,8 +2532,7 @@ impl App {
             ifc_core::props::convert(&d.old, None, v)?;
         }
         let mut targets: Vec<u32> = self
-            .doc
-            .selected
+            .edit_targets()
             .iter()
             .map(|&i| m.products[i as usize].rec)
             .collect();
@@ -2525,7 +2545,7 @@ impl App {
             .edits
             .push(Edit::set_prop(&m, targets, &d.pset, &d.name, value));
         self.status = format!(
-            "Set {} on {} selected element(s). Nothing is written until you save.",
+            "Set {} on {} element(s). Nothing is written until you save.",
             d.name,
             fmt_n(n)
         );
@@ -2583,7 +2603,7 @@ impl App {
                 }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    let n = self.doc.selected.len();
+                    let n = self.edit_count();
                     if ui
                         .button(format!("Apply to {} selected", fmt_n(n)))
                         .on_hover_text("Selected elements without this property are skipped")
@@ -2623,8 +2643,7 @@ impl App {
         }
         let prop = ifc_core::NewProp::parse(&d.kind, &d.text)?;
         let mut targets: Vec<u32> = self
-            .doc
-            .selected
+            .edit_targets()
             .iter()
             .map(|&i| m.products[i as usize].rec)
             .collect();
@@ -2647,11 +2666,10 @@ impl App {
             return;
         };
         self.load_find_names();
-        let now = (self.doc.selected.len(), self.doc.focus);
+        let now = (self.edit_count(), self.doc.focus);
         if let (Some(m), true) = (&self.doc.model, d.fits != Some(now)) {
             let recs: Vec<u32> = self
-                .doc
-                .selected
+                .edit_targets()
                 .iter()
                 .map(|&i| m.products[i as usize].rec)
                 .collect();
@@ -2819,7 +2837,7 @@ impl App {
                     ui.weak(&d.done);
                 }
                 ui.add_space(4.0);
-                let n = self.doc.selected.len();
+                let n = now.0;
                 go |= ui
                     .add_enabled(
                         n > 0,
@@ -3422,7 +3440,9 @@ impl App {
         let edits = self.doc.edits.len();
         let class = m.class_name(p.class);
         let n = self.doc.selected.len();
-        if n > 1 {
+        if self.is_one_assembly() {
+            ui.heading("Whole assembly");
+        } else if n > 1 {
             ui.heading(format!("{} elements selected", fmt_n(n)));
         } else {
             ui.heading(explore::plain_class(class));
@@ -3432,11 +3452,15 @@ impl App {
             return;
         }
         ui.separator();
-        if n > 1 {
+        if n > 1 && !self.is_one_assembly() {
             ui.weak("Data of one of them:");
         }
         ui.strong(self.display_attr(&m, pi, "Name"));
         ui.weak(format!("{class}  ·  #{}  ·  {}", m.id(rec), p.guid));
+        self.parts_list(ui, &m, pi);
+        if self.doc.focus != Some(pi) {
+            return;
+        }
         ui.separator();
 
         // Edit box for text attributes.
@@ -3475,9 +3499,17 @@ impl App {
                     });
                 self.doc.edit_for = Some(key);
             }
-            ui.strong(match self.doc.selected.len() {
-                0 | 1 => "Change".to_string(),
-                n => format!("Change all {}", fmt_n(n)),
+            let k = self.edit_count();
+            ui.horizontal(|ui| {
+                ui.strong(match k {
+                    0 | 1 => "Change".to_string(),
+                    k if k < n => format!("Change {}", fmt_n(k)),
+                    k => format!("Change all {}", fmt_n(k)),
+                });
+                if self.has_whole_and_parts() {
+                    ui.checkbox(&mut self.with_parts, "Also the parts")
+                        .on_hover_text("Off: only the assembly itself gets the new value");
+                }
             });
             ui.horizontal(|ui| {
                 egui::ComboBox::from_id_salt("edit_attr")
@@ -3763,6 +3795,9 @@ impl App {
         let more = Modifiers::COMMAND | Modifiers::SHIFT;
         if ctx.input_mut(|i| i.consume_key(more, Key::F)) && self.doc.model.is_some() {
             self.find_open = true;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::A)) && self.doc.model.is_some() {
+            self.set_whole(!self.whole);
         }
         let (find, boxm, again, help) = ctx.input_mut(|i| {
             (

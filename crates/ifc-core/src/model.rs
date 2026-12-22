@@ -88,6 +88,7 @@ pub struct Model {
     pub spatial: Vec<SpatialNode>,
     pub spatial_of: FxHashMap<u32, u32>,
     pub load_seconds: f32,
+    assemblies: std::sync::OnceLock<crate::assembly::Assemblies>,
 }
 
 /// Loading stages reported to the progress callback.
@@ -184,6 +185,7 @@ impl Model {
             spatial: Vec::new(),
             spatial_of: FxHashMap::default(),
             load_seconds: 0.0,
+            assemblies: Default::default(),
         };
 
         progress("Linking references", 0.0);
@@ -195,6 +197,12 @@ impl Model {
         model.load_seconds = t0.elapsed().as_secs_f32();
         progress("Done", 1.0);
         Ok(model)
+    }
+
+    /// Which elements are parts of which; worked out the first time.
+    pub fn assemblies(&self) -> &crate::assembly::Assemblies {
+        self.assemblies
+            .get_or_init(|| crate::assembly::Assemblies::new(self))
     }
 
     // ----- basic access ----------------------------------------------------------------------

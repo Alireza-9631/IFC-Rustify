@@ -1,5 +1,6 @@
 //! ifc-core: open very large IFC files quickly, inspect them, edit them and save the result.
 
+pub mod assembly;
 pub mod clash;
 pub mod color;
 pub mod compare;

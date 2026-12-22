@@ -141,6 +141,10 @@ pub enum Act {
     Only,
     Fade,
     Similar(String),
+    /// The whole assembly of the element.
+    Whole,
+    /// Only the clicked part of the assembly.
+    Part,
     Color,
     AddProperty,
     Delete,
@@ -229,7 +233,12 @@ pub fn big_item(ui: &mut egui::Ui, title: &str, about: &str) -> bool {
 }
 
 /// The actions for selected elements, as a menu.
-pub fn act_menu(ui: &mut egui::Ui, any: bool, phase: Option<&str>) -> Option<Act> {
+pub fn act_menu(
+    ui: &mut egui::Ui,
+    any: bool,
+    phase: Option<&str>,
+    whole: Option<Act>,
+) -> Option<Act> {
     let mut act = None;
     let mut item = |ui: &mut egui::Ui, text: &str, key: &str, a: Act| {
         if ui.add(egui::Button::new(text).shortcut_text(key)).clicked() {
@@ -249,6 +258,11 @@ pub fn act_menu(ui: &mut egui::Ui, any: bool, phase: Option<&str>) -> Option<Act
                 item(ui, &text, "", Act::Similar(field));
             }
         });
+        match whole {
+            Some(Act::Part) => item(ui, "Select only this part", "", Act::Part),
+            Some(a) => item(ui, "Select whole assembly", "", a),
+            None => {}
+        }
         item(ui, "Colour…", "C", Act::Color);
         item(ui, "Add property…", "", Act::AddProperty);
         ui.separator();
@@ -1019,6 +1033,8 @@ impl App {
                 self.touch_3d();
             }
             Act::Similar(field) => self.select_similar(field),
+            Act::Whole => self.select_whole(),
+            Act::Part => self.select_part(),
             Act::Color => self.color_dialog = Some(self.last_color),
             Act::AddProperty => {
                 self.add_dialog = Some(AddDialog {
@@ -1049,13 +1065,25 @@ impl App {
         self.busy = Some(("Searching".into(), 0.5));
         let (tx, ctx, key) = (self.tx.clone(), self.ctx.clone(), self.doc.key);
         let edits = self.doc.edits.clone();
+        let whole = self.whole;
         std::thread::spawn(move || {
             let v = ifc_core::query::values(&m, &Field::parse(&field), &edits);
             let own = v.of[p as usize];
             let msg = match v.texts.get(own as usize) {
                 Some(t) => {
-                    let hits = v.of.iter().map(|&k| k == own).collect();
-                    let text = format!("{field} = {t}");
+                    let mut hits: Vec<bool> = v.of.iter().map(|&k| k == own).collect();
+                    let mut text = format!("{field} = {t}");
+                    if whole {
+                        text += ", with their assemblies";
+                        let a = m.assemblies();
+                        let found = (0..hits.len() as u32).filter(|&p| hits[p as usize]);
+                        for p in found.collect::<Vec<_>>() {
+                            // (The first one found takes all.)
+                            for &q in a.with(p) {
+                                hits[q as usize] = true;
+                            }
+                        }
+                    }
                     Msg::Found(key, FindAction::Select, text, hits)
                 }
                 None => Msg::Note(format!("This element has no {field}.")),

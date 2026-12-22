@@ -64,6 +64,11 @@ const TASKS: &[(&str, &str)] = &[
          conditions, for example Length > 6000.",
     ),
     (
+        "Select whole assemblies",
+        "Turn on Assemblies above the 3D view (A). A click then selects the assembly with all its \
+         parts. Turn it off to select single elements. The list of parts is on the right.",
+    ),
+    (
         "Change a name, tag or property",
         "Select one or more elements. On the right, type the new value and click Apply, or \
          double-click a property.",
@@ -101,6 +106,7 @@ const KEYS: &[(&str, &str)] = &[
     ("Del", "Delete the selected elements"),
     ("Esc", "Deselect, or cancel"),
     ("B", "Select with a box"),
+    ("A", "Select whole assemblies on/off"),
     ("M", "Measure"),
     ("X", "Section"),
     ("V", "Saved views"),

@@ -395,6 +395,7 @@ impl App {
         // The row of a menu, and what was chosen in it.
         let (mut about, mut act) = (None, None);
         let phase = self.phase_field();
+        let whole = self.whole_item();
         let mut toggled: Option<u32> = None;
         let mut title: Option<Title> = None;
         let columns = &self.layout.columns;
@@ -538,14 +539,13 @@ impl App {
                     if r.secondary_clicked() {
                         about = Some(pi);
                     }
-                    r.context_menu(|ui| act = explore::act_menu(ui, true, phase.as_deref()));
+                    r.context_menu(|ui| {
+                        act = explore::act_menu(ui, true, phase.as_deref(), whole.clone())
+                    });
                 });
             });
         if let Some(p) = about {
-            if !self.doc.selected.contains(&p) {
-                self.doc.selected = [p].into();
-            }
-            self.doc.focus = Some(p);
+            self.pick_for_menu(p);
         }
         if let Some(a) = act {
             self.act(a);
@@ -615,24 +615,24 @@ impl App {
             }
             let hi = hi.min(list.len() - 1);
             let range = list[lo.min(hi)..=hi].iter().copied();
-            self.doc.selected.extend(range.filter(|p| p & GROUP == 0));
+            let range: Vec<u32> = range.filter(|p| p & GROUP == 0).collect();
+            self.doc.selected.extend(range.iter().copied());
             self.doc.focus = Some(pi);
+            if self.whole {
+                let more = self.whole_found(range.into_iter().collect(), |_| false);
+                self.doc.selected.extend(more);
+            }
         } else if mods.command {
-            if self.doc.selected.remove(&pi) {
-                // Unselected: show another selected element, if any.
-                if self.doc.focus == Some(pi) {
-                    self.doc.focus = self.doc.selected.iter().next().copied();
-                }
-            } else {
-                self.doc.selected.insert(pi);
-                self.doc.focus = Some(pi);
+            self.pick(pi, true);
+            // Unselected: show another selected element, if any.
+            let selected = &self.doc.selected;
+            if self.doc.focus.is_none_or(|f| !selected.contains(&f)) {
+                self.doc.focus = selected.iter().next().copied();
             }
             self.doc.anchor = Some(ri);
         } else {
-            self.doc.selected.clear();
-            self.doc.selected.insert(pi);
+            self.pick(pi, false);
             self.doc.anchor = Some(ri);
-            self.doc.focus = Some(pi);
         }
     }
 

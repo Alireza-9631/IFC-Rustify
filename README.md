@@ -139,6 +139,12 @@ The window has a simple order: **left** you find elements and choose what is sho
     measurement. Cut surfaces of a section can be measured too.
 - **Table (below the 3D view):** the elements that are shown, with Class, Name, Tag, Container and
   GlobalId. Click to select; Ctrl+click and Shift+click select several.
+- **Assemblies (A):** while it is on, a click selects the whole assembly, in 3D and in the table;
+  Ctrl+click and the box work the same way. Assemblies in other assemblies count as one. Parts that
+  are hidden or filtered out are not selected; the bottom line tells so. The right panel shows the
+  data of the assembly and its parts: click a part to select only that one. A new name, tag or
+  property goes to the assembly only, unless **Also the parts** is ticked. With Assemblies off,
+  right-click an element for **Select whole assembly**.
 - **Select box (B):** turn it on above the 3D view, then drag a box. Dragging to the right selects
   elements fully inside the box (hidden ones behind included); dragging to the left also selects
   visible elements the box touches. Hold Ctrl to add to the selection, Alt to remove.
@@ -180,6 +186,7 @@ undone and redone, and the app asks before unsaved changes would be lost.
 | I | Show only the selected elements |
 | Shift+H | Show everything: no filters, nothing hidden |
 | B | Select box on/off |
+| A | Select whole assemblies on/off |
 | X | Section on/off |
 | M | Measure on/off |
 | V | Saved views |
@@ -344,6 +351,7 @@ cargo test --release
 - [x] Merging files into one
 - [x] Splitting files; comparing versions; clash check; saved views
 - [x] Build sequences (IFC work schedules) with a time slider
+- [x] Selecting whole assemblies
 - [x] Everything to find elements in one panel, actions with a right-click, help, redo
 - [x] Faster drawing of huge models: what is off screen, cut away, hidden or smaller than a pixel
   is not drawn
