@@ -7,6 +7,7 @@ pub mod cloud;
 pub mod color;
 pub mod compare;
 pub mod csg;
+mod curved;
 pub mod dims;
 pub mod documents;
 pub mod drawing;

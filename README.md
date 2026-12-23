@@ -383,7 +383,7 @@ afterwards, so a plate with a hole stays a few dozen triangles. A cut is about 0
 with more than 20,000 triangles is shown uncut. Circles get more sides the larger they are (at most
 0.3 mm from the true circle), so large pipes look round and small bolts stay light.
 
-Not supported yet: advanced B-reps with curved (NURBS) surfaces are skipped.
+Not supported yet: solids swept along a changing section (`IfcSectionedSolid`) are skipped.
 `ifc-rustify-cli geom` lists any shape types in your file that aren't supported yet.
 
 ## Building from source
@@ -411,7 +411,8 @@ cargo test --release
 
 **Phase 3: more geometry and polish**
 - [x] Boolean cuts: openings, differences, half-space clipping, intersections, unions
-- [ ] Advanced B-reps (NURBS), IfcSectionedSolid, more curve types
+- [x] Advanced B-reps: faces on cylinders, spheres, tori, swept and NURBS surfaces, with NURBS edges
+- [ ] IfcSectionedSolid, more curve types
 - [x] Box select, find and filter by class, attributes and property values
 - [x] Bulk property editing, adding properties (own and standard ones)
 - [x] Transparency

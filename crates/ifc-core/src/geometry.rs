@@ -11,6 +11,7 @@
 //! the world origin keep their precision.
 
 use crate::csg;
+use crate::curved;
 use crate::model::{flags, Model};
 use crate::quantity::{self, Quantity};
 use crate::step::Value;
@@ -1468,20 +1469,33 @@ impl<'a> Ctx<'a> {
             }
             "IFCFACETEDBREP" | "IFCFACETEDBREPWITHVOIDS" => {
                 if let Some(s) = self.a(idx, &p, "Outer").and_then(|v| self.r(v)) {
-                    self.shell(s, xf, mesh);
+                    self.shell(s, xf, mesh, uns);
                 }
             }
             "IFCSHELLBASEDSURFACEMODEL" => {
                 for s in self.refs(self.a(idx, &p, "SbsmBoundary")) {
-                    self.shell(s, xf, mesh);
+                    self.shell(s, xf, mesh, uns);
                 }
             }
             "IFCFACEBASEDSURFACEMODEL" => {
                 for s in self.refs(self.a(idx, &p, "FbsmFaces")) {
-                    self.shell(s, xf, mesh);
+                    self.shell(s, xf, mesh, uns);
                 }
             }
-            "IFCCLOSEDSHELL" | "IFCOPENSHELL" | "IFCCONNECTEDFACESET" => self.shell(idx, xf, mesh),
+            "IFCCLOSEDSHELL" | "IFCOPENSHELL" | "IFCCONNECTEDFACESET" => {
+                self.shell(idx, xf, mesh, uns)
+            }
+            "IFCADVANCEDBREP" | "IFCADVANCEDBREPWITHVOIDS" => {
+                let mut own = Mesh::default();
+                if let Some(s) = self.a(idx, &p, "Outer").and_then(|v| self.r(v)) {
+                    self.shell(s, xf, &mut own, uns);
+                }
+                own.orient_outward();
+                for s in self.refs(self.a(idx, &p, "Voids")) {
+                    self.shell(s, xf, &mut own, uns);
+                }
+                mesh.append(&own);
+            }
             // Curves, text and points are not drawn in 3D.
             "IFCPOLYLINE"
             | "IFCINDEXEDPOLYCURVE"
@@ -1597,35 +1611,255 @@ impl<'a> Ctx<'a> {
         out.append(&combine(prism, box_mesh, csg::Op::Intersection));
     }
 
-    fn shell(&self, idx: u32, xf: &DMat4, mesh: &mut Mesh) {
+    fn shell(&self, idx: u32, xf: &DMat4, mesh: &mut Mesh, uns: &mut Vec<u16>) {
         let Some(p) = self.params(idx) else { return };
+        // Edges as they are used by their first face, so that the others have the same points.
+        let mut edges: FxHashMap<u32, Vec<DVec3>> = FxHashMap::default();
         for face in self.refs(self.a(idx, &p, "CfsFaces")) {
             let Some(fp) = self.params(face) else {
                 continue;
             };
             let mut loops: Vec<Vec<DVec3>> = Vec::new();
+            let mut round = false;
             for b in self.refs(self.a(face, &fp, "Bounds")) {
                 let Some(bp) = self.params(b) else { continue };
                 let Some(lp) = self.a(b, &bp, "Bound").and_then(|v| self.r(v)) else {
                     continue;
                 };
-                if self.tn(lp) != "IFCPOLYLOOP" {
-                    continue;
-                }
-                let pts: Vec<DVec3> = self
-                    .refs(self.attr(lp, "Polygon").as_ref())
-                    .into_iter()
-                    .filter_map(|i| self.point(i))
-                    .map(|q| xf.transform_point3(q))
-                    .collect();
+                let mut pts: Vec<DVec3> = match self.tn(lp) {
+                    "IFCPOLYLOOP" => self
+                        .refs(self.attr(lp, "Polygon").as_ref())
+                        .into_iter()
+                        .filter_map(|i| self.point(i))
+                        .collect(),
+                    "IFCEDGELOOP" => {
+                        round = true;
+                        let mut pts = self.edge_loop(lp, &mut edges, uns);
+                        if self.a(b, &bp, "Orientation") == Some(&Value::Enum("F".into())) {
+                            pts.reverse();
+                        }
+                        pts
+                    }
+                    "IFCVERTEXLOOP" => {
+                        round = true;
+                        let v = self.attr(lp, "LoopVertex").and_then(|v| self.r(&v));
+                        v.and_then(|v| self.vertex(v)).into_iter().collect()
+                    }
+                    _ => continue,
+                };
+                pts.iter_mut().for_each(|q| *q = xf.transform_point3(*q));
                 if self.tn(b) == "IFCFACEOUTERBOUND" {
                     loops.insert(0, pts);
                 } else {
                     loops.push(pts);
                 }
             }
+            let surface = self.a(face, &fp, "FaceSurface").and_then(|v| self.r(v));
+            let surface = surface.filter(|&s| self.tn(s) != "IFCPLANE");
+            if let Some(s) = surface.filter(|_| round || loops.is_empty()) {
+                let same = self.a(face, &fp, "SameSense") != Some(&Value::Enum("F".into()));
+                let tol = CIRCLE_TOLERANCE_M / self.unit.max(1e-12);
+                let made = self
+                    .surface(s, xf, &loops, uns)
+                    .and_then(|s| curved::face(&s, &loops, same, tol));
+                if let Some(made) = made {
+                    let base = mesh.base();
+                    mesh.positions.extend(made.points);
+                    mesh.indices.extend(made.indices.iter().map(|i| i + base));
+                    if !made.complete {
+                        uns.push(self.m.recs[s as usize].ty);
+                    }
+                    continue;
+                }
+                uns.push(self.m.recs[s as usize].ty);
+            }
+            loops.retain(|l| l.len() > 2);
             mesh.add_face(&loops);
         }
+    }
+
+    // ----- curved faces ----------------------------------------------------------------------
+
+    fn vertex(&self, v: u32) -> Option<DVec3> {
+        let p = self.attr(v, "VertexGeometry").and_then(|v| self.r(&v))?;
+        self.point(p)
+    }
+
+    /// The points around a loop of edges, without the first one again.
+    fn edge_loop(
+        &self,
+        idx: u32,
+        edges: &mut FxHashMap<u32, Vec<DVec3>>,
+        uns: &mut Vec<u16>,
+    ) -> Vec<DVec3> {
+        let mut out: Vec<DVec3> = Vec::new();
+        for o in self.refs(self.attr(idx, "EdgeList").as_ref()) {
+            let (e, forwards) = match self.tn(o) {
+                "IFCORIENTEDEDGE" => {
+                    let e = self.attr(o, "EdgeElement").and_then(|v| self.r(&v));
+                    let Some(e) = e else { continue };
+                    let back = self.attr(o, "Orientation") == Some(Value::Enum("F".into()));
+                    (e, !back)
+                }
+                _ => (o, true),
+            };
+            let pts = edges.entry(e).or_insert_with(|| self.edge(e, uns));
+            let mut pts = pts.clone();
+            if !forwards {
+                pts.reverse();
+            }
+            pts.pop();
+            out.extend(pts);
+        }
+        out.dedup();
+        while out.len() > 1 && out.first() == out.last() {
+            out.pop();
+        }
+        out
+    }
+
+    /// The points of an edge, from its start to its end.
+    fn edge(&self, idx: u32, uns: &mut Vec<u16>) -> Vec<DVec3> {
+        let Some(p) = self.params(idx) else {
+            return Vec::new();
+        };
+        let end = |n: &str| {
+            let v = self.a(idx, &p, n).and_then(|v| self.r(v))?;
+            self.vertex(v)
+        };
+        let (Some(a), Some(b)) = (end("EdgeStart"), end("EdgeEnd")) else {
+            return Vec::new();
+        };
+        let Some(c) = self.a(idx, &p, "EdgeGeometry").and_then(|v| self.r(v)) else {
+            return vec![a, b];
+        };
+        let forwards = self.a(idx, &p, "SameSense") != Some(&Value::Enum("F".into()));
+        curved::part(&self.chain(c, uns), a, b, forwards)
+    }
+
+    /// The points of a curve; one that is closed ends with its first point.
+    fn chain(&self, c: u32, uns: &mut Vec<u16>) -> Vec<DVec3> {
+        let mut pts = self.curve(c, uns, 0);
+        let mut c = c;
+        while let Some(x) = self.attr(c, "Curve3D").and_then(|v| self.r(&v)) {
+            c = x;
+        }
+        if matches!(self.tn(c), "IFCCIRCLE" | "IFCELLIPSE") {
+            pts.extend(pts.first().copied());
+        }
+        pts
+    }
+
+    fn numbers(v: Option<&Value>) -> Vec<f64> {
+        let l = v.and_then(|v| v.as_list()).unwrap_or(&[]);
+        l.iter().filter_map(|x| x.as_f64()).collect()
+    }
+
+    fn knots(&self, idx: u32, p: &[Value], knots: &str, times: &str) -> Vec<f64> {
+        let times = Self::numbers(self.a(idx, p, times));
+        let times: Vec<usize> = times.into_iter().map(|x| x.max(0.0) as usize).collect();
+        curved::knots(&Self::numbers(self.a(idx, p, knots)), &times)
+    }
+
+    fn spline(&self, idx: u32, p: &[Value]) -> Option<Vec<DVec3>> {
+        let degree = self.f(idx, p, "Degree")? as usize;
+        let points = self.refs(self.a(idx, p, "ControlPointsList"));
+        let points: Vec<DVec3> = points.into_iter().filter_map(|i| self.point(i)).collect();
+        let knots = match self.a(idx, p, "Knots") {
+            Some(_) => self.knots(idx, p, "Knots", "KnotMultiplicities"),
+            None => curved::bezier_knots(points.len(), degree),
+        };
+        let weights = Self::numbers(self.a(idx, p, "WeightsData"));
+        let weights = (!weights.is_empty()).then_some(&weights[..]);
+        let tol = CIRCLE_TOLERANCE_M / self.unit.max(1e-12);
+        curved::curve(degree, knots, &points, weights, tol)
+    }
+
+    /// The surface of a face with these borders (in the world).
+    fn surface(
+        &self,
+        idx: u32,
+        xf: &DMat4,
+        borders: &[Vec<DVec3>],
+        uns: &mut Vec<u16>,
+    ) -> Option<curved::Surface> {
+        use curved::Kind;
+        let p = self.params(idx)?;
+        let f = |n: &str| self.f(idx, &p, n).filter(|x| *x > 0.0);
+        let position = self.a(idx, &p, "Position").and_then(|v| self.r(v));
+        let place = *xf * position.map_or(DMat4::IDENTITY, |i| self.axis2(i));
+        let kind = match self.tn(idx) {
+            "IFCCYLINDRICALSURFACE" => Kind::Cylinder(f("Radius")?),
+            "IFCSPHERICALSURFACE" => Kind::Sphere(f("Radius")?),
+            "IFCTOROIDALSURFACE" => Kind::Torus(f("MajorRadius")?, f("MinorRadius")?),
+            "IFCSURFACEOFLINEAREXTRUSION" | "IFCSURFACEOFREVOLUTION" => {
+                let profile = self.a(idx, &p, "SweptCurve").and_then(|v| self.r(v))?;
+                let curve = ["Curve", "OuterCurve"]
+                    .iter()
+                    .find_map(|n| self.attr(profile, n).and_then(|v| self.r(&v)));
+                let dir = self.a(idx, &p, "ExtrudedDirection").and_then(|v| self.r(v));
+                let dir = dir.and_then(|d| self.dir(d));
+                let axis = self.a(idx, &p, "AxisPosition").and_then(|v| self.r(v));
+                let axis = axis.map(|a| {
+                    let at = self.attr(a, "Location").and_then(|v| self.r(&v));
+                    let at = at.and_then(|i| self.point(i)).unwrap_or(DVec3::ZERO);
+                    (
+                        at,
+                        self.opt_dir(self.attr(a, "Axis").as_ref())
+                            .unwrap_or(DVec3::Z),
+                    )
+                });
+                let points = match curve {
+                    Some(c) if self.tn(c) == "IFCLINE" => {
+                        let start = self.attr(c, "Pnt").and_then(|v| self.r(&v))?;
+                        let way = self.attr(c, "Dir").and_then(|v| self.r(&v))?;
+                        let back = place.inverse();
+                        let reach = borders.iter().flatten().map(|q| back.transform_point3(*q));
+                        let reach: Vec<DVec3> = reach.collect();
+                        curved::line(self.point(start)?, self.vector(way)?, dir, axis, &reach)
+                    }
+                    Some(c) => self.chain(c, uns),
+                    None => {
+                        let ring = self.profile(profile, uns, 0).into_iter().next()?.outer;
+                        let first = ring.first().copied();
+                        ring.into_iter()
+                            .chain(first)
+                            .map(|q| q.extend(0.0))
+                            .collect()
+                    }
+                };
+                if points.len() < 2 {
+                    return None;
+                }
+                match axis {
+                    Some((o, n)) => Kind::Revolution(points, o, n),
+                    None => Kind::Extrusion(points, dir?),
+                }
+            }
+            "IFCBSPLINESURFACEWITHKNOTS" | "IFCRATIONALBSPLINESURFACEWITHKNOTS" => {
+                let rows = self.a(idx, &p, "ControlPointsList")?.as_list()?;
+                let points: Vec<Vec<DVec3>> = rows
+                    .iter()
+                    .map(|r| {
+                        let r = self.refs(Some(r)).into_iter();
+                        r.filter_map(|i| self.point(i)).collect()
+                    })
+                    .collect();
+                let weights = self.a(idx, &p, "WeightsData").and_then(|v| v.as_list());
+                let weights = weights.unwrap_or(&[]).iter();
+                let weights: Vec<Vec<f64>> = weights.map(|r| Self::numbers(Some(r))).collect();
+                let degree = |n| self.f(idx, &p, n).map(|x| x as usize);
+                let knots = [
+                    self.knots(idx, &p, "UKnots", "UMultiplicities"),
+                    self.knots(idx, &p, "VKnots", "VMultiplicities"),
+                ];
+                let degrees = [degree("UDegree")?, degree("VDegree")?];
+                let s = curved::Spline::new(degrees, knots, &points, &weights)?;
+                Kind::Spline(Box::new(s))
+            }
+            _ => return None,
+        };
+        Some(curved::Surface { kind, place })
     }
 
     fn point_list(&self, v: Option<&Value>) -> Vec<DVec3> {
@@ -1743,6 +1977,17 @@ impl<'a> Ctx<'a> {
                     .collect()
             }
             "IFCTRIMMEDCURVE" => self.trimmed(idx, &p, uns, depth),
+            "IFCSURFACECURVE" | "IFCSEAMCURVE" | "IFCINTERSECTIONCURVE" => {
+                let c = self.a(idx, &p, "Curve3D").and_then(|v| self.r(v));
+                c.map_or(Vec::new(), |c| self.curve(c, uns, depth + 1))
+            }
+            "IFCBSPLINECURVEWITHKNOTS"
+            | "IFCRATIONALBSPLINECURVEWITHKNOTS"
+            | "IFCBEZIERCURVE"
+            | "IFCRATIONALBEZIERCURVE" => self.spline(idx, &p).unwrap_or_else(|| {
+                uns.push(self.m.recs[idx as usize].ty);
+                Vec::new()
+            }),
             "IFCLINE" => Vec::new(),
             _ => {
                 uns.push(self.m.recs[idx as usize].ty);
@@ -1852,7 +2097,13 @@ impl<'a> Ctx<'a> {
                     }
                 }
             },
-            _ => self.curve(basis, uns, depth + 1),
+            _ => {
+                let c = self.curve(basis, uns, depth + 1);
+                match (p1, p2) {
+                    (Some(a), Some(b)) if c.len() > 1 => curved::part(&c, a, b, sense),
+                    _ => c,
+                }
+            }
         }
     }
 
