@@ -240,12 +240,10 @@ impl App {
         }
         let mut open = true;
         let mut save = None;
-        egui::Window::new("Drawing")
+        window()
             .open(&mut open)
-            .collapsible(false)
-            .default_width(760.0)
-            .default_pos([310.0, 90.0])
             .show(ctx, |ui| {
+                let high = ui.available_height();
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(210.0);
@@ -265,7 +263,7 @@ impl App {
                         });
                     });
                     ui.separator();
-                    ui.vertical(|ui| preview(ui, &d));
+                    ui.vertical(|ui| preview(ui, &d, high));
                 });
             });
         if let Some(a) = asked {
@@ -456,12 +454,27 @@ impl Dialog {
     }
 }
 
-/// The sheet of paper on the screen.
-fn preview(ui: &mut egui::Ui, d: &Dialog) {
-    let wide = 500.0;
-    let k = wide / d.paper.size[0] as f32;
-    let size = egui::vec2(wide, d.paper.size[1] as f32 * k);
-    let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+fn window() -> egui::Window<'static> {
+    egui::Window::new("Drawing")
+        .collapsible(false)
+        .default_size([760.0, 450.0])
+        .default_pos([310.0, 90.0])
+}
+
+/// The smallest preview that is still of use.
+const SMALLEST: egui::Vec2 = egui::vec2(300.0, 240.0);
+
+/// The sheet of paper on the screen, as large as the window has room for.
+fn preview(ui: &mut egui::Ui, d: &Dialog, high: f32) {
+    // Takes all the room, whatever the shape of the paper: a window is as large as what is in it,
+    // so with less it would spring back when its corner is dragged.
+    let room = egui::vec2(ui.available_width(), high).max(SMALLEST);
+    let (room, _) = ui.allocate_exact_size(room, egui::Sense::hover());
+    let line = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
+    let (sheet, foot) = room.split_top_bottom_at_y(room.bottom() - line);
+    let paper = egui::vec2(d.paper.size[0] as f32, d.paper.size[1] as f32);
+    let k = (sheet.width() / paper.x).min(sheet.height() / paper.y);
+    let r = egui::Rect::from_center_size(sheet.center(), paper * k);
     let p = ui.painter().with_clip_rect(r);
     p.rect_filled(r, 0.0, egui::Color32::WHITE);
     let Some((_, drawing)) = &d.done else {
@@ -511,10 +524,11 @@ fn preview(ui: &mut egui::Ui, d: &Dialog) {
     }
     let size = d.letters as f32 * k;
     if size > 2.0 {
+        // In half points: not new letters for every small change of the window.
+        let font = egui::FontId::proportional((size * 2.4).round() / 2.0);
         for t in drawing.placed_texts(d.letters / 1000.0 * scale as f64) {
-            let font = egui::FontId::proportional(size * 1.2);
             let c = egui::Align2::CENTER_CENTER;
-            p2.text(at(t.at), c, &t.text, font, egui::Color32::BLACK);
+            p2.text(at(t.at), c, &t.text, font.clone(), egui::Color32::BLACK);
         }
     }
     let font = egui::FontId::proportional(11.0);
@@ -527,18 +541,121 @@ fn preview(ui: &mut egui::Ui, d: &Dialog) {
         font,
         egui::Color32::BLACK,
     );
-    if step > 1 {
-        ui.weak("Only some of the lines are shown here. The file has all of them.");
-    }
-    if d.running.is_some() {
-        ui.weak("Drawing…");
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(100));
-    } else {
-        ui.weak(format!(
+    let mut text = match d.running {
+        Some(_) => "Drawing…".to_string(),
+        None => format!(
             "{} lines, {} elements cut",
             fmt_n(drawing.lines.len()),
             fmt_n(drawing.cut)
-        ));
+        ),
+    };
+    if step > 1 {
+        text += ". Only some of the lines are shown here, the file has all of them.";
+    }
+    // On one line: more would make the window grow by itself.
+    ui.put(
+        foot,
+        egui::Label::new(egui::RichText::new(text).weak()).truncate(),
+    );
+    if d.running.is_some() {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(100));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Shows the window for some frames, and gives where it is after them.
+    fn show(ctx: &egui::Context, d: &Dialog, frames: Vec<Vec<egui::Event>>) -> egui::Rect {
+        let mut rect = egui::Rect::NOTHING;
+        let screen = egui::vec2(1600.0, 1000.0);
+        for events in frames {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| {
+                let shown = window().show(ui.ctx(), |ui| {
+                    let high = ui.available_height();
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(210.0);
+                            ui.label("Choices");
+                        });
+                        ui.separator();
+                        ui.vertical(|ui| preview(ui, d, high));
+                    });
+                });
+                rect = shown.unwrap().response.rect;
+            });
+        }
+        rect
+    }
+
+    fn drag(from: egui::Pos2, to: egui::Pos2) -> Vec<Vec<egui::Event>> {
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let moved = egui::Event::PointerMoved;
+        let mut all = vec![vec![moved(from)], vec![moved(from)]];
+        all.push(vec![button(from, true)]);
+        all.extend((1..=10).map(|k| vec![moved(from + (to - from) * (k as f32 / 10.0))]));
+        all.push(vec![button(to, false)]);
+        all.extend(vec![vec![]; 30]);
+        all
+    }
+
+    #[test]
+    fn the_window_follows_its_corner() {
+        let asked = Asked {
+            normal: [0.0, 0.0, 1.0],
+            pos: 0.0,
+            others: Vec::new(),
+            behind: None,
+            labels: None,
+            texts_ready: false,
+            shown: 0,
+        };
+        let line = drawing::Line {
+            ends: [DVec2::ZERO, DVec2::new(9.0, 5.0)],
+            kind: 0,
+            cut: true,
+        };
+        let drawing = Arc::new(Drawing {
+            lines: vec![line; 50_000],
+            ..Default::default()
+        });
+        for paper in PAPERS {
+            let d = Dialog {
+                from: From::Side(0),
+                behind: true,
+                depth: None,
+                labels: false,
+                fill: true,
+                paper,
+                scale: None,
+                letters: 2.5,
+                done: Some((asked.clone(), drawing.clone())),
+                running: None,
+            };
+            let ctx = egui::Context::default();
+            let first = show(&ctx, &d, vec![vec![]; 10]);
+            // It does not grow by itself.
+            assert_eq!(first, show(&ctx, &d, vec![vec![]; 30]), "{}", paper.name);
+            let to = first.max + egui::vec2(300.0, 200.0);
+            let large = show(&ctx, &d, drag(first.max, to));
+            assert!((large.max - to).length() < 5.0, "{large:?}, not {to:?}");
+            // Smaller again, but not too small.
+            let to = large.min + egui::vec2(50.0, 50.0);
+            let small = show(&ctx, &d, drag(large.max, to));
+            assert!(small.width() < first.width() && small.height() < first.height());
+            assert!(small.width() > SMALLEST.x + 210.0 && small.height() > SMALLEST.y);
+        }
     }
 }
