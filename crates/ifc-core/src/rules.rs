@@ -183,7 +183,12 @@ fn is(want: &str, v: &Found) -> bool {
     match v {
         Found::Text(t) => t == want,
         Found::Number(x) => want.trim().parse().is_ok_and(|w| close(*x, w)),
-        Found::Bool(b) => matches!((want, b), ("true" | "1", true) | ("false" | "0", false)),
+        // (Older files write them in capitals.)
+        Found::Bool(b) => match want.to_ascii_lowercase().as_str() {
+            "true" | "1" => *b,
+            "false" | "0" => !*b,
+            _ => false,
+        },
         Found::Other => false,
         Found::Many(l) => l.iter().any(|v| is(want, v)),
     }
@@ -802,9 +807,13 @@ impl<'a> Checker<'a> {
             .of_type
             .get(&rec)
             .and_then(|t| of(*t, &names[1..]));
-        from_type
-            .or_else(|| of(rec, &names))
-            .unwrap_or((None, false))
+        from_type.or_else(|| of(rec, &names)).unwrap_or_else(|| {
+            let own = match self.attr(rec, "PredefinedType") {
+                Some(Value::Enum(e)) => Some(e),
+                _ => None,
+            };
+            (own, false)
+        })
     }
 
     fn nice(&self, rec: u32) -> String {
@@ -1586,7 +1595,7 @@ mod tests {
         assert!(fits(Test::Is("0.3".into()), Found::Number(0.30000000001)));
         assert!(!fits(Test::Is("a".into()), t("A")));
         assert!(fits(Test::Is("true".into()), Found::Bool(true)));
-        assert!(!fits(Test::Is("TRUE".into()), Found::Bool(true)));
+        assert!(!fits(Test::Is("FALSE".into()), Found::Bool(true)));
         assert!(fits(
             Test::OneOf(vec!["x".into(), "3".into()]),
             Found::Number(3.0)

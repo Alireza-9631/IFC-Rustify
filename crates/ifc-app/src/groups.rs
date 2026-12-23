@@ -32,6 +32,9 @@ pub struct MenuInfo {
     pub groups: Arc<Vec<String>>,
     /// Those that the element is in.
     pub own: Vec<usize>,
+    /// Names of all documents, and those of the element.
+    pub papers: Arc<Vec<String>>,
+    pub own_papers: Vec<usize>,
     /// More than the usual ones.
     pub statuses: Vec<String>,
 }
@@ -196,6 +199,8 @@ impl App {
             whole: self.whole_item(),
             groups: self.doc.group_titles(),
             own: focus.map_or(Vec::new(), |f| self.doc.groups_of(f)),
+            papers: Arc::new(self.doc.papers().iter().map(|d| d.name.clone()).collect()),
+            own_papers: focus.map_or(Vec::new(), |f| self.doc.papers_of(f)),
             statuses: self.doc.own_statuses(),
         }
     }
@@ -447,6 +452,7 @@ impl App {
                 ui.label(t);
             });
         }
+        self.papers_list(ui, p);
         let own = self.doc.groups_of(p);
         if own.is_empty() {
             return;

@@ -16,6 +16,7 @@ egui_extras = { version = "0.38.1", features = ["datepicker"] }
 glam = "0.34.4"
 ifc-core = { path = "../ifc-core" }
 jiff = { version = "1.0", default-features = false }
+opener = { version = "0.9.0", default-features = false }
 png = "0.18.1"
 rayon = "1.12.0"
 rfd = "0.18.0"

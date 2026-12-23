@@ -35,12 +35,13 @@ pub const ATTRIBUTES: &[&str] = &[
     "Storey",
     "Container",
     "Group",
+    "Document",
     "Anything",
     "Changed",
 ];
 
 /// Those of [`ATTRIBUTES`] that say what an element is made of and where it is.
-pub const DERIVED: &[&str] = &["Material", "Storey", "Container", "Group"];
+pub const DERIVED: &[&str] = &["Material", "Storey", "Container", "Group", "Document"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Field {
@@ -360,6 +361,7 @@ fn derived(m: &Model, attr: &str, edits: &[Edit]) -> Option<Vec<Option<String>>>
         "Storey" => Some(place(true)),
         "Container" => Some(place(false)),
         "Group" => Some(crate::groups::names(m, edits)),
+        "Document" => Some(crate::documents::names(m, edits)),
         _ => None,
     }
 }

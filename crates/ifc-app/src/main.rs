@@ -13,9 +13,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 
 mod assembly;
+mod checks;
 mod cull;
+mod documents;
 mod drawing;
 mod explore;
+mod gltf;
 mod groups;
 mod labels;
 mod lists;
@@ -595,6 +598,7 @@ struct Doc {
     find_names: Option<Vec<String>>,
     /// The groups in the file, without changes.
     groups_base: std::sync::OnceLock<Arc<Vec<ifc_core::groups::Group>>>,
+    papers_base: std::sync::OnceLock<Arc<Vec<ifc_core::documents::Document>>>,
     /// Names of the groups, for a state of the edits.
     group_titles: Option<(u64, Arc<Vec<String>>)>,
 
@@ -804,6 +808,9 @@ struct App {
     tools: tools::Tools,
     views: views::Views,
     notes: notes::Notes,
+    checks: checks::Checks,
+    papers: documents::Papers,
+    gltf: Option<gltf::Dialog>,
     session: session::Sessions,
     sequence: sequence::Sequence,
 
@@ -884,6 +891,9 @@ impl App {
             tools: Default::default(),
             views: Default::default(),
             notes: Default::default(),
+            checks: Default::default(),
+            papers: Default::default(),
+            gltf: None,
             session: Default::default(),
             sequence: Default::default(),
             layout: lists::Layout::load(),
@@ -1039,7 +1049,8 @@ impl App {
                 | Edit::AddProp { .. }
                 | Edit::SetColor { .. }
                 | Edit::Schedules(_)
-                | Edit::Groups(_) => {}
+                | Edit::Groups(_)
+                | Edit::Documents(_) => {}
             }
         }
         self.doc.new_colors = ifc_core::color::new_colors(&self.doc.edits)
@@ -1474,6 +1485,16 @@ impl App {
             }
             ui.toggle_value(&mut self.labels.on, "Labels")
                 .on_hover_text("Write the name, tag, status or another property on elements (L)");
+            if let Some(v) = &mut self.viewer {
+                let mut on = v.walk.on;
+                if ui
+                    .toggle_value(&mut on, "Walk")
+                    .on_hover_text("Go through the model like a person (W)")
+                    .changed()
+                {
+                    v.set_walking(on);
+                }
+            }
             let measuring = self.viewer.as_ref().filter(|v| v.measuring);
             let hint = if self.sections.pick_face {
                 "Click a face to cut along it"
@@ -1491,6 +1512,8 @@ impl App {
                 } else {
                     "Click a point, line or surface to measure from"
                 }
+            } else if self.viewer.as_ref().is_some_and(|v| v.walk.on) {
+                "Drag: look around · Click a floor: go there"
             } else if self.viewer.as_ref().is_some_and(|v| v.box_mode) {
                 "Drag right: fully inside · Drag left: touching · Ctrl: add · Alt: remove · Right-drag: pan"
             } else {
@@ -1505,6 +1528,7 @@ impl App {
         }
         self.measure_bar(ui);
         self.labels_bar(ui);
+        self.walk_bar(ui);
         self.draft_bar(ui);
         self.session_bar(ui);
         self.filter_bar(ui);
@@ -1545,6 +1569,17 @@ impl App {
                 ui.ctx().request_repaint();
             }
             return;
+        }
+        if let (true, Some(ViewEvent::Picked { product, at, .. })) =
+            (v.walk.on && !v.measuring, &event)
+        {
+            // A floor is somewhere to go; anything else is selected.
+            let hit = product.and_then(|p| v.surface_at(p, *at));
+            if let Some(p) = hit.and_then(|h| v.floor_at(&h)) {
+                v.walk_to(p);
+                ui.ctx().request_repaint();
+                return;
+            }
         }
         if let (true, Some(ViewEvent::Picked { at, .. })) = (v.measuring, &event) {
             v.measure_click(*at, viewer::REACH * ui.ctx().pixels_per_point());
@@ -1597,6 +1632,25 @@ impl App {
     }
 
     /// How the 3D view looks.
+    fn walk_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(v) = self.viewer.as_mut().filter(|v| v.walk.on) else {
+            return;
+        };
+        let mut stop = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                "Click a floor to stand on it · Arrow keys: walk, turn · A, D: sideways · Shift: \
+                 faster · Page up, down: rise, sink",
+            );
+            ui.checkbox(&mut v.walk.on_floor, "Stay on the floor")
+                .on_hover_text("Go up and down stairs and ramps. Off: fly");
+            stop = ui.button("Stop (Esc)").clicked();
+        });
+        if stop {
+            v.set_walking(false);
+        }
+    }
+
     fn view_menu(&mut self, ui: &mut egui::Ui) {
         use egui::containers::menu::{MenuButton, MenuConfig};
         let stay = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
@@ -3918,6 +3972,11 @@ impl App {
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::V)) {
             self.views.open = !self.views.open && self.doc.model.is_some();
         }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::W)) {
+            if let Some(v) = &mut self.viewer {
+                v.set_walking(!v.walk.on);
+            }
+        }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::N)) {
             self.notes.open = !self.notes.open && self.doc.model.is_some();
         }
@@ -4185,6 +4244,10 @@ impl eframe::App for App {
         self.views_window(&ctx);
         self.notes_window(&ctx);
         self.notes_dialogs(frame);
+        self.checks_window(&ctx);
+        self.checks_dialogs(frame);
+        self.papers_dialogs(&ctx, frame);
+        self.gltf_dialog(&ctx, frame);
         self.dialogs(&ctx);
         self.layout_window(&ctx);
         self.import_window(&ctx);
@@ -4255,6 +4318,7 @@ fn change_text(edits: &[Edit], batch: &Option<Batch>) -> String {
         Some(Edit::SetColor { targets, .. }) => format!("colouring {}", n(targets)),
         Some(Edit::Schedules(_)) => "a change of the build sequence".into(),
         Some(Edit::Groups(_)) => "a change of the groups".into(),
+        Some(Edit::Documents(_)) => "a change of the documents".into(),
         None => "nothing".into(),
     }
 }

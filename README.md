@@ -121,6 +121,15 @@ The window has a simple order: **left** you find elements and choose what is sho
   ones against a class or another open file. Elements that only touch are never a clash, and parts
   of the same assembly are left out unless you ask for them. Click a clash to see the two in red and
   green; **Export…** saves the list with depths and places.
+- **Tools > Check rules…** finds what is missing or wrong: choose which elements a rule is for and what
+  they must have (a name, a material, a property with a certain value …). Those that fail turn red;
+  **Select them** to correct them together, or save the list for Excel. Your rules stay for the next
+  models. Rules of clients come as standard **IDS** files: **Open IDS…**; yours can be saved as one.
+- **Tools > 3D file for other programs…** writes what is shown, selected or everything as glTF
+  (`.glb`), for PowerPoint, Blender, web pages, game engines and VR headsets.
+- **Walk (W):** go through the model like a person. Click a floor or a step to stand on it, drag to look
+  around, and walk with the arrow keys (or W, A, S, D; Shift is faster). Stairs and ramps are followed;
+  switch **Stay on the floor** off to fly. Walls do not stop you. Esc ends it.
 - **Labels (L):** writes the name, tag, status or any other property on the elements, on one or two
   lines. Only elements that can be seen get a label, and labels never cover each other: zoom in for
   more. **Only selected** and **Once per assembly** keep it readable. They also go into a picture.
@@ -169,6 +178,10 @@ The window has a simple order: **left** you find elements and choose what is sho
 - **Status:** mark elements as Fabricated, Delivered, Erected, Checked, Problem, or with a word of
   your own. **Organise by Status** shows the model in these colours, with the number of elements of
   each. It is saved as the property `Construction.Status`, which other software shows as well.
+- **Documents:** attach drawings, photos or web pages to the selected elements with **Document** on the
+  right, and open them there with a click. They are saved as standard IFC links
+  (`IfcRelAssociatesDocument`). Files in the folder of the model (or below) are linked relative to it,
+  so pass them on together. **Organise by > More… > Document** shows which elements have one.
 - **Select box (B):** turn it on above the 3D view, then drag a box. Dragging to the right selects
   elements fully inside the box (hidden ones behind included); dragging to the left also selects
   visible elements the box touches. Hold Ctrl to add to the selection, Alt to remove.

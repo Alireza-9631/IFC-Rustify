@@ -50,6 +50,8 @@ pub enum Edit {
     Schedules(std::sync::Arc<Vec<crate::schedule::Schedule>>),
     /// The groups are now these (see [`crate::groups`]).
     Groups(std::sync::Arc<Vec<crate::groups::Group>>),
+    /// All documents as they are to be. The last one counts.
+    Documents(std::sync::Arc<Vec<crate::documents::Document>>),
 }
 
 /// A new record.
@@ -139,6 +141,7 @@ pub fn plan(m: &Model, edits: &[Edit]) -> Result<SavePlan, String> {
         .into_iter()
         .chain(crate::schedule::removed(m, edits))
         .chain(crate::groups::removed(m, edits))
+        .chain(crate::documents::removed(m, edits))
     {
         st.delete(t);
     }
@@ -148,6 +151,7 @@ pub fn plan(m: &Model, edits: &[Edit]) -> Result<SavePlan, String> {
     crate::color::apply(m, edits, &mut plan)?;
     crate::schedule::apply(m, edits, &mut plan)?;
     crate::groups::apply(m, edits, &mut plan)?;
+    crate::documents::apply(m, edits, &mut plan)?;
     Ok(plan)
 }
 

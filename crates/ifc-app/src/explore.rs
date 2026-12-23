@@ -168,6 +168,7 @@ enum GroupDo {
 /// What can be done with the selected elements.
 #[derive(Clone, PartialEq)]
 pub enum Act {
+    Paper(documents::Paper),
     Zoom,
     Hide,
     Only,
@@ -301,7 +302,9 @@ pub fn act_menu(ui: &mut egui::Ui, any: bool, info: &MenuInfo) -> Option<Act> {
         ui.separator();
         let status = ui.menu_button("Status", |ui| status_menu(ui, &info.statuses));
         let group = ui.menu_button("Group", |ui| join_menu(ui, info));
+        let paper = ui.menu_button("Document", |ui| documents::document_menu(ui, info));
         chosen = status.inner.flatten().or(group.inner.flatten());
+        chosen = chosen.or(paper.inner.flatten());
         ui.separator();
         item(ui, "Delete", "Del", Act::Delete);
         ui.separator();
@@ -1113,6 +1116,7 @@ impl App {
             Act::Part => self.select_part(),
             Act::Status(s) => self.set_status(s.as_deref()),
             Act::Name(what) => self.ask_name(what),
+            Act::Paper(what) => self.paper(what),
             Act::Join(k) => self.change_group(k, true),
             Act::Leave(k) => self.change_group(k, false),
             Act::Color => self.color_dialog = Some(self.last_color),
@@ -1198,6 +1202,8 @@ impl App {
             let r = ui.menu_button("Status", |ui| status_menu(ui, &info.statuses));
             act = act.take().or(r.inner.flatten());
             let r = ui.menu_button("Group", |ui| join_menu(ui, &info));
+            act = act.take().or(r.inner.flatten());
+            let r = ui.menu_button("Document", |ui| documents::document_menu(ui, &info));
             act = act.take().or(r.inner.flatten());
             let red = egui::RichText::new("Delete").color(egui::Color32::from_rgb(235, 95, 85));
             let hint = "Nothing is lost: you can undo it, and your original file stays as it is \

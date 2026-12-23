@@ -170,6 +170,21 @@ impl App {
             ) {
                 self.open_versions();
             }
+            if explore::big_item(
+                ui,
+                "Check rules…",
+                "Find elements without a name, material or property; also IDS files",
+            ) {
+                self.close_sequence();
+                self.open_checks();
+            }
+            if explore::big_item(
+                ui,
+                "3D file for other programs…",
+                "glTF: for PowerPoint, Blender, web pages, games and VR",
+            ) {
+                self.open_gltf();
+            }
             if explore::big_item(ui, "Clash check…", "Find elements that run into each other")
                 && self.tools.clashes.is_none()
             {

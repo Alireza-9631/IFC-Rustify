@@ -716,6 +716,8 @@ pub struct Layer {
     any_clear: bool,
     /// What each group of elements has to show.
     kinds: Vec<u8>,
+    /// Which elements are not shown.
+    hidden: Vec<bool>,
     slots: [Slot; MAX_PLANES],
 }
 
@@ -1168,6 +1170,22 @@ struct Slot {
     cut: Option<CutBuffers>,
 }
 
+/// Moving through the model like a person.
+#[derive(Default)]
+pub struct Walk {
+    pub on: bool,
+    /// Eyes stay at their height above the floor.
+    pub on_floor: bool,
+    /// On the way to this place.
+    to: Option<DVec3>,
+}
+
+/// Metres.
+const EYES: f64 = 1.65;
+/// Steps of stairs are lower than this; tables are higher.
+const STEP: f64 = 0.45;
+const PER_SECOND: f64 = 3.0;
+
 /// Something drawn by hand on the view. Places are from -1 to 1, right and up.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ink {
@@ -1259,8 +1277,11 @@ pub struct Viewer {
     moved: f64,
     /// Triangles in the last picture.
     drawn: std::cell::Cell<usize>,
+    /// The eyes have not reached their height above the floor.
+    falling: bool,
     /// Left drag draws a selection box instead of orbiting.
     pub box_mode: bool,
+    pub walk: Walk,
     /// The mouse draws, and does not turn the view.
     pub frozen: bool,
     pub ink: Vec<Ink>,
@@ -1466,8 +1487,10 @@ impl Viewer {
             coarse: false,
             moved: f64::NEG_INFINITY,
             drawn: Default::default(),
+            falling: false,
             box_mode: false,
             area: None,
+            walk: Default::default(),
             frozen: false,
             ink: Vec::new(),
             lines: Vec::new(),
@@ -1509,6 +1532,7 @@ impl Viewer {
             bind_group: None,
             any_clear: false,
             kinds: Vec::new(),
+            hidden: Vec::new(),
             slots: Default::default(),
         });
         self.place_layers();
@@ -1644,6 +1668,7 @@ impl Viewer {
     }
 
     pub fn set_camera(&mut self, c: Camera) {
+        self.walk.on = false;
         self.camera = c;
         self.turning = None;
         self.dirty = true;
@@ -2484,6 +2509,165 @@ impl Viewer {
         }
     }
 
+    /// Starts or stops walking, from where the view is now.
+    pub fn set_walking(&mut self, on: bool) {
+        if on == self.walk.on || self.layers.is_empty() {
+            return;
+        }
+        self.walk = Walk {
+            on,
+            on_floor: true,
+            to: None,
+        };
+        // Near the eye to walk, further away to turn around something.
+        let far = if on { 1.0 } else { 8.0 } / self.space().unit;
+        let (eye, ahead) = (self.camera.eye(), self.camera.forward());
+        self.camera.parallel = false;
+        self.camera.dist = far as f32;
+        self.camera.target = eye + ahead * self.camera.dist;
+        self.turning = None;
+        self.dirty = true;
+    }
+
+    /// Goes to stand on a place.
+    pub fn walk_to(&mut self, floor: [f64; 3]) {
+        let up = DVec3::Z * (EYES / self.space().unit);
+        self.walk.to = Some(DVec3::from(floor) + up);
+    }
+
+    /// Where one can stand when this was clicked: the place itself, or the step that it is the
+    /// front of.
+    pub fn floor_at(&self, h: &Hit) -> Option<[f64; 3]> {
+        if h.normal[2] > 0.7 {
+            return Some(h.point);
+        }
+        let metre = 1.0 / self.space().unit;
+        let n = DVec3::from(h.normal).with_z(0.0).normalize_or_zero();
+        let inside = DVec3::from(h.point) - n * 0.1 * metre;
+        let reach = 0.25 * metre;
+        let z = self.floor_below(inside + DVec3::Z * reach, reach)?;
+        Some(inside.with_z(z).to_array())
+    }
+
+    /// The level direction of view.
+    fn ahead(&self) -> DVec3 {
+        let yaw = self.camera.yaw as f64;
+        -DVec3::new(yaw.cos(), yaw.sin(), 0.0)
+    }
+
+    /// The highest surface below a point, not more than `reach` down.
+    fn floor_below(&self, p: DVec3, reach: f64) -> Option<f64> {
+        let mut best: Option<f64> = None;
+        for (k, l) in self.layers.iter().enumerate().filter(|l| l.1.visible) {
+            let from = l.back.transform_point3(p);
+            let dir = l.back.transform_vector3(DVec3::NEG_Z).normalize();
+            let to = l.back.transform_point3(p - DVec3::Z * reach);
+            let (lo, hi) = (from.min(to).as_vec3(), from.max(to).as_vec3());
+            for (i, b) in l.scene.product_bounds.iter().enumerate() {
+                let over = b[0] <= hi.x && b[3] >= lo.x && b[1] <= hi.y && b[4] >= lo.y;
+                let over = over && b[2] <= hi.z && b[5] >= lo.z;
+                if !over || l.hidden.get(i).copied().unwrap_or(true) {
+                    continue;
+                }
+                let hit = self.body(k, i as u32).hit(from.to_array(), dir.to_array());
+                if let Some(h) = hit {
+                    let z = l.place.transform_point3(h.point.into()).z;
+                    if z >= p.z - reach && best.is_none_or(|b| z > b) {
+                        best = Some(z);
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// One moment of walking.
+    fn step(&mut self, area: &egui::Response) {
+        if !self.walk.on || self.frozen {
+            return;
+        }
+        // The keys belong to the view, unless someone is typing.
+        let ctx = area.ctx.clone();
+        if ctx.memory(|m| m.focused()).is_none() || area.clicked() || area.drag_started() {
+            area.request_focus();
+        }
+        let filter = egui::EventFilter {
+            horizontal_arrows: true,
+            vertical_arrows: true,
+            escape: true,
+            ..Default::default()
+        };
+        ctx.memory_mut(|m| m.set_focus_lock_filter(area.id, filter));
+        if !area.has_focus() {
+            return;
+        }
+        use egui::Key;
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            area.surrender_focus();
+            self.set_walking(false);
+            return;
+        }
+        let (dt, fast) = ctx.input(|i| (i.stable_dt.min(0.1) as f64, i.modifiers.shift));
+        let down = |keys: &[Key]| ctx.input(|i| keys.iter().any(|k| i.key_down(*k)) as i32 as f64);
+        // (On a French keyboard Z and Q are where W and A are on others.)
+        let ahead = down(&[Key::ArrowUp, Key::W, Key::Z]) - down(&[Key::ArrowDown, Key::S]);
+        let aside = down(&[Key::D]) - down(&[Key::A, Key::Q]);
+        let turn = down(&[Key::ArrowLeft]) - down(&[Key::ArrowRight]);
+        let rise = down(&[Key::PageUp]) - down(&[Key::PageDown]);
+        let metre = 1.0 / self.space().unit;
+        let start = self.camera.eye().as_dvec3();
+        let mut eye = start;
+        if turn != 0.0 {
+            let p = self.camera.eye();
+            self.camera.orbit(p, (turn * dt * 1.4) as f32, 0.0);
+            self.dirty = true;
+        }
+        let front = self.ahead();
+        let way = front * ahead + front.cross(DVec3::Z) * aside;
+        let pace = PER_SECOND * metre * dt * if fast { 4.0 } else { 1.0 };
+        let soft = 1.0 - (-dt * 9.0).exp();
+        if way != DVec3::ZERO {
+            self.walk.to = None;
+            eye += way.normalize() * pace;
+        }
+        if rise != 0.0 {
+            self.walk.to = None;
+            self.walk.on_floor = false;
+            eye.z += rise * pace;
+        }
+        if let Some(to) = self.walk.to {
+            eye = eye.lerp(to, soft);
+            // Eyes to the front.
+            self.camera.pitch *= (1.0 - soft) as f32;
+            self.dirty = true;
+            if eye.distance(to) < 0.01 * metre {
+                (eye, self.walk.to) = (to, None);
+                self.walk.on_floor = true;
+            }
+        } else if self.walk.on_floor {
+            let feet = eye.z - EYES * metre;
+            let from = eye.with_z(feet + STEP * metre);
+            // Not after every little turn of the head.
+            let moved = eye != start || self.falling;
+            let floor = moved
+                .then(|| self.floor_below(from, (STEP + 4.0) * metre))
+                .flatten();
+            let left = floor.map_or(0.0, |z| z - feet);
+            self.falling = left.abs() > 0.002 * metre;
+            if self.falling {
+                eye.z += left * soft;
+            }
+        }
+        if eye != start {
+            let c = &mut self.camera;
+            c.target = eye.as_vec3() + c.forward() * c.dist;
+            self.dirty = true;
+        }
+        if self.dirty || way != DVec3::ZERO || self.walk.to.is_some() || self.falling {
+            ctx.request_repaint();
+        }
+    }
+
     /// Just in front of what is seen, for drawings that should be next to it.
     pub fn drawing_depth(&self) -> f64 {
         let all = self.visible_places();
@@ -2524,6 +2708,7 @@ impl Viewer {
         self.lines.clear();
         self.ink.clear();
         self.frozen = false;
+        self.walk.on = false;
         self.labels.clear();
         self.space = None;
         self.planes = Default::default();
@@ -2540,6 +2725,7 @@ impl Viewer {
             return;
         };
         l.kinds = l.scene.groups.kinds(state, HIDDEN, FADED);
+        l.hidden = state.iter().map(|s| s & HIDDEN != 0).collect();
         l.any_clear = state.iter().any(|s| s >> 26 != 0 && s & HIDDEN == 0);
         let bytes: &[u8] = bytemuck::cast_slice(state);
         let fits = l
@@ -2577,6 +2763,7 @@ impl Viewer {
     }
 
     pub fn fit(&mut self, b: [f32; 6]) {
+        self.walk.on = false;
         self.camera.fit(b);
         self.dirty = true;
     }
@@ -3162,11 +3349,14 @@ impl Viewer {
             false => resp,
         };
 
+        self.step(&resp);
+
         // Camera input.
         let delta = resp.drag_delta();
         let mut event = None;
         let mut preview = None;
         let boxing = self.box_mode
+            && !self.walk.on
             && (resp.dragged_by(egui::PointerButton::Primary)
                 || resp.drag_stopped_by(egui::PointerButton::Primary))
             && !ui.input(|i| i.modifiers.shift);
@@ -3226,6 +3416,14 @@ impl Viewer {
                     preview = Some((r, fill, stroke));
                 }
             }
+        } else if self.walk.on {
+            // Looking around: what is seen goes along with the mouse.
+            if delta != egui::Vec2::ZERO {
+                let (eye, s) = (self.camera.eye(), self.camera.fov / rect.height().max(1.0));
+                self.camera
+                    .orbit(eye, delta.x * s * 1.5, -delta.y * s * 1.5);
+                self.dirty = true;
+            }
         } else if resp.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift)
         {
             if resp.drag_started_by(egui::PointerButton::Primary) {
@@ -3262,7 +3460,12 @@ impl Viewer {
         }
         if resp.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll != 0.0 {
+            if scroll != 0.0 && self.walk.on {
+                let ahead = self.ahead() * (scroll as f64 * 0.01 / self.space().unit);
+                self.camera.target += ahead.as_vec3();
+                self.walk.to = None;
+                self.dirty = true;
+            } else if scroll != 0.0 {
                 self.camera.dist *= (-scroll * 0.0015).exp();
                 self.camera.dist = self.camera.dist.max(1e-3);
                 self.dirty = true;

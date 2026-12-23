@@ -219,6 +219,8 @@ enum Cmd {
         #[arg(long, default_value_t = 1.0)]
         moved: f64,
     },
+    /// Write the 3D shapes as a glTF file (.glb).
+    Gltf { file: PathBuf, out: PathBuf },
     /// Check a file against rules in an IDS file (Information Delivery Specification).
     Rules {
         file: PathBuf,
@@ -870,6 +872,23 @@ fn run(cli: Cli) -> Result<(), String> {
                     println!("{}  {}  {}", p.guid, p.name, d.text());
                 }
             }
+        }
+        Cmd::Gltf { file, out } => {
+            let m = open(&file)?;
+            let g = ifc_core::geometry::build(&m, &|_| {});
+            let part = ifc_core::gltf::Part {
+                model: &m,
+                geometry: &g,
+                place: Default::default(),
+                colors: g.product_colors.iter().map(|c| Some(*c)).collect(),
+            };
+            let n = ifc_core::gltf::write(&out, &[part], g.unit, g.origin, &|_| {})?;
+            println!(
+                "{} elements, {} triangles, {:.1} MB",
+                n.elements,
+                n.triangles,
+                n.bytes as f64 / 1e6
+            );
         }
         Cmd::Rules { file, ids, all } => {
             let m = open(&file)?;

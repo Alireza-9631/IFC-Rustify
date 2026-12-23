@@ -79,6 +79,22 @@ const TASKS: &[(&str, &str)] = &[
          model in these colours, and how many there are of each.",
     ),
     (
+        "Walk through the model",
+        "Walk (W), then click a floor to stand on it. Drag to look around, walk with the arrow \
+         keys. Stairs are followed; walls do not stop you. Esc ends it.",
+    ),
+    (
+        "Attach drawings, photos or web pages",
+        "Select elements, then Document on the right. The links are saved in the IFC file; keep \
+         the documents in the folder of the model, so that others find them too.",
+    ),
+    (
+        "Find what is missing or wrong",
+        "Tools, then Check rules…: choose which elements, and what they must have. Those that fail \
+         turn red, and Select them lets you change them all at once. Rules of a client come as IDS \
+         files: Open IDS….",
+    ),
+    (
         "Tell others about a problem",
         "Notes (N), then New note: turn the view, draw arrows and texts on it, write what is wrong. \
          Notes are kept next to the model. Save as BCF… makes a file that Trimble Connect, \
@@ -144,6 +160,7 @@ const KEYS: &[(&str, &str)] = &[
     ("L", "Labels"),
     ("V", "Saved views"),
     ("N", "Notes"),
+    ("W", "Walk through the model"),
     ("P", "Parallel view"),
     ("Q", "Best shading"),
     ("Ctrl+F", "Search"),
