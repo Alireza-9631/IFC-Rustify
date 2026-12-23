@@ -30,6 +30,7 @@ pub mod sheet;
 pub mod split;
 pub mod step;
 pub mod table;
+pub mod takeoff;
 pub mod templates;
 pub mod xml;
 

@@ -424,7 +424,7 @@ impl Links {
 }
 
 /// Factors to SI units, by the name of the unit's kind (LENGTHUNIT).
-fn units(m: &Model) -> FxHashMap<String, f64> {
+pub(crate) fn units(m: &Model) -> FxHashMap<String, f64> {
     let mut out = FxHashMap::default();
     let recs = 0..m.len() as u32;
     let all = recs

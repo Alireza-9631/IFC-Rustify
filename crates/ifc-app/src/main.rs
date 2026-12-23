@@ -1079,6 +1079,7 @@ impl App {
                 | Edit::SetColor { .. }
                 | Edit::Move { .. }
                 | Edit::Copy { .. }
+                | Edit::Quantities(_)
                 | Edit::Schedules(_)
                 | Edit::Groups(_)
                 | Edit::Documents(_) => {}
@@ -4376,6 +4377,9 @@ fn change_text(edits: &[Edit], batch: &Option<Batch>) -> String {
         Some(Edit::SetColor { targets, .. }) => format!("colouring {}", n(targets)),
         Some(Edit::Move { targets, .. }) => format!("moving {}", n(targets)),
         Some(Edit::Copy { targets, .. }) => format!("copying {}", n(targets)),
+        Some(Edit::Quantities(l)) => {
+            format!("adding the quantities of {} element(s)", fmt_n(l.len()))
+        }
         Some(Edit::Schedules(_)) => "a change of the build sequence".into(),
         Some(Edit::Groups(_)) => "a change of the groups".into(),
         Some(Edit::Documents(_)) => "a change of the documents".into(),

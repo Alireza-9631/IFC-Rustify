@@ -434,6 +434,7 @@ mod tests {
                 targets: vec![3],
                 by: [0.0, 1000.0, 0.3],
             },
+            Edit::Quantities(Arc::new(vec![(3, [Some(1.5), None, Some(1e-7), None])])),
             Edit::Schedules(Arc::new(vec![schedule::Schedule {
                 rec: Some(4),
                 name: "Plan".into(),

@@ -65,6 +65,11 @@ const TASKS: &[(&str, &str)] = &[
          openings and the doors in them go along.",
     ),
     (
+        "Give the file its lengths, areas, volumes and weights",
+        "Tools, Write quantities into the file…. They are calculated from the 3D shapes, and are \
+         there for other programs after saving.",
+    ),
+    (
         "Find something",
         "Type a name, tag or GlobalId in the search box on the left. Advanced search combines \
          conditions, for example Length > 6000.",

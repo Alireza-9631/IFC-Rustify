@@ -50,6 +50,8 @@ pub enum Edit {
     Move { targets: Vec<u32>, by: [f64; 3] },
     /// Copy these elements to a place this far from where they are.
     Copy { targets: Vec<u32>, by: [f64; 3] },
+    /// Write these calculated sizes (see [`crate::takeoff`]).
+    Quantities(std::sync::Arc<Vec<crate::takeoff::Sizes>>),
     /// The build sequences are now these (see [`crate::schedule`]).
     Schedules(std::sync::Arc<Vec<crate::schedule::Schedule>>),
     /// The groups are now these (see [`crate::groups`]).
@@ -71,6 +73,7 @@ impl Edit {
             | Edit::SetColor { targets, .. }
             | Edit::Move { targets, .. }
             | Edit::Copy { targets, .. } => there(targets, records),
+            Edit::Quantities(all) => all.iter().all(|x| (x.0 as usize) < records),
             Edit::Schedules(all) => all.iter().all(|s| {
                 let fits = |s: &crate::schedule::Step| rec(&s.rec) && there(&s.elements, products);
                 rec(&s.rec) && s.steps.iter().all(fits)
@@ -103,6 +106,8 @@ pub struct SavePlan {
     pub props_changed: usize,
     /// Elements that get another colour.
     pub colors_changed: usize,
+    /// Elements that get calculated quantities.
+    pub quantities: usize,
     pub moved: usize,
     /// New elements that are copies.
     pub copied: usize,
@@ -186,6 +191,7 @@ pub fn plan(m: &Model, edits: &[Edit]) -> Result<SavePlan, String> {
     crate::schedule::apply(m, edits, &mut plan)?;
     crate::groups::apply(m, edits, &mut plan)?;
     crate::documents::apply(m, edits, &mut plan)?;
+    crate::takeoff::apply(m, edits, &mut plan)?;
     // Last: a copy gets what the original has by now.
     crate::place::apply(m, edits, &mut plan)?;
     Ok(plan)

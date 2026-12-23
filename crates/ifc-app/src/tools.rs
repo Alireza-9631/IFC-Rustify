@@ -26,7 +26,15 @@ pub struct Tools {
     pub split: Option<Split>,
     pub versions: Option<Versions>,
     pub clashes: Option<Clashes>,
+    pub takeoff: Option<Takeoff>,
     pub want: Option<Want>,
+}
+
+/// Writing calculated quantities.
+pub struct Takeoff {
+    /// Length, surface, volume and weight.
+    wanted: [bool; 4],
+    selected: bool,
 }
 
 /// Something that needs a file dialog, at the end of the frame.
@@ -185,6 +193,16 @@ impl App {
             ) {
                 self.open_gltf();
             }
+            if explore::big_item(
+                ui,
+                "Write quantities into the file…",
+                "Length, surface, volume and weight, for programs that only read them",
+            ) {
+                self.tools.takeoff = Some(Takeoff {
+                    wanted: [true; 4],
+                    selected: !self.doc.selected.is_empty(),
+                });
+            }
             if explore::big_item(ui, "Clash check…", "Find elements that run into each other")
                 && self.tools.clashes.is_none()
             {
@@ -207,6 +225,67 @@ impl App {
         self.split_window(ctx);
         self.versions_window(ctx);
         self.clash_window(ctx);
+        self.takeoff_window(ctx);
+    }
+
+    fn takeoff_window(&mut self, ctx: &egui::Context) {
+        let Some(t) = &mut self.tools.takeoff else {
+            return;
+        };
+        let n = self.doc.selected.len();
+        t.selected &= n > 0;
+        let ready = self.doc.rows.quantities.is_some();
+        let (mut open, mut go) = (true, false);
+        egui::Window::new("Write quantities into the file")
+            .open(&mut open)
+            .resizable(false)
+            .default_pos([320.0, 120.0])
+            .show(ctx, |ui| {
+                ui.set_max_width(360.0);
+                ui.label("IFC-Rustify calculates these from the 3D shapes. Add them to the file:");
+                let names = ["Length", "Surface area", "Volume", "Weight"];
+                for (on, text) in t.wanted.iter_mut().zip(names) {
+                    ui.checkbox(on, text);
+                }
+                ui.weak("Weight only where the material is known.");
+                ui.separator();
+                ui.radio_value(&mut t.selected, false, "For all elements");
+                let text = format!("Only for the {} selected", fmt_n(n));
+                ui.add_enabled_ui(n > 0, |ui| ui.radio_value(&mut t.selected, true, text));
+                ui.separator();
+                let can = ready && t.wanted.contains(&true);
+                go = ui.add_enabled(can, egui::Button::new("Add them")).clicked();
+                match ready {
+                    true => ui.weak("Quantities that the file has already stay as they are."),
+                    false => ui.weak("The 3D shapes are not ready yet."),
+                };
+            });
+        let (wanted, selected) = (t.wanted, t.selected);
+        if !open || go {
+            self.tools.takeoff = None;
+        }
+        let (Some(m), Some(all), true) =
+            (self.doc.model.clone(), self.doc.rows.quantities.clone(), go)
+        else {
+            return;
+        };
+        let mut products: Vec<u32> = match selected {
+            true => self.doc.selected.iter().copied().collect(),
+            false => (0..m.products.len() as u32).collect(),
+        };
+        products.sort_unstable();
+        products.retain(|&p| !self.is_hidden(m.products[p as usize].rec));
+        let sizes = ifc_core::takeoff::sizes(&m, &products, &all, wanted);
+        if sizes.is_empty() {
+            self.status = "None of these elements has a shape to calculate from.".into();
+            return;
+        }
+        self.status = format!(
+            "Quantities of {} element(s) will be in the new file when you save. Ctrl+Z to undo.",
+            fmt_n(sizes.len())
+        );
+        self.doc.edits.push(Edit::Quantities(Arc::new(sizes)));
+        self.edits_changed();
     }
 
     /// Runs what needs a file dialog.

@@ -136,6 +136,10 @@ The window has a simple order: **left** you find elements and choose what is sho
   between two open files, and faintly what stayed the same. Elements are recognised by their
   GlobalId, else by shape and place. Click one to see it, with its old and new values; **Export…**
   saves the list for Excel. Positions given with *Position…* and colours are not compared.
+- **Tools > Write quantities into the file…** adds the calculated length, surface, volume and weight to
+  the elements, for programs that only read them. They become standard IFC quantities
+  (`Qto_BeamBaseQuantities`, or `BaseQuantities` in IFC2X3), and a set *Calculated quantities* for
+  what has no standard name. Quantities that the file has already are never changed.
 - **Tools > Clash check…** finds elements that run into each other: all, or for example the selected
   ones against a class or another open file. Elements that only touch are never a clash, and parts
   of the same assembly are left out unless you ask for them. Click a clash to see the two in red and
@@ -413,6 +417,7 @@ cargo test --release
 - [x] Transparency
 - [x] Section planes with filled cut surfaces
 - [x] Quantities from the 3D shapes; table columns, groups with totals; Excel and CSV export and import
+- [x] Moving and copying elements; calculated quantities written as IFC quantities
 - [x] Measuring between points, lines and surfaces; diameters, centres, areas and angles
 - [x] View cube, parallel projection, better shading, pictures in high resolution
 - [x] Colouring elements, lists of values, several files together
