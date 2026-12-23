@@ -14,11 +14,15 @@ use std::sync::{mpsc, Arc};
 
 mod assembly;
 mod cull;
+mod drawing;
 mod explore;
 mod groups;
+mod labels;
 mod lists;
+mod notes;
 mod post;
 mod sequence;
+mod session;
 mod smooth;
 mod start;
 mod tools;
@@ -182,6 +186,10 @@ enum Msg {
     ),
     /// Elements for new steps of a file, the first day, and the days for each step.
     Steps(u64, Vec<ifc_core::split::Part>, i64, i64),
+    /// File, state of its edits, fields and their values.
+    Labels(u64, u64, [String; 2], Vec<ifc_core::query::Values>),
+    /// What to do with something that is ready.
+    Do(Box<dyn FnOnce(&mut App) + Send>),
     /// Something to tell.
     Note(String),
     /// File, field, and the colours of its values per product.
@@ -419,6 +427,45 @@ impl Sections {
         }
     }
 
+    /// Cuts like these planes of a note, as far as there are planes for them.
+    fn cut_like(&mut self, planes: &[viewer::Plane], b: [f32; 6]) {
+        *self = Sections::new(b);
+        if self.planes.is_empty() || planes.is_empty() {
+            return;
+        }
+        self.on = true;
+        self.planes[0].on = false;
+        let axis = |p: &viewer::Plane| (0..3).find(|k| p.normal[*k].abs() > 0.99999);
+        let along = |k: usize| planes.iter().filter(|p| axis(p) == Some(k)).count();
+        // Two on one axis are sides of a box.
+        let boxed = (0..3).any(|k| along(k) > 1);
+        if boxed {
+            self.clip.around(b);
+            self.clip.on = true;
+        }
+        for p in planes {
+            let slot = match axis(p) {
+                Some(k) if boxed => {
+                    let [lo, hi] = &mut self.clip.sides[k];
+                    match p.normal[k] > 0.0 {
+                        true => *hi = hi.min(p.pos),
+                        false => *lo = lo.max(-p.pos),
+                    }
+                    continue;
+                }
+                Some(k) => [1, 2, 0][k],
+                None => 3,
+            };
+            let old = &self.planes[slot];
+            let down = slot != 3 && p.normal.iter().sum::<f64>() < 0.0;
+            let s = if down { -1.0 } else { 1.0 };
+            let mut new = SectionPlane::new(old.label, p.normal.map(|x| x * s), b);
+            (new.on, new.placed, new.flip, new.pos) = (true, true, down, p.pos * s);
+            new.range = [new.range[0].min(new.pos), new.range[1].max(new.pos)];
+            self.planes[slot] = new;
+        }
+    }
+
     /// Makes room for a file that was added.
     fn extend(&mut self, b: [f32; 6]) {
         if self.planes.is_empty() {
@@ -439,6 +486,7 @@ struct PictureDialog {
     width: Option<u32>,
     white: bool,
     measures: bool,
+    labels: bool,
 }
 
 /// The part of the model inside a box.
@@ -574,6 +622,7 @@ struct Doc {
     new_colors: HashMap<u32, u32>,
     /// Colours by the values of this field, per product.
     value_colors: Option<(String, Vec<u32>)>,
+    labels: Option<labels::Texts>,
     /// Colours of results (a comparison, clashes), per product: NO_COLOR for elements that are
     /// only shown faintly, [`tools::HIDE`] for those that are not shown.
     marks: Option<Arc<Vec<u32>>>,
@@ -743,6 +792,7 @@ struct App {
     /// The file to close, waiting for a confirmation.
     closing: Option<u64>,
     picture: Option<PictureDialog>,
+    drawing: Option<drawing::Dialog>,
     color_dialog: Option<ColorDialog>,
     /// The colour used last.
     last_color: ColorDialog,
@@ -753,6 +803,8 @@ struct App {
 
     tools: tools::Tools,
     views: views::Views,
+    notes: notes::Notes,
+    session: session::Sessions,
     sequence: sequence::Sequence,
 
     // Table.
@@ -780,6 +832,9 @@ struct App {
     with_parts: bool,
     name_dialog: Option<groups::NameDialog>,
     show_spaces: bool,
+    labels: labels::Labels,
+    /// The picture and choices that the labels are for.
+    labels_seen: Option<(u64, labels::Labels)>,
     /// Show everything but the selection faintly.
     fade_others: bool,
     sections: Sections,
@@ -817,6 +872,7 @@ impl App {
             merging: None,
             closing: None,
             picture: None,
+            drawing: None,
             color_dialog: None,
             last_color: ColorDialog {
                 rgb: [235, 90, 40],
@@ -827,6 +883,8 @@ impl App {
             saved: None,
             tools: Default::default(),
             views: Default::default(),
+            notes: Default::default(),
+            session: Default::default(),
             sequence: Default::default(),
             layout: lists::Layout::load(),
             import: None,
@@ -847,6 +905,8 @@ impl App {
             with_parts: false,
             name_dialog: None,
             show_spaces: false,
+            labels: Default::default(),
+            labels_seen: None,
             fade_others: false,
             sections: Sections::default(),
             use_file_colors: true,
@@ -860,6 +920,7 @@ impl App {
         if self.busy.is_some() {
             return;
         }
+        self.store_session();
         self.others.clear();
         self.doc = Doc::new(self.number());
         if let Some(v) = &mut self.viewer {
@@ -889,6 +950,7 @@ impl App {
         self.merging = None;
         self.position_of = None;
         self.closing = None;
+        self.drawing = None;
     }
 
     fn number(&mut self) -> u64 {
@@ -1095,7 +1157,7 @@ impl App {
             return;
         };
         let unit = v.space().unit;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Find:");
             let before = v.find;
             for (f, name, hint) in [
@@ -1121,6 +1183,11 @@ impl App {
                     "Angle",
                     "Three points: the angle at the second one",
                 ),
+                (
+                    viewer::Find::Place,
+                    "Coordinates",
+                    "X, Y and Z of a point, as in the file",
+                ),
             ] {
                 let button = egui::Button::selectable(v.find == f, name);
                 if ui.add(button).on_hover_text(hint).clicked() {
@@ -1129,6 +1196,26 @@ impl App {
             }
             if v.find != before {
                 ui.ctx().request_repaint();
+            }
+            if matches!(v.find, viewer::Find::Angle | viewer::Find::Place) {
+                return;
+            }
+            ui.separator();
+            for (a, name, hint) in [
+                (viewer::Along::Straight, "Straight", "The real distance"),
+                (
+                    viewer::Along::Horizontal,
+                    "Horizontal",
+                    "Without the difference in height",
+                ),
+                (
+                    viewer::Along::Vertical,
+                    "Vertical",
+                    "Only the difference in height",
+                ),
+            ] {
+                ui.selectable_value(&mut v.along, a, name)
+                    .on_hover_text(hint);
             }
         });
         // Always there: the view must not move under the cursor.
@@ -1157,6 +1244,18 @@ impl App {
                 let [x, y, z] = d.delta().map(|x| viewer::length_text(x * unit));
                 ui.label(format!("X {x}  ·  Y {y}  ·  Height {z}"));
                 ui.separator();
+            }
+            let places = v.measures.iter().filter_map(|m| m.place);
+            let places: Vec<String> = places
+                .map(|[x, y, z]| format!("{x:.4}\t{y:.4}\t{z:.4}"))
+                .collect();
+            if !places.is_empty()
+                && ui
+                    .button("Copy coordinates")
+                    .on_hover_text("X, Y and Z of all points in metres, to paste into Excel")
+                    .clicked()
+            {
+                ui.ctx().copy_text(places.join("\n"));
             }
             if ui.button("Remove last").clicked() {
                 v.measures.pop();
@@ -1311,12 +1410,21 @@ impl App {
             self.view_menu(ui);
             ui.toggle_value(&mut self.views.open, "Saved views")
                 .on_hover_text("Keep this view, or go back to one you kept (V)");
+            ui.toggle_value(&mut self.notes.open, "Notes")
+                .on_hover_text("Notes with drawings on the view, also to and from BCF files (N)");
             if ui
                 .button("Picture…")
                 .on_hover_text("Save this 3D view as a picture in high resolution (Ctrl+P)")
                 .clicked()
             {
                 self.open_picture();
+            }
+            if ui
+                .button("Drawing…")
+                .on_hover_text("A section or side view with lines, to scale, as PDF or DXF")
+                .clicked()
+            {
+                self.open_drawing();
             }
             if let Some(f) = self.doc.geom_progress {
                 ui.add(
@@ -1364,11 +1472,15 @@ impl App {
                     v.cancel_measure();
                 }
             }
+            ui.toggle_value(&mut self.labels.on, "Labels")
+                .on_hover_text("Write the name, tag, status or another property on elements (L)");
             let measuring = self.viewer.as_ref().filter(|v| v.measuring);
             let hint = if self.sections.pick_face {
                 "Click a face to cut along it"
             } else if let Some(v) = measuring {
-                if v.find == viewer::Find::Angle {
+                if v.find == viewer::Find::Place {
+                    "Click a point to see its coordinates"
+                } else if v.find == viewer::Find::Angle {
                     match (&v.measure_from, &v.measure_via) {
                         (None, _) => "Click the first of three points",
                         (_, None) => "Click the point where the angle is · Esc: cancel",
@@ -1392,6 +1504,9 @@ impl App {
             self.section_bar(ui);
         }
         self.measure_bar(ui);
+        self.labels_bar(ui);
+        self.draft_bar(ui);
+        self.session_bar(ui);
         self.filter_bar(ui);
         let Some(v) = self.viewer.as_mut() else {
             return;
@@ -1409,6 +1524,11 @@ impl App {
         v.set_planes(planes);
         let event = v.ui(ui);
         let area = v.area.take();
+        self.draw_on_view(ui, area.as_ref());
+        self.update_labels();
+        let Some(v) = self.viewer.as_mut() else {
+            return;
+        };
         if let (true, Some(ViewEvent::Picked { product, at, .. })) =
             (self.sections.pick_face, &event)
         {
@@ -1648,6 +1768,8 @@ impl App {
                             }
                             if self.others.is_empty() {
                                 self.load_views(&path);
+                                self.load_notes(&path);
+                                self.find_session(&path);
                             }
                             self.doc.class_colors = (0..m.type_names.len())
                                 .map(|t| viewer::class_color(m.class_name(t as u16)))
@@ -1696,6 +1818,10 @@ impl App {
                 Msg::Values(key, generation, field, data, more) => {
                     self.values_ready(key, generation, field, data, more)
                 }
+                Msg::Labels(key, generation, fields, v) => {
+                    self.labels_ready(key, generation, fields, v)
+                }
+                Msg::Do(f) => f(self),
                 Msg::Note(text) => {
                     self.busy = None;
                     self.status = text;
@@ -1794,6 +1920,7 @@ impl App {
                                 }
                             }
                             self.copy_views(&path);
+                            self.copy_notes(&path);
                             let title = "The edited model was saved to:";
                             self.saved = Some((path, size, Vec::new(), title));
                             s
@@ -3250,6 +3377,7 @@ impl App {
                 width: Some(3840),
                 white: v.light_background(),
                 measures: v.measuring,
+                labels: self.labels.on,
             });
         }
     }
@@ -3394,6 +3522,9 @@ impl App {
                     ui.checkbox(&mut d.measures, "With the measurements");
                 }
                 ui.add_space(4.0);
+                if self.labels.on {
+                    ui.checkbox(&mut d.labels, "With the labels");
+                }
                 if ui.button("Save picture…").clicked() {
                     self.want_picture = true;
                 }
@@ -3424,7 +3555,12 @@ impl App {
         }
         self.picture = None;
         let size = v.picture_size(d.width);
-        let pixels = match v.picture(size, d.white, d.measures && !v.measures.is_empty()) {
+        let with = viewer::With {
+            measures: d.measures && !v.measures.is_empty(),
+            labels: d.labels && !v.labels.is_empty(),
+            ink: false,
+        };
+        let pixels = match v.picture(size, d.white, with) {
             Ok(p) => p,
             Err(e) => {
                 self.status = format!("The picture could not be made: {e}");
@@ -3782,6 +3918,9 @@ impl App {
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::V)) {
             self.views.open = !self.views.open && self.doc.model.is_some();
         }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::N)) {
+            self.notes.open = !self.notes.open && self.doc.model.is_some();
+        }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::P)) {
             self.open_picture();
         }
@@ -3799,6 +3938,9 @@ impl App {
             if parallel {
                 v.set_parallel(!v.parallel());
             }
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::L)) && self.doc.model.is_some() {
+            self.labels.on = !self.labels.on;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::M)) {
             if let Some(v) = self.viewer.as_mut() {
@@ -3880,9 +4022,14 @@ impl App {
             | self.position_of.take().is_some()
             | self.merging.take().is_some()
             | self.color_dialog.take().is_some()
-            | self.picture.take().is_some();
+            | self.picture.take().is_some()
+            | self.drawing.take().is_some();
         let mut measure = || self.viewer.as_mut().is_some_and(|v| v.cancel_measure());
-        if !window && !measure() && !std::mem::take(&mut self.sections.pick_face) {
+        if !window
+            && !self.notes.stop_tool()
+            && !measure()
+            && !std::mem::take(&mut self.sections.pick_face)
+        {
             self.doc.selected.clear();
             self.doc.focus = None;
         }
@@ -3921,11 +4068,16 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self) {
+        self.store_session();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll();
         self.shortcuts(&ctx);
         self.watch_close(&ctx);
+        self.watch_session();
         if self.doc.filter_dirty {
             self.refilter();
         }
@@ -4031,6 +4183,8 @@ impl eframe::App for App {
         self.tools_windows(&ctx);
         self.sequence_window(&ctx);
         self.views_window(&ctx);
+        self.notes_window(&ctx);
+        self.notes_dialogs(frame);
         self.dialogs(&ctx);
         self.layout_window(&ctx);
         self.import_window(&ctx);
@@ -4040,6 +4194,7 @@ impl eframe::App for App {
             self.merge(frame);
         }
         self.picture_window(&ctx);
+        self.drawing_window(&ctx);
         self.color_window(&ctx);
         self.find_window(&ctx);
         self.help_window(&ctx);

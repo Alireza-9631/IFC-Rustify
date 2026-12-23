@@ -35,6 +35,8 @@ pub enum Want {
     SplitSelected,
     SplitAll,
     SaveVersions,
+    /// As PDF, else as DXF.
+    SaveDrawing(bool),
     SaveClashes,
     SaveSteps,
 }
@@ -197,6 +199,7 @@ impl App {
         match self.tools.want.take().filter(|_| self.busy.is_none()) {
             Some(Want::SplitSelected) => self.split_selected(frame),
             Some(Want::SplitAll) => self.split_all(frame),
+            Some(Want::SaveDrawing(pdf)) => self.save_drawing(frame, pdf),
             Some(Want::SaveVersions) => self.save_versions(frame),
             Some(Want::SaveClashes) => self.save_clashes(frame),
             Some(Want::SaveSteps) => self.save_steps(frame),

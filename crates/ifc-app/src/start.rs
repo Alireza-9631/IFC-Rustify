@@ -79,6 +79,28 @@ const TASKS: &[(&str, &str)] = &[
          model in these colours, and how many there are of each.",
     ),
     (
+        "Tell others about a problem",
+        "Notes (N), then New note: turn the view, draw arrows and texts on it, write what is wrong. \
+         Notes are kept next to the model. Save as BCF… makes a file that Trimble Connect, \
+         BIMcollab and others can open; Open BCF… shows theirs.",
+    ),
+    (
+        "Go on where I stopped",
+        "Open the same model: a line above the 3D view offers the view, sections, measurements, \
+         labels, other files, and what was hidden. Changes to the model itself are only kept by \
+         Save as….",
+    ),
+    (
+        "Make a drawing for paper or AutoCAD",
+        "Click Drawing… above the 3D view. With Section switched on you can choose a cut, else a \
+         side of the model. Save it as PDF (to scale) or DXF (full size in millimetres).",
+    ),
+    (
+        "Write the name, tag or status on the elements",
+        "Click Labels above the 3D view (L) and choose what they say. They also go into a \
+         picture. Only elements that can be seen get one; zoom in for more.",
+    ),
+    (
         "Change a name, tag or property",
         "Select one or more elements. On the right, type the new value and click Apply, or \
          double-click a property.",
@@ -119,7 +141,9 @@ const KEYS: &[(&str, &str)] = &[
     ("A", "Select whole assemblies on/off"),
     ("M", "Measure"),
     ("X", "Section"),
+    ("L", "Labels"),
     ("V", "Saved views"),
+    ("N", "Notes"),
     ("P", "Parallel view"),
     ("Q", "Best shading"),
     ("Ctrl+F", "Search"),

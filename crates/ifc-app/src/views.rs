@@ -147,7 +147,7 @@ impl App {
     }
 
     /// What is shown now.
-    fn take_view(&self, name: String) -> Option<View> {
+    pub fn take_view(&self, name: String) -> Option<View> {
         let v = self.viewer.as_ref()?;
         let (c, space) = (v.camera(), v.space());
         let metres = |p: [f64; 3]| [0, 1, 2].map(|k| (p[k] + space.origin[k]) * space.unit);
@@ -228,7 +228,7 @@ impl App {
         })
     }
 
-    fn show_view(&mut self, view: &View) {
+    pub fn show_view(&mut self, view: &View) {
         let Some(v) = self.viewer.as_mut() else {
             return;
         };
@@ -237,6 +237,7 @@ impl App {
         let mut c = v.camera();
         c.target = glam::DVec3::from(back(view.target)).as_vec3();
         c.dist = (view.distance / space.unit).max(1e-3) as f32;
+        c.fov = viewer::Camera::default().fov;
         (c.yaw, c.pitch, c.parallel) = (view.yaw, view.pitch, view.parallel);
         v.set_camera(c);
         let bounds = v.bounds();

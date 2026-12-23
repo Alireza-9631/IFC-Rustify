@@ -219,6 +219,14 @@ enum Cmd {
         #[arg(long, default_value_t = 1.0)]
         moved: f64,
     },
+    /// Check a file against rules in an IDS file (Information Delivery Specification).
+    Rules {
+        file: PathBuf,
+        ids: PathBuf,
+        /// Print every element that fails, not only the first ten of each rule.
+        #[arg(long)]
+        all: bool,
+    },
     /// Find elements that run into each other.
     Clash {
         /// One file, or two to check against each other.
@@ -861,6 +869,50 @@ fn run(cli: Cli) -> Result<(), String> {
                     let p = &m.products[p as usize];
                     println!("{}  {}  {}", p.guid, p.name, d.text());
                 }
+            }
+        }
+        Cmd::Rules { file, ids, all } => {
+            let m = open(&file)?;
+            let rules =
+                ifc_core::rules::read(&ids).map_err(|e| format!("{}: {e}", ids.display()))?;
+            let found = ifc_core::rules::check(&m, &rules.rules, &[], &|_| {})?;
+            let mut bad = 0;
+            for (r, o) in rules.rules.iter().zip(&found) {
+                if let Some(why) = &o.skipped {
+                    println!("-    {}: not checked, {why}", r.name);
+                    continue;
+                }
+                let failed = o.failed().len();
+                let state = if o.passed() { "OK  " } else { "FAIL" };
+                bad += !o.passed() as usize;
+                println!(
+                    "{state} {}: {} elements, {failed} fail",
+                    r.name,
+                    o.about.len()
+                );
+                if o.presence {
+                    let none = o.about.is_empty();
+                    println!(
+                        "       there must be {} elements",
+                        if none { "such" } else { "no such" }
+                    );
+                }
+                let show = if all { usize::MAX } else { 10 };
+                for (rec, need, why) in o.fails.iter().take(show) {
+                    println!(
+                        "       #{} {} | {} | {}",
+                        m.id(*rec),
+                        m.type_name(*rec),
+                        r.must[*need as usize].text(),
+                        o.reasons[*why as usize]
+                    );
+                }
+                if o.fails.len() > show {
+                    println!("       … and {} more", o.fails.len() - show);
+                }
+            }
+            if bad > 0 {
+                return Err(format!("{bad} of {} rules are not met", rules.rules.len()));
             }
         }
         Cmd::Clash {

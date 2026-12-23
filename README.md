@@ -121,9 +121,23 @@ The window has a simple order: **left** you find elements and choose what is sho
   ones against a class or another open file. Elements that only touch are never a clash, and parts
   of the same assembly are left out unless you ask for them. Click a clash to see the two in red and
   green; **Export…** saves the list with depths and places.
+- **Labels (L):** writes the name, tag, status or any other property on the elements, on one or two
+  lines. Only elements that can be seen get a label, and labels never cover each other: zoom in for
+  more. **Only selected** and **Once per assembly** keep it readable. They also go into a picture.
+- **Drawing…:** a section, a side view, or the view as it is turned, drawn with lines: what is hidden
+  is left out. Save it as **PDF** to scale (A4 to A0, with a title and a scale bar) or as **DXF** at
+  full size in millimetres, with layers for each class. It can carry the labels.
 - **Saved views (V)** keeps the camera, sections, colours, hidden and selected elements under a name, to
   go back to with a click. They are kept next to the model in `name.views.json`: pass it on with the
   model to share them.
+- **Notes (N):** turn the view, draw arrows, circles, boxes, lines and texts on it, and write what it is
+  about. A note has a status, comments and as many views as you like, and brings its view back:
+  camera, sections, hidden and selected elements. Notes are kept next to the model as
+  `<model>.notes.bcf`; **Save as BCF…** and **Open BCF…** exchange them with Trimble Connect,
+  BIMcollab, Solibri and others (reads BCF 2.0, 2.1 and 3.0, writes 2.1).
+- **Go on where you stopped:** when you open a model again, a line above the 3D view offers the last
+  view, sections, measurements, labels, selection, hidden elements and the other files that were
+  open. This is kept in the settings folder. Changes to the model are only kept by **Save as…**.
 - **Measure (M):** measures between points, lines and surfaces. What a click would take lights up
   under the cursor, with its name and its length, diameter or area; after the first click the distance is
   shown there too. **Automatic** takes the nearest corner, else a line, else the whole surface.
@@ -137,6 +151,8 @@ The window has a simple order: **left** you find elements and choose what is sho
   - **Angle** takes three points and gives the angle at the second.
   - Above the view: the last distance and its differences in X, Y and height. Esc cancels a started
     measurement. Cut surfaces of a section can be measured too.
+  **Coordinates** shows X, Y and Z of a point as in the file; **Copy coordinates** puts all of them
+  on the clipboard for Excel. **Horizontal** and **Vertical** measure only that part of a distance.
 - **Table (below the 3D view):** the elements that are shown, with Class, Name, Tag, Container and
   GlobalId. Click to select; Ctrl+click and Shift+click select several.
 - **Assemblies (A):** while it is on, a click selects the whole assembly, in 3D and in the table;
@@ -365,6 +381,10 @@ cargo test --release
 - [x] Splitting files; comparing versions; clash check; saved views
 - [x] Build sequences (IFC work schedules) with a time slider
 - [x] Selecting whole assemblies
+- [x] Labels in 3D; sections and side views as PDF and DXF
+- [x] Coordinates of points; horizontal and vertical distances
+- [x] Notes with drawings on the view, as BCF files
+- [x] Going on with the last work session
 - [x] Named groups (IFC groups), and the status of elements
 - [x] Everything to find elements in one panel, actions with a right-click, help, redo
 - [x] Faster drawing of huge models: what is off screen, cut away, hidden or smaller than a pixel

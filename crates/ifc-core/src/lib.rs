@@ -1,10 +1,12 @@
 //! ifc-core: open very large IFC files quickly, inspect them, edit them and save the result.
 
 pub mod assembly;
+pub mod bcf;
 pub mod clash;
 pub mod color;
 pub mod compare;
 pub mod csg;
+pub mod drawing;
 pub mod edit;
 pub mod geometry;
 pub mod groups;
@@ -15,6 +17,7 @@ pub mod position;
 pub mod props;
 pub mod quantity;
 pub mod query;
+pub mod rules;
 pub mod schedule;
 pub mod schema;
 pub mod section;
@@ -23,6 +26,7 @@ pub mod split;
 pub mod step;
 pub mod table;
 pub mod templates;
+pub mod xml;
 
 pub use edit::{plan, save_as, Edit, SavePlan};
 pub use model::{Model, Product, Prop, PropertySet, SpatialNode, NONE};

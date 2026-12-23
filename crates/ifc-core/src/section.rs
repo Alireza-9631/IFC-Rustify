@@ -512,34 +512,54 @@ pub(crate) fn split<T: Copy>(
 /// The visible edges of an element: where its surface bends by more than 25 degrees, or ends.
 /// The lines between the facets of a round surface are left out.
 pub fn edges(g: &Geometry, product: u32) -> Vec<Edge> {
+    let mut all = edges_seen(g, |p| p == product, None);
+    all.pop().map_or(Vec::new(), |e| e.1)
+}
+
+/// The same for all elements that satisfy `keep`. `view`: also the outlines of round surfaces, as
+/// they are seen along this direction.
+pub fn edges_seen(
+    g: &Geometry,
+    keep: impl Fn(u32) -> bool + Sync,
+    view: Option<DVec3>,
+) -> Vec<(u32, Vec<Edge>)> {
     let tol = tolerance(g) * 4.0;
+    by_product(g, keep)
+        .into_par_iter()
+        .map(|(p, parts)| (p, part_edges(g, &parts, tol, view)))
+        .collect()
+}
+
+fn part_edges(g: &Geometry, parts: &[Part], tol: f64, view: Option<DVec3>) -> Vec<Edge> {
     let key = |p: DVec3| (p / tol).round().as_i64vec3().to_array();
+    // Two surfaces that go on into each other, without one of them turning away from the viewer.
+    let smooth = |a: DVec3, b: DVec3| {
+        a.dot(b) > 0.906 && view.is_none_or(|v| (a.dot(v) > 1e-5) == (b.dot(v) > 1e-5))
+    };
     let mut ids: FxHashMap<[i64; 3], u32> = FxHashMap::default();
     let mut points: Vec<DVec3> = Vec::new();
     // Per edge: the direction the first triangle faces, whether the edge is smooth, and whether
     // it has only one triangle.
     let mut seen: FxHashMap<(u32, u32), (DVec3, bool, bool)> = FxHashMap::default();
-    for (_, parts) in by_product(g, |p| p == product) {
-        for part in parts {
-            triangles(g, part, |t| {
-                let Some(n) = (t[1] - t[0]).cross(t[2] - t[0]).try_normalize() else {
-                    return;
-                };
-                let k = t.map(|p| {
-                    *ids.entry(key(p)).or_insert_with(|| {
-                        points.push(p);
-                        points.len() as u32 - 1
-                    })
-                });
-                for (a, b) in [(k[0], k[1]), (k[1], k[2]), (k[2], k[0])] {
-                    if a != b {
-                        seen.entry((a.min(b), a.max(b)))
-                            .and_modify(|e| (e.1, e.2) = (e.0.dot(n) > 0.906, false))
-                            .or_insert((n, false, true));
-                    }
-                }
+    for part in parts {
+        triangles(g, *part, |t| {
+            let Some(n) = (t[1] - t[0]).cross(t[2] - t[0]).try_normalize() else {
+                return;
+            };
+            let k = t.map(|p| {
+                *ids.entry(key(p)).or_insert_with(|| {
+                    points.push(p);
+                    points.len() as u32 - 1
+                })
             });
-        }
+            for (a, b) in [(k[0], k[1]), (k[1], k[2]), (k[2], k[0])] {
+                if a != b {
+                    seen.entry((a.min(b), a.max(b)))
+                        .and_modify(|e| (e.1, e.2) = (smooth(e.0, n), false))
+                        .or_insert((n, false, true));
+                }
+            }
+        });
     }
     let open: Vec<((u32, u32), DVec3)> = seen
         .iter()
@@ -555,7 +575,7 @@ pub fn edges(g: &Geometry, product: u32) -> Vec<Edge> {
     for (e, n) in split(&points, open, tol * 2.0) {
         pieces
             .entry(e)
-            .and_modify(|p| p.1 = p.0.dot(n) > 0.906)
+            .and_modify(|p| p.1 = smooth(p.0, n))
             .or_insert((n, false));
     }
     out.extend(pieces.into_iter().filter(|(_, p)| !p.1).map(|(e, _)| e));
@@ -563,6 +583,19 @@ pub fn edges(g: &Geometry, product: u32) -> Vec<Edge> {
     out.into_iter()
         .map(|(a, b)| [a, b].map(|i| points[i as usize].to_array()))
         .collect()
+}
+
+/// All triangles of the elements that satisfy `keep`, element by element.
+pub(crate) fn each_triangle(
+    g: &Geometry,
+    keep: impl Fn(u32) -> bool + Sync,
+    f: impl Fn(u32, [DVec3; 3]) + Sync,
+) {
+    by_product(g, keep).into_par_iter().for_each(|(p, parts)| {
+        for part in parts {
+            triangles(g, part, |t| f(p, t));
+        }
+    });
 }
 
 /// The outline of a cut as edges.

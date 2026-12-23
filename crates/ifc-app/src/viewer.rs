@@ -579,6 +579,16 @@ impl Camera {
         self.target - self.dist * self.forward()
     }
 
+    /// Which way is up in the picture.
+    pub fn up(&self) -> [f64; 3] {
+        self.basis().1.as_dvec3().normalize().to_array()
+    }
+
+    /// The direction from the model to the eye.
+    pub fn towards_eye(&self) -> [f64; 3] {
+        (-self.forward()).as_dvec3().normalize().to_array()
+    }
+
     fn forward(&self) -> Vec3 {
         let (cp, sp) = (self.pitch.cos(), self.pitch.sin());
         -Vec3::new(cp * self.yaw.cos(), cp * self.yaw.sin(), sp)
@@ -742,6 +752,10 @@ impl Layer {
         }
     }
 
+    pub fn place(&self) -> DMat4 {
+        self.place
+    }
+
     fn planes(&self) -> impl Iterator<Item = Plane> + '_ {
         self.slots.iter().filter_map(|s| s.plane)
     }
@@ -807,6 +821,19 @@ pub enum Find {
     Centre,
     /// Three points: the angle at the second.
     Angle,
+    /// One point: its coordinates.
+    Place,
+}
+
+/// Which part of a distance counts.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Along {
+    #[default]
+    Straight,
+    /// Without the difference in height.
+    Horizontal,
+    /// Only the difference in height.
+    Vertical,
 }
 
 /// Something under the cursor to measure from or to, in the coordinates of the view.
@@ -853,6 +880,9 @@ pub struct Measure {
     pub distance: Distance,
     /// Where the angle between `a` and `b` is.
     corner: Option<[f64; 3]>,
+    pub along: Along,
+    /// Not a distance: the coordinates of a point in the file, in metres.
+    pub place: Option<[f64; 3]>,
 }
 
 impl Measure {
@@ -860,8 +890,43 @@ impl Measure {
         Measure {
             distance: measure::distance(&a.feature, &b.feature),
             corner: None,
+            along: Along::Straight,
+            place: None,
             a,
             b,
+        }
+    }
+
+    /// Only the horizontal or vertical part.
+    pub fn along(mut self, along: Along) -> Measure {
+        let d = &mut self.distance;
+        let sizes = matches!(
+            d.way,
+            Way::Area(_) | Way::Angle | Way::Diameter | Way::Radius
+        );
+        if along == Along::Straight || sizes {
+            return self;
+        }
+        let [a, b] = d.ends;
+        let to = match along {
+            Along::Vertical => [a[0], a[1], b[2]],
+            _ => [b[0], b[1], a[2]],
+        };
+        d.beside = [d.beside[0], Some(b)];
+        d.ends = [a, to];
+        d.angle = None;
+        d.way = Way::Direct;
+        self.along = along;
+        self
+    }
+
+    /// The coordinates of a point.
+    fn place(at: Target, space: Space) -> Measure {
+        let p = at.feature.at;
+        let world = [0, 1, 2].map(|k| (p[k] + space.origin[k]) * space.unit);
+        Measure {
+            place: Some(world),
+            ..Measure::new(at.clone(), at)
         }
     }
 
@@ -870,6 +935,8 @@ impl Measure {
         Measure {
             distance: measure::angle(a.feature.at, at, b.feature.at),
             corner: Some(at),
+            along: Along::Straight,
+            place: None,
             a,
             b,
         }
@@ -878,6 +945,14 @@ impl Measure {
     /// What was measured, in words.
     pub fn what(&self) -> String {
         let name = self.a.name.to_lowercase();
+        if self.place.is_some() {
+            return format!("Coordinates of the {name}");
+        }
+        match self.along {
+            Along::Straight => {}
+            Along::Horizontal => return "Horizontal distance".into(),
+            Along::Vertical => return "Difference in height".into(),
+        }
         match self.distance.way {
             Way::Length => format!("Length of the {name}"),
             Way::Diameter => format!("Diameter of the {name}"),
@@ -890,6 +965,9 @@ impl Measure {
 
     /// The result, without the angle that comes with a distance.
     pub fn result(&self, unit: f64) -> String {
+        if let Some([x, y, z]) = self.place {
+            return format!("X {x:.3}  Y {y:.3}  Z {z:.3} m");
+        }
         let length = length_text(self.distance.length() * unit);
         match self.distance.way {
             Way::Area(a) => area_text(a * unit * unit),
@@ -902,7 +980,7 @@ impl Measure {
 
     /// A distance has a direction; an area or angle has none.
     pub fn is_distance(&self) -> bool {
-        !matches!(self.distance.way, Way::Area(_) | Way::Angle)
+        self.place.is_none() && !matches!(self.distance.way, Way::Area(_) | Way::Angle)
     }
 
     fn label(&self, unit: f64) -> String {
@@ -910,6 +988,96 @@ impl Measure {
             Some(a) => format!("{}  ·  {}", self.result(unit), angle_text(a)),
             None => self.result(unit),
         }
+    }
+}
+
+/// A measurement as it is written in a session, in metres and in the coordinates of the file.
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct SavedMeasure {
+    names: [String; 2],
+    ends: [[f64; 3]; 2],
+    beside: [Option<[f64; 3]>; 2],
+    corner: Option<[f64; 3]>,
+    way: String,
+    area: f64,
+    angle: Option<f64>,
+    along: u8,
+    place: bool,
+}
+
+const WAYS: [(&str, Way); 7] = [
+    ("direct", Way::Direct),
+    ("length", Way::Length),
+    ("perpendicular", Way::Perpendicular),
+    ("shortest", Way::Shortest),
+    ("diameter", Way::Diameter),
+    ("radius", Way::Radius),
+    ("angle", Way::Angle),
+];
+
+const NAMES: [&str; 11] = [
+    "Corner",
+    "Middle",
+    "Point on line",
+    "Point on surface",
+    "Line",
+    "Round edge",
+    "Surface",
+    "Round surface",
+    "Centre",
+    "Axis",
+    "Point",
+];
+
+impl Measure {
+    pub fn save(&self, space: Space) -> SavedMeasure {
+        let out = |p: [f64; 3]| [0, 1, 2].map(|k| (p[k] + space.origin[k]) * space.unit);
+        let d = &self.distance;
+        let way = WAYS.iter().find(|w| w.1 == d.way);
+        SavedMeasure {
+            names: [self.a.name.into(), self.b.name.into()],
+            ends: d.ends.map(out),
+            beside: d.beside.map(|p| p.map(out)),
+            corner: self.corner.map(out),
+            way: way.map_or("area", |w| w.0).into(),
+            area: match d.way {
+                Way::Area(a) => a * space.unit * space.unit,
+                _ => 0.0,
+            },
+            angle: d.angle,
+            along: self.along as u8,
+            place: self.place.is_some(),
+        }
+    }
+
+    /// What was measured between is not known any more, only where.
+    pub fn restore(s: &SavedMeasure, space: Space) -> Measure {
+        let back = |p: [f64; 3]| [0, 1, 2].map(|k| p[k] / space.unit - space.origin[k]);
+        let target = |k: usize| Target {
+            name: NAMES
+                .into_iter()
+                .find(|n| *n == s.names[k])
+                .unwrap_or("Point"),
+            feature: Feature::point(back(s.ends[k])),
+            of: None,
+            text: s.names[k].clone(),
+        };
+        let mut m = Measure::new(target(0), target(1));
+        m.distance.ends = s.ends.map(back);
+        m.distance.beside = s.beside.map(|p| p.map(back));
+        m.distance.angle = s.angle;
+        let way = WAYS.iter().find(|w| w.0 == s.way);
+        let area = Way::Area(s.area / (space.unit * space.unit));
+        m.distance.way = way.map_or(area, |w| w.1);
+        m.corner = s.corner.map(back);
+        m.along = match s.along {
+            1 => Along::Horizontal,
+            2 => Along::Vertical,
+            _ => Along::Straight,
+        };
+        m.place = s.place.then_some(s.ends[0]);
+        m
     }
 }
 
@@ -1000,6 +1168,23 @@ struct Slot {
     cut: Option<CutBuffers>,
 }
 
+/// Something drawn by hand on the view. Places are from -1 to 1, right and up.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ink {
+    Line(Vec<[f32; 2]>),
+    Text([f32; 2], String),
+}
+
+const INK: egui::Color32 = egui::Color32::from_rgb(235, 40, 40);
+
+/// What to draw on a picture besides the model.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct With {
+    pub measures: bool,
+    pub labels: bool,
+    pub ink: bool,
+}
+
 /// Draws lines and texts on pictures.
 struct Over {
     ctx: egui::Context,
@@ -1024,6 +1209,14 @@ pub struct Viewer {
     pub measure_via: Option<Target>,
     pub measuring: bool,
     pub find: Find,
+    pub along: Along,
+    /// Texts on elements.
+    pub labels: Vec<super::labels::Label>,
+    pub label_size: f32,
+    /// Counts the pictures drawn.
+    drawings: u64,
+    /// Counts the changes of colours and visibility.
+    states: u64,
     /// What a click would take, and the distance to it.
     hover: Option<Target>,
     preview: Option<Measure>,
@@ -1068,6 +1261,11 @@ pub struct Viewer {
     drawn: std::cell::Cell<usize>,
     /// Left drag draws a selection box instead of orbiting.
     pub box_mode: bool,
+    /// The mouse draws, and does not turn the view.
+    pub frozen: bool,
+    pub ink: Vec<Ink>,
+    /// Lines of a note, in the model.
+    pub lines: Vec<[Vec3; 2]>,
     /// The place of the view in the last frame, for a menu.
     pub area: Option<egui::Response>,
     light_background: bool,
@@ -1233,6 +1431,11 @@ impl Viewer {
             points: 1.0,
             measuring: false,
             find: Find::Any,
+            along: Along::Straight,
+            labels: Vec::new(),
+            label_size: 12.0,
+            drawings: 0,
+            states: 0,
             hover: None,
             preview: None,
             hovered: None,
@@ -1265,6 +1468,9 @@ impl Viewer {
             drawn: Default::default(),
             box_mode: false,
             area: None,
+            frozen: false,
+            ink: Vec::new(),
+            lines: Vec::new(),
             light_background: false,
             drag_from: None,
             drag_mods: (false, false),
@@ -1571,7 +1777,7 @@ impl Viewer {
     /// What there is to measure to within `reach` pixels of a place in the picture.
     pub fn target_at(&self, at: [f32; 2], reach: f32, find: Find) -> Option<Target> {
         let find = match find {
-            Find::Angle => Find::Point,
+            Find::Angle | Find::Place => Find::Point,
             f => f,
         };
         let [w, h] = self.size()?.map(|x| x as f32);
@@ -1739,7 +1945,9 @@ impl Viewer {
         let from = self.measure_from.clone();
         self.preview = match (from, &self.measure_via, self.hover.clone()) {
             (Some(a), Some(via), Some(b)) => Some(Measure::angle(a, via, b)),
-            (Some(a), None, Some(b)) if self.find != Find::Angle => Some(Measure::new(a, b)),
+            (Some(a), None, Some(b)) if self.find != Find::Angle => {
+                Some(Measure::new(a, b).along(self.along))
+            }
             _ => None,
         };
     }
@@ -1748,6 +1956,10 @@ impl Viewer {
     pub fn measure_click(&mut self, at: [f32; 2], reach: f32) {
         self.update_hover(Some(at), reach);
         let Some(b) = self.hover.clone() else { return };
+        if self.find == Find::Place {
+            self.measures.push(Measure::place(b, self.space()));
+            return;
+        }
         let done = self.preview.take();
         if self.measure_from.is_none() {
             self.measure_from = Some(b);
@@ -1769,7 +1981,8 @@ impl Viewer {
 
     /// What the cursor looks for. Three points and two things do not mix.
     pub fn set_find(&mut self, find: Find) {
-        if (find == Find::Angle) != (self.find == Find::Angle) {
+        let other = |f: Find| (f == Find::Angle, f == Find::Place);
+        if other(find) != other(self.find) {
             self.cancel_measure();
         }
         self.find = find;
@@ -1803,20 +2016,11 @@ impl Viewer {
 
     /// The same in the coordinates of the file.
     fn touch(&self, layer: usize, product: u32, at: [f32; 2]) -> Option<Touch> {
-        let (l, size) = (&self.layers[layer], self.size()?);
-        let (right, up) = self.camera.basis();
-        let fwd = self.camera.forward();
-        let h = self.camera.height_at(1.0) * 0.5;
-        let w = h * size[0] as f32 / size[1] as f32;
-        let aside = right * (at[0] * w) + up * (at[1] * h);
-        let (from, dir) = if self.camera.parallel {
-            (self.camera.eye() + aside + fwd * self.camera.range().0, fwd)
-        } else {
-            (self.camera.eye(), fwd + aside)
-        };
+        let l = &self.layers[layer];
+        let (from, dir) = self.ray(at)?;
         // In the coordinates of the file.
-        let from = l.back.transform_point3(from.as_dvec3()).to_array();
-        let dir = l.back.transform_vector3(dir.as_dvec3());
+        let from = l.back.transform_point3(from).to_array();
+        let dir = l.back.transform_vector3(dir);
         let dir = dir.normalize().to_array();
         self.body(layer, product).hit(from, dir)
     }
@@ -2002,6 +2206,14 @@ impl Viewer {
             let d = &m.distance;
             // Where the text goes.
             let mut middle = ends(d.ends).map(|[p, q]| p + (q - p) * 0.5);
+            if m.place.is_some() {
+                dots(&d.ends[..1], color);
+                if let Some(at) = spot(d.ends[0]).filter(|_| named) {
+                    let at = at + egui::vec2(10.0, -10.0);
+                    label(at, egui::Align2::LEFT_BOTTOM, m.result(unit));
+                }
+                return;
+            }
             if let Some(c) = m.corner {
                 let at = DVec3::from(c);
                 let [a, b] = d.ends.map(|e| DVec3::from(e) - at);
@@ -2040,7 +2252,7 @@ impl Viewer {
         };
         // What the last one was measured between, until the next one starts.
         if let (Some(m), None, true) = (self.measures.last(), &self.measure_from, live) {
-            if m.corner.is_none() && !matches!(m.distance.way, Way::Area(_)) {
+            if m.corner.is_none() && m.place.is_none() && !matches!(m.distance.way, Way::Area(_)) {
                 show(&m.a.feature, pink.gamma_multiply(0.35));
                 show(&m.b.feature, pink.gamma_multiply(0.35));
             }
@@ -2088,6 +2300,10 @@ impl Viewer {
                         };
                         format!("{}\n{what}  {}", t.text, m.label(unit))
                     }
+                    None if self.find == Find::Place => {
+                        let place = Measure::place(t.clone(), self.space());
+                        format!("{}\n{}", t.text, place.result(unit))
+                    }
                     None => t.text.clone(),
                 };
                 label(at + egui::vec2(dx, 18.0), side, text);
@@ -2095,8 +2311,220 @@ impl Viewer {
         }
     }
 
+    /// Draws the labels; those that would cover others are left out.
+    fn draw_labels(&self, painter: &egui::Painter, rect: egui::Rect) {
+        let vp = self.camera.view_proj(rect.width() / rect.height());
+        let near = self.camera.near();
+        let (mut taken, mut grid) = (Vec::new(), HashMap::new());
+        let font = egui::FontId::proportional(self.label_size);
+        let black = egui::Color32::BLACK;
+        for l in &self.labels {
+            let q = vp * l.at.extend(1.0);
+            if q.w <= near {
+                continue;
+            }
+            let at = egui::pos2(
+                rect.min.x + (q.x / q.w + 1.0) * 0.5 * rect.width(),
+                rect.min.y + (1.0 - q.y / q.w) * 0.5 * rect.height(),
+            );
+            if !rect.expand(100.0).contains(at) {
+                continue;
+            }
+            let job = egui::text::LayoutJob {
+                halign: egui::Align::Center,
+                ..egui::text::LayoutJob::simple(l.text.clone(), font.clone(), black, 260.0)
+            };
+            let text = painter.layout_job(job);
+            let r = egui::Rect::from_center_size(at, text.size() + egui::vec2(6.0, 2.0));
+            if !super::labels::place(&mut taken, &mut grid, r) {
+                continue;
+            }
+            let fill = match l.selected {
+                true => egui::Color32::from_rgba_unmultiplied(170, 215, 255, 240),
+                false => egui::Color32::from_white_alpha(225),
+            };
+            let line = egui::Stroke::new(0.7, egui::Color32::from_gray(90));
+            painter.rect(r, 3.0, fill, line, egui::StrokeKind::Inside);
+            painter.galley(egui::pos2(at.x, r.min.y + 1.0), text, black);
+        }
+    }
+
+    pub fn states(&self) -> u64 {
+        self.states
+    }
+
+    pub fn drawings(&self) -> u64 {
+        self.drawings
+    }
+
+    /// Has the view not moved for a moment? Else looks again later.
+    pub fn resting(&self, ctx: &egui::Context) -> bool {
+        let left = 0.15 - (ctx.input(|i| i.time) - self.moved);
+        if left > 0.0 || self.coarse || self.turning.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left.max(0.02)));
+            return false;
+        }
+        true
+    }
+
+    /// The elements that can be seen: a place in the middle of what is visible of each, and how
+    /// many pixels that is.
+    pub fn visible_places(&self) -> Vec<(Elem, Vec3, usize)> {
+        let Some([w, h]) = self.size() else {
+            return Vec::new();
+        };
+        let Some(pixels) = self.pick_pixels(0, 0, w, h) else {
+            return Vec::new();
+        };
+        // Every other pixel is enough.
+        let step = if w * h > 600_000 { 2 } else { 1 };
+        let places = || {
+            let rows = (0..h).step_by(step);
+            rows.flat_map(move |y| (0..w).step_by(step).map(move |x| (x, y)))
+        };
+        let id = |(x, y): (u32, u32)| pixels[(y * w + x) as usize];
+        #[derive(Default, Clone, Copy)]
+        struct Seen {
+            n: u32,
+            sum: [u64; 2],
+            best: f32,
+            at: [u32; 2],
+        }
+        let mut seen: HashMap<u32, Seen> = HashMap::new();
+        for p in places() {
+            let k = id(p);
+            if k != 0 {
+                let s = seen.entry(k).or_default();
+                s.n += 1;
+                s.sum[0] += p.0 as u64;
+                s.sum[1] += p.1 as u64;
+                s.best = f32::MAX;
+            }
+        }
+        seen.retain(|_, s| s.n >= 12);
+        // The visible pixel nearest to the middle: the middle itself can be in a hole.
+        for p in places() {
+            if let Some(s) = seen.get_mut(&id(p)) {
+                let mid = s.sum.map(|x| x as f32 / s.n as f32);
+                let d = (p.0 as f32 - mid[0]).hypot(p.1 as f32 - mid[1]);
+                if d < s.best {
+                    (s.best, s.at) = (d, [p.0, p.1]);
+                }
+            }
+        }
+        let forward = self.camera.forward().as_dvec3();
+        let out = seen.into_iter().filter_map(|(id, s)| {
+            let (layer, product) = self.element(id - 1)?;
+            let l = &self.layers[layer];
+            let b = l.placed(*l.scene.product_bounds.get(product as usize)?);
+            let mid = Vec3::from_slice(&b[..3]).midpoint(Vec3::from_slice(&b[3..]));
+            let at = [
+                (s.at[0] as f32 + 0.5) / w as f32 * 2.0 - 1.0,
+                1.0 - (s.at[1] as f32 + 0.5) / h as f32 * 2.0,
+            ];
+            let (from, dir) = self.ray(at)?;
+            // Never behind the eye: that can be the middle of something large.
+            let ahead = from + dir * (self.camera.near() as f64 * 2.0);
+            let mid = mid.as_dvec3();
+            let mid = if (mid - ahead).dot(forward) > 0.0 {
+                mid
+            } else {
+                ahead
+            };
+            let at = super::labels::on_ray(from, dir, forward, mid);
+            let pixels = s.n as usize * step * step;
+            Some(((l.key, product), at.as_vec3(), pixels))
+        });
+        out.collect()
+    }
+
+    /// What was drawn by hand, and the lines of a note.
+    fn draw_ink(&self, painter: &egui::Painter, rect: egui::Rect) {
+        let at = |p: [f32; 2]| {
+            egui::pos2(
+                rect.min.x + (p[0] + 1.0) * 0.5 * rect.width(),
+                rect.min.y + (1.0 - p[1]) * 0.5 * rect.height(),
+            )
+        };
+        // White around it, to be seen on every colour.
+        let line = |points: Vec<egui::Pos2>| {
+            for (w, c) in [(5.5, egui::Color32::WHITE), (3.0, INK)] {
+                let stroke = egui::Stroke::new(w, c);
+                painter.add(egui::Shape::line(points.clone(), stroke));
+            }
+        };
+        for i in &self.ink {
+            match i {
+                Ink::Line(l) => line(l.iter().map(|p| at(*p)).collect()),
+                Ink::Text(p, text) => {
+                    let font = egui::FontId::proportional(20.0);
+                    let g = painter.layout_no_wrap(text.clone(), font, INK);
+                    let r = egui::Align2::LEFT_CENTER.anchor_size(at(*p), g.size());
+                    painter.rect_filled(r.expand(4.0), 3.0, egui::Color32::WHITE);
+                    painter.galley(r.min, g, INK);
+                }
+            }
+        }
+        let Some(vp) = self.view_proj() else { return };
+        let near = self.camera.near();
+        for [a, b] in &self.lines {
+            let (da, db) = (self.camera.depth(*a) - near, self.camera.depth(*b) - near);
+            if !self.camera.parallel && da.max(db) <= 0.0 {
+                continue;
+            }
+            let cut = |a: Vec3, b: Vec3, da: f32, db: f32| match da > 0.0 || self.camera.parallel {
+                true => a,
+                false => a.lerp(b, (da / (da - db)).min(1.0) + 1e-3),
+            };
+            let ends = [cut(*a, *b, da, db), cut(*b, *a, db, da)].map(|p| {
+                let q = vp * p.extend(1.0);
+                at([q.x / q.w, q.y / q.w])
+            });
+            line(ends.to_vec());
+        }
+    }
+
+    /// Just in front of what is seen, for drawings that should be next to it.
+    pub fn drawing_depth(&self) -> f64 {
+        let all = self.visible_places();
+        let depths = all.iter().map(|x| self.camera.depth(x.1));
+        let nearest = depths.filter(|d| *d > 0.0).fold(f32::INFINITY, f32::min);
+        match nearest.is_finite() {
+            true => nearest as f64 * 0.98,
+            false => self.camera.dist as f64,
+        }
+    }
+
+    /// The point at a place in the picture, this far from the eye along the view.
+    pub fn at_depth(&self, at: [f32; 2], depth: f64) -> Option<DVec3> {
+        let (from, dir) = self.ray(at)?;
+        let start = self.camera.depth(from.as_vec3()) as f64;
+        Some(from + dir * (depth - start))
+    }
+
+    /// The ray through a place in the picture: where it starts, and its direction.
+    fn ray(&self, at: [f32; 2]) -> Option<(DVec3, DVec3)> {
+        let size = self.size()?;
+        let (right, up) = self.camera.basis();
+        let fwd = self.camera.forward();
+        let h = self.camera.height_at(1.0) * 0.5;
+        let w = h * size[0] as f32 / size[1] as f32;
+        let aside = right * (at[0] * w) + up * (at[1] * h);
+        let (from, dir) = if self.camera.parallel {
+            let start = self.camera.eye() + aside + fwd * self.camera.range().0;
+            (start, fwd)
+        } else {
+            (self.camera.eye(), fwd + aside)
+        };
+        Some((from.as_dvec3(), dir.as_dvec3()))
+    }
+
     pub fn clear(&mut self) {
         self.layers.clear();
+        self.lines.clear();
+        self.ink.clear();
+        self.frozen = false;
+        self.labels.clear();
         self.space = None;
         self.planes = Default::default();
         self.turning = None;
@@ -2107,6 +2535,7 @@ impl Viewer {
 
     /// Per-product colour and flags (see [`HIDDEN`], [`SELECTED`], [`FADED`]).
     pub fn set_state(&mut self, key: u64, state: &[u32]) {
+        self.states += 1;
         let Some(l) = self.layers.iter_mut().find(|l| l.key == key) else {
             return;
         };
@@ -2452,8 +2881,8 @@ impl Viewer {
 
     /// The view as a picture of any size: red, green and blue of each pixel, row by row. Drawn in
     /// tiles, so large ones need little memory on the graphics card.
-    pub fn picture(&self, size: [u32; 2], white: bool, measures: bool) -> Result<Vec<u8>, String> {
-        let mut over = measures.then(|| Over::new(&self.device));
+    pub fn picture(&self, size: [u32; 2], white: bool, with: With) -> Result<Vec<u8>, String> {
+        let mut over = (with != With::default()).then(|| Over::new(&self.device));
         const TILE: u32 = 2048;
         let margin = if self.quality {
             post::margin(size[1])
@@ -2474,7 +2903,7 @@ impl Viewer {
                 };
                 self.render_to(&f, size, start, white, self.full_detail);
                 if let Some(o) = &mut over {
-                    self.draw_over(o, &f, size, start);
+                    self.draw_over(o, &f, size, start, with);
                 }
                 let from = [x - start[0], y - start[1]];
                 let part = [inner.min(w - x), inner.min(h - y)];
@@ -2495,7 +2924,14 @@ impl Viewer {
     }
 
     /// Draws the measurements on the part of a picture of size `full` that starts at `start`.
-    fn draw_over(&self, over: &mut Over, f: &post::Frame, full: [u32; 2], start: [u32; 2]) {
+    fn draw_over(
+        &self,
+        over: &mut Over,
+        f: &post::Frame,
+        full: [u32; 2],
+        start: [u32; 2],
+        with: With,
+    ) {
         // Lines and texts as large as on the screen, compared to the model.
         let width = self.size().map_or(full[0], |s| s[0]);
         let points = self.points * full[0] as f32 / width as f32;
@@ -2511,7 +2947,15 @@ impl Viewer {
         let out = over.ctx.run_ui(input, |ui| {
             let layer = egui::LayerId::background();
             let painter = egui::Painter::new(ui.ctx().clone(), layer, rect);
-            self.draw_measures(&painter, view, false);
+            if with.labels {
+                self.draw_labels(&painter, view);
+            }
+            if with.measures {
+                self.draw_measures(&painter, view, false);
+            }
+            if with.ink {
+                self.draw_ink(&painter, view);
+            }
         });
         let r = &mut over.renderer;
         for (id, images) in &out.textures_delta.set {
@@ -2707,6 +3151,16 @@ impl Viewer {
         self.ensure_target(size);
         let before = self.camera;
         let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+        self.area = Some(resp.clone());
+        // Without a response to the mouse nothing below moves.
+        let resp = match self.frozen {
+            true => ui.interact(
+                egui::Rect::NOTHING,
+                ui.scope_id().with("still"),
+                egui::Sense::hover(),
+            ),
+            false => resp,
+        };
 
         // Camera input.
         let delta = resp.drag_delta();
@@ -2838,8 +3292,6 @@ impl Viewer {
                 event = Some(ViewEvent::Menu { product });
             }
         }
-        self.area = Some(resp.clone());
-
         let cube = self.view_cube(ui, rect);
         self.turn(ui.ctx());
         self.update_cuts(ui.ctx());
@@ -2851,6 +3303,7 @@ impl Viewer {
                 self.moved = now;
             }
             self.render(moving);
+            self.drawings += 1;
             self.dirty = false;
         }
         if self.coarse {
@@ -2890,6 +3343,13 @@ impl Viewer {
             ring(6.0, 3.5, egui::Color32::WHITE);
             ring(6.0, 1.5, egui::Color32::BLACK);
         }
+        self.points = ppp;
+        if !self.labels.is_empty() {
+            self.draw_labels(&ui.painter().with_clip_rect(rect), rect);
+        }
+        if !self.lines.is_empty() || !self.ink.is_empty() {
+            self.draw_ink(&ui.painter().with_clip_rect(rect), rect);
+        }
         if self.measuring {
             // Corners and lines within 12 points of the cursor attract it.
             let turned = self.camera != before;
@@ -2904,7 +3364,6 @@ impl Viewer {
                 self.hovered = None;
             }
             self.update_hover(at, REACH * ppp);
-            self.points = ui.ctx().pixels_per_point();
             self.draw_measures(&ui.painter().with_clip_rect(rect), rect, true);
         } else {
             self.update_hover(None, 0.0);
@@ -3100,6 +3559,31 @@ mod tests {
         );
         assert_eq!(m.transform_point3(DVec3::Y).to_array(), [0.0, 0.0, 1.0]);
         assert_eq!(m.transform_point3(DVec3::X).to_array(), [0.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn measurements_are_kept() {
+        let space = Space {
+            unit: 0.001,
+            origin: [1000.0, 0.0, 500.0],
+        };
+        let t = |p| Target::new("Corner", Feature::point(p), None, 1.0);
+        let m = Measure::new(t([0.0, 0.0, 0.0]), t([30.0, 40.0, 7.0]));
+        let same = |m: &Measure| {
+            let r = Measure::restore(&m.save(space), space);
+            assert_eq!(r.what(), m.what());
+            assert_eq!(r.result(0.001), m.result(0.001));
+        };
+        same(&m);
+        let h = m.clone().along(Along::Horizontal);
+        assert_eq!(h.result(0.001), "50 mm");
+        same(&h);
+        let v = m.along(Along::Vertical);
+        assert_eq!(v.result(0.001), "7 mm");
+        same(&v);
+        let p = Measure::place(t([2.0, 0.0, 0.0]), space);
+        assert_eq!(p.result(0.001), "X 1.002  Y 0.000  Z 0.500 m");
+        same(&p);
     }
 
     #[test]
@@ -3302,7 +3786,11 @@ mod tests {
                 v.full_detail = detail;
                 v.render(false);
                 let all = v.pick_pixels(0, 0, size[0], size[1]).unwrap();
-                results.push((v.picture(size, false, false).unwrap(), all, v.drawn.get()));
+                results.push((
+                    v.picture(size, false, With::default()).unwrap(),
+                    all,
+                    v.drawn.get(),
+                ));
             }
             let (all, some) = (&results[0], &results[1]);
             let other = all.0.iter().zip(&some.0).filter(|(a, b)| a != b).count();
