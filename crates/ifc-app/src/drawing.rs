@@ -2,6 +2,7 @@
 
 use super::*;
 use glam::{DVec2, DVec3};
+use ifc_core::dims::{self, Dim};
 use ifc_core::drawing::{self, Drawing, Options, Paper, Plane, Sheet, Source, PAPERS, SCALES};
 
 /// What the drawing looks at.
@@ -44,6 +45,11 @@ pub struct Dialog {
     /// How far behind the cut, in metres; None: everything.
     depth: Option<f64>,
     labels: bool,
+    /// Measurements as dimensions.
+    measures: bool,
+    /// Those that can be drawn, and how many can not.
+    dims: Vec<Dim>,
+    beside: usize,
     fill: bool,
     paper: Paper,
     /// None: the best one for the paper.
@@ -67,6 +73,9 @@ impl App {
             behind: true,
             depth: None,
             labels: self.labels.on,
+            measures: true,
+            dims: Vec::new(),
+            beside: 0,
             fill: true,
             paper: PAPERS[1],
             scale: None,
@@ -231,6 +240,7 @@ impl App {
         if d.labels {
             self.load_labels();
         }
+        self.update_dims(&mut d);
         let asked = self.asked(&d);
         if let From::Section(k) = d.from {
             // Its plane was switched off.
@@ -279,6 +289,22 @@ impl App {
         }
         if let Some(pdf) = save {
             self.tools.want = Some(tools::Want::SaveDrawing(pdf));
+        }
+    }
+
+    /// The measurements as dimensions on the drawing that is shown.
+    fn update_dims(&self, d: &mut Dialog) {
+        d.dims.clear();
+        d.beside = 0;
+        let (Some(v), Some((a, _)), true) = (&self.viewer, &d.done, d.measures) else {
+            return;
+        };
+        let (right, up) = drawing::axes(DVec3::from(a.normal).normalize());
+        for m in &v.measures {
+            match m.on_drawing(v.space(), right, up) {
+                Some(x) => d.dims.push(x),
+                None => d.beside += 1,
+            }
         }
     }
 
@@ -340,6 +366,21 @@ impl App {
                 d.labels = true;
             }
         });
+        let measured = self.viewer.as_ref().map_or(0, |v| v.measures.len());
+        if measured == 0 {
+            ui.weak("For dimensions: click Measure above the 3D view and measure them.");
+        } else {
+            ui.checkbox(&mut d.measures, format!("My measurements ({measured})"))
+                .on_hover_text("As dimensions, in millimetres");
+            if d.beside > 0 {
+                let c = ui.visuals().warn_fg_color;
+                let text = format!("{} not shown: not straight in this view.", d.beside);
+                ui.colored_label(c, text).on_hover_text(
+                    "They also go towards you or away from you, so they would look too short. \
+                     Measure them again with Horizontal or Vertical, or choose another view.",
+                );
+            }
+        }
         ui.add_space(6.0);
         ui.strong("Paper (PDF)");
         ui.horizontal_wrapped(|ui| {
@@ -347,8 +388,7 @@ impl App {
                 ui.selectable_value(&mut d.paper, p, p.name);
             }
         });
-        let size = d.size();
-        let best = size.map(|s| d.paper.best_scale(s));
+        let best = d.best_scale();
         let text = |s: u32| format!("1:{s}");
         ui.horizontal(|ui| {
             ui.label("Scale");
@@ -362,7 +402,7 @@ impl App {
                     }
                 });
         });
-        if let (Some(size), Some(s)) = (size, d.scale) {
+        if let Some((size, s)) = d.scale.and_then(|s| Some((d.size(s)?, s))) {
             if !d.paper.fits(size, s) {
                 let c = ui.visuals().warn_fg_color;
                 ui.colored_label(c, "Too large for this paper: the sides are cut off.");
@@ -407,8 +447,12 @@ impl App {
         }
         let scale = d.used_scale();
         let title = format!("{} - {what}", tools::stem(m));
-        let note = ifc_core::schedule::date_text(sequence::today());
+        let mut note = ifc_core::schedule::date_text(sequence::today());
+        if !d.dims.is_empty() {
+            note += "  -  Dimensions in millimetres";
+        }
         let (drawing, paper, letters) = (drawing.clone(), d.paper, d.letters);
+        let dims = d.dims.clone();
         let fill = d.fill;
         self.work(
             "Writing the drawing",
@@ -416,6 +460,7 @@ impl App {
                 let data = match pdf {
                     true => drawing::pdf(
                         &drawing,
+                        &dims,
                         &Sheet {
                             paper,
                             scale,
@@ -425,7 +470,7 @@ impl App {
                             fill,
                         },
                     ),
-                    false => drawing::dxf(&drawing, letters * scale as f64, fill),
+                    false => drawing::dxf(&drawing, &dims, letters * scale as f64, fill),
                 };
                 drawing::write(&path, &data).map(|_| format!("Drawing saved: {}", path.display()))
             },
@@ -443,14 +488,31 @@ impl App {
 }
 
 impl Dialog {
-    fn size(&self) -> Option<DVec2> {
-        let [lo, hi] = self.done.as_ref()?.1.bounds()?;
+    /// Height of the letters in metres of the drawing.
+    fn height(&self, scale: u32) -> f64 {
+        self.letters / 1000.0 * scale as f64
+    }
+
+    fn size(&self, scale: u32) -> Option<DVec2> {
+        let drawing = &self.done.as_ref()?.1;
+        let [lo, hi] = drawing::extent(drawing, &self.dims, self.height(scale))?;
         Some(hi - lo)
     }
 
+    /// None: there is nothing to draw.
+    fn best_scale(&self) -> Option<u32> {
+        // (The lines are many: look at them only once.)
+        let [lo, hi] = self.done.as_ref()?.1.bounds()?;
+        let size = |s: u32| {
+            let shapes = dims::place(&self.dims, (lo + hi) * 0.5, self.height(s));
+            let [a, b] = shapes.bounds(self.height(s)).unwrap_or([lo, hi]);
+            hi.max(b) - lo.min(a)
+        };
+        Some(self.paper.best_scale(size))
+    }
+
     fn used_scale(&self) -> u32 {
-        let best = || self.size().map(|s| self.paper.best_scale(s));
-        self.scale.or_else(best).unwrap_or(100)
+        self.scale.or_else(|| self.best_scale()).unwrap_or(100)
     }
 }
 
@@ -494,6 +556,10 @@ fn preview(ui: &mut egui::Ui, d: &Dialog, high: f32) {
         return;
     };
     let scale = d.used_scale();
+    let height = d.height(scale);
+    let shapes = dims::place(&d.dims, (lo + hi) * 0.5, height);
+    let [low, high] = shapes.bounds(height).unwrap_or([lo, hi]);
+    let (lo, hi) = (lo.min(low), hi.max(high));
     // Points per metre of the model.
     let f = 1000.0 / scale as f64 * k as f64;
     let middle = r.center() - egui::vec2(0.0, 7.0 * k);
@@ -522,13 +588,31 @@ fn preview(ui: &mut egui::Ui, d: &Dialog, high: f32) {
         };
         p2.line_segment(l.ends.map(at), pen);
     }
+    let pen = egui::Stroke::new(0.8, egui::Color32::BLACK);
+    for l in &shapes.lines {
+        p2.line_segment(l.map(at), pen);
+    }
     let size = d.letters as f32 * k;
     if size > 2.0 {
         // In half points: not new letters for every small change of the window.
         let font = egui::FontId::proportional((size * 2.4).round() / 2.0);
-        for t in drawing.placed_texts(d.letters / 1000.0 * scale as f64) {
+        for t in drawing.placed_texts(height) {
             let c = egui::Align2::CENTER_CENTER;
             p2.text(at(t.at), c, &t.text, font.clone(), egui::Color32::BLACK);
+        }
+        for t in &shapes.texts {
+            let g = p2.layout_no_wrap(t.text.clone(), font.clone(), egui::Color32::BLACK);
+            let back = t.corners(height).map(at).to_vec();
+            p2.add(egui::Shape::convex_polygon(
+                back,
+                egui::Color32::WHITE,
+                egui::Stroke::NONE,
+            ));
+            let turn = -t.turn as f32;
+            // It turns around its corner.
+            let corner = at(t.at) - egui::emath::Rot2::from_angle(turn) * (g.size() * 0.5);
+            let shape = egui::epaint::TextShape::new(corner, g, egui::Color32::BLACK);
+            p2.add(shape.with_angle(turn));
         }
     }
     let font = egui::FontId::proportional(11.0);
@@ -637,6 +721,12 @@ mod tests {
                 behind: true,
                 depth: None,
                 labels: false,
+                measures: true,
+                dims: vec![Dim::Distance {
+                    ends: [DVec2::ZERO, DVec2::new(9.0, 0.0)],
+                    text: "9000".into(),
+                }],
+                beside: 0,
                 fill: true,
                 paper,
                 scale: None,

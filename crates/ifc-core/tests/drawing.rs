@@ -1,6 +1,7 @@
 //! Drawings of sections.
 use glam::{DMat4, DVec2, DVec3};
-use ifc_core::drawing::{draw, dxf, pdf, Drawing, Options, Plane, Sheet, Source, PAPERS};
+use ifc_core::dims::Dim;
+use ifc_core::drawing::{draw, dxf, extent, pdf, Drawing, Options, Plane, Sheet, Source, PAPERS};
 use ifc_core::geometry::{Geometry, MeshF};
 
 /// A closed box, facing outwards.
@@ -163,7 +164,7 @@ fn files() {
     let d = drawn(&g, DVec3::Z, 1.0, Some(10.0), &[]);
     let a4 = PAPERS[0];
     let size = DVec2::new(4.0, 2.0);
-    assert_eq!(a4.best_scale(size), 20);
+    assert_eq!(a4.best_scale(|_| size), 20);
     let sheet = Sheet {
         paper: a4,
         scale: 20,
@@ -172,11 +173,35 @@ fn files() {
         letters: 2.5,
         fill: true,
     };
-    let p = pdf(&d, &sheet);
+    let p = pdf(&d, &[], &sheet);
     assert!(p.starts_with(b"%PDF-1.4") && p.ends_with(b"%%EOF\n"));
-    let x = String::from_utf8(dxf(&d, 100.0, true)).unwrap();
+    let x = String::from_utf8(dxf(&d, &[], 100.0, true)).unwrap();
     assert_eq!(x.matches("\r\nLINE\r\n").count(), d.lines.len());
     assert!(x.contains("CUT_KIND_0") && x.contains("4000.0000"));
+}
+
+#[test]
+fn dimensions_take_room_and_are_written() {
+    let g = model(vec![block([0., 0., 0.], [4., 2., 3.])]);
+    let d = drawn(&g, DVec3::Z, 1.0, Some(10.0), &[]);
+    let dims = [Dim::Distance {
+        ends: [DVec2::new(0.0, 0.0), DVec2::new(4.0, 0.0)],
+        text: "4000".into(),
+    }];
+    let size = |s: u32| {
+        let [lo, hi] = extent(&d, &dims, 2.5e-3 * s as f64).unwrap();
+        hi - lo
+    };
+    // On 1:20 the letters are 50 mm high: the line is 200 mm below the block.
+    assert!((size(20).y - 2.2).abs() < 0.05, "{}", size(20));
+    // Not all of it fits in 1:10 any more, but it does in 1:20.
+    assert_eq!(PAPERS[0].best_scale(size), 20);
+    let x = String::from_utf8(dxf(&d, &dims, 50.0, true)).unwrap();
+    assert!(
+        x.contains("DIMENSIONS\r\n10\r\n2000.0000\r\n20\r\n-162.5000"),
+        "{x}"
+    );
+    assert!(x.contains("\r\n4000\r\n"));
 }
 
 /// Empty or nothing in reach: no crash.
@@ -185,5 +210,5 @@ fn nothing() {
     let g = model(vec![block([0., 0., 0.], [4., 2., 3.])]);
     let d = drawn(&g, DVec3::Z, -5.0, Some(10.0), &[]);
     assert!(d.lines.is_empty() && d.bounds().is_none());
-    assert!(!dxf(&d, 1.0, false).is_empty());
+    assert!(!dxf(&d, &[], 1.0, false).is_empty());
 }

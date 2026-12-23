@@ -109,7 +109,8 @@ const TASKS: &[(&str, &str)] = &[
     (
         "Make a drawing for paper or AutoCAD",
         "Click Drawing… above the 3D view. With Section switched on you can choose a cut, else a \
-         side of the model. Save it as PDF (to scale) or DXF (full size in millimetres).",
+         side of the model. Save it as PDF (to scale) or DXF (full size in millimetres). What you \
+         measured with Measure is drawn as dimensions.",
     ),
     (
         "Write the name, tag or status on the elements",

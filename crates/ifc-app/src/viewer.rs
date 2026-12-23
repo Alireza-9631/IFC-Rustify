@@ -982,6 +982,47 @@ impl Measure {
         }
     }
 
+    /// As a dimension on a drawing with these axes. None when it does not lie in the drawing: its
+    /// line would be shorter than the number says.
+    pub fn on_drawing(&self, space: Space, right: DVec3, up: DVec3) -> Option<ifc_core::dims::Dim> {
+        use ifc_core::dims::Dim;
+        let out = |p: [f64; 3]| (DVec3::from(p) + DVec3::from(space.origin)) * space.unit;
+        let on = |p: [f64; 3]| glam::DVec2::new(out(p).dot(right), out(p).dot(up));
+        let mm = |metres: f64| {
+            let t = format!("{:.1}", metres * 1000.0);
+            t.trim_end_matches('0').trim_end_matches('.').to_string()
+        };
+        let ends = self.distance.ends.map(on);
+        if self.place.is_some() || matches!(self.distance.way, Way::Area(_)) {
+            let at = ends[0];
+            let text = self.result(space.unit);
+            return Some(Dim::Note { at, text });
+        }
+        if self.distance.way == Way::Angle {
+            let (corner, angle) = (on(self.corner?), self.distance.angle?);
+            let [a, b] = ends.map(|e| e - corner);
+            let flat = (a.angle_to(b).abs().to_degrees() - angle).abs() < 0.05;
+            let text = angle_text(angle);
+            return flat.then_some(Dim::Angle { corner, ends, text });
+        }
+        let real = self.distance.length() * space.unit;
+        if (ends[0].distance(ends[1]) - real).abs() > (real * 1e-3).min(5e-4) {
+            return None;
+        }
+        Some(match self.distance.way {
+            Way::Diameter | Way::Radius => {
+                let radius = self.distance.way == Way::Radius;
+                let sign = if radius { "R" } else { "Ø" };
+                let text = format!("{sign} {}", mm(real));
+                Dim::Round { ends, radius, text }
+            }
+            _ => Dim::Distance {
+                ends,
+                text: mm(real),
+            },
+        })
+    }
+
     /// A distance has a direction; an area or angle has none.
     pub fn is_distance(&self) -> bool {
         self.place.is_none() && !matches!(self.distance.way, Way::Area(_) | Way::Angle)
@@ -3936,6 +3977,37 @@ mod tests {
         let p = Measure::place(t([2.0, 0.0, 0.0]), space);
         assert_eq!(p.result(0.001), "X 1.002  Y 0.000  Z 0.500 m");
         same(&p);
+    }
+
+    #[test]
+    fn measurements_on_a_drawing() {
+        use ifc_core::dims::Dim;
+        let space = Space {
+            origin: [1000.0, 0.0, 0.0],
+            unit: 0.001,
+        };
+        let t = |p: [f64; 3]| Target {
+            name: "Corner",
+            feature: Feature::point(p),
+            of: None,
+            text: String::new(),
+        };
+        let m = Measure::new(t([0.0, 0.0, 0.0]), t([3000.0, 4000.0, 0.5]));
+        // From above.
+        let Some(Dim::Distance { ends, text }) = m.on_drawing(space, DVec3::X, DVec3::Y) else {
+            panic!()
+        };
+        assert_eq!(text, "5000");
+        assert!(ends[0].distance(glam::DVec2::new(1.0, 0.0)) < 1e-9);
+        assert!(ends[1].distance(glam::DVec2::new(4.0, 4.0)) < 1e-9);
+        // From the front it would be 3 m long.
+        assert_eq!(m.on_drawing(space, DVec3::X, DVec3::Z), None);
+        // Only the horizontal part of a slope.
+        let slope = || Measure::new(t([0.0, 0.0, 0.0]), t([3000.0, 0.0, 2000.0]));
+        assert_eq!(slope().on_drawing(space, DVec3::X, DVec3::Y), None);
+        let flat = slope().along(Along::Horizontal);
+        let d = flat.on_drawing(space, DVec3::X, DVec3::Y);
+        assert!(matches!(d, Some(Dim::Distance { text, .. }) if text == "3000"));
     }
 
     #[test]

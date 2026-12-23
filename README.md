@@ -146,8 +146,9 @@ The window has a simple order: **left** you find elements and choose what is sho
   more. **Only selected** and **Once per assembly** keep it readable. They also go into a picture.
 - **Drawing…:** a section, a side view, or the view as it is turned, drawn with lines: what is hidden
   is left out. Save it as **PDF** to scale (A4 to A0, with a title and a scale bar) or as **DXF** at
-  full size in millimetres, with layers for each class. It can carry the labels. Drag a corner of the
-  window for a larger preview.
+  full size in millimetres, with layers for each class. It can carry the labels, and what you
+  measured with **Measure** as dimensions (in millimetres; in DXF as lines and texts on the layer
+  `DIMENSIONS`). Drag a corner of the window for a larger preview.
 - **Saved views (V)** keeps the camera, sections, colours, hidden and selected elements under a name, to
   go back to with a click. They are kept next to the model in `name.views.json`: pass it on with the
   model to share them.

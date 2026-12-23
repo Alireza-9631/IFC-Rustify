@@ -1,6 +1,7 @@
 //! Drawings of the model as seen straight on: the cut surfaces of a section and the visible lines
 //! behind it, written to scale as PDF or DXF.
 
+use crate::dims::{self, Dim};
 use crate::geometry::Geometry;
 use crate::section;
 use glam::{DMat3, DMat4, DVec2, DVec3};
@@ -526,8 +527,16 @@ impl Drawing {
     }
 }
 
+/// The room for a drawing with its dimensions, for letters of this height (metres).
+pub fn extent(d: &Drawing, dims: &[Dim], height: f64) -> Option<[DVec2; 2]> {
+    let [lo, hi] = d.bounds()?;
+    let more = dims::place(dims, (lo + hi) * 0.5, height).bounds(height);
+    let [a, b] = more.unwrap_or([lo, hi]);
+    Some([lo.min(a), hi.max(b)])
+}
+
 /// Width of a text in Helvetica, for letters of size 1.
-fn width(s: &str) -> f64 {
+pub(crate) fn width(s: &str) -> f64 {
     let one = |c: char| match c {
         'i' | 'j' | 'l' | '\'' | '|' => 0.24,
         ' ' | 'f' | 't' | 'I' | '.' | ',' | ':' | ';' | '/' | '!' => 0.28,
@@ -584,11 +593,13 @@ impl Paper {
         mm.x <= self.size[0] - 2.0 * MARGIN && mm.y <= self.size[1] - 2.0 * MARGIN - TITLE
     }
 
-    /// The largest usual scale that fits.
-    pub fn best_scale(&self, size: DVec2) -> u32 {
+    /// The largest usual scale that fits. `size` for a scale: numbers on the drawing are as high on
+    /// every paper, so they need more metres on a small scale.
+    pub fn best_scale(&self, size: impl Fn(u32) -> DVec2) -> u32 {
         let usual = SCALES.iter().copied();
-        let more = (2..).map(|k| k * 1000);
-        usual.chain(more).find(|s| self.fits(size, *s)).unwrap_or(1)
+        let more = (2..100_000).map(|k| k * 1000);
+        let mut all = usual.chain(more);
+        all.find(|s| self.fits(size(*s), *s)).unwrap_or(1)
     }
 }
 
@@ -626,10 +637,11 @@ fn latin(s: &str, other: impl Fn(char) -> Vec<u8>) -> Vec<u8> {
 }
 
 /// A drawing to scale on one page.
-pub fn pdf(d: &Drawing, s: &Sheet) -> Vec<u8> {
+pub fn pdf(d: &Drawing, dims: &[Dim], s: &Sheet) -> Vec<u8> {
     const PT: f64 = 72.0 / 25.4;
     let k = 1000.0 / s.scale as f64 * PT;
-    let [lo, hi] = d.bounds().unwrap_or_default();
+    let height = s.letters / 1000.0 * s.scale as f64;
+    let [lo, hi] = extent(d, dims, height).unwrap_or_default();
     let page = DVec2::from(s.paper.size) * PT;
     let middle = DVec2::new(
         page.x / 2.0,
@@ -637,8 +649,14 @@ pub fn pdf(d: &Drawing, s: &Sheet) -> Vec<u8> {
     );
     let at = |p: DVec2| (p - (lo + hi) * 0.5) * k + middle;
     let mut c: Vec<u8> = Vec::new();
-    let text = |c: &mut Vec<u8>, at: DVec2, size: f64, s: &str| {
-        write!(c, "BT /F {size:.2} Tf {:.2} {:.2} Td (", at.x, at.y).ok();
+    let turned = |c: &mut Vec<u8>, at: DVec2, turn: f64, size: f64, s: &str| {
+        let (y, x) = turn.sin_cos();
+        let (px, py, back) = (at.x, at.y, -y);
+        write!(
+            c,
+            "BT /F {size:.2} Tf {x:.5} {y:.5} {back:.5} {x:.5} {px:.2} {py:.2} Tm ("
+        )
+        .ok();
         for b in latin(s, |_| b"?".to_vec()) {
             if b"()\\".contains(&b) {
                 c.push(b'\\');
@@ -647,6 +665,7 @@ pub fn pdf(d: &Drawing, s: &Sheet) -> Vec<u8> {
         }
         c.extend(b") Tj ET\n");
     };
+    let text = |c: &mut Vec<u8>, at: DVec2, size: f64, s: &str| turned(c, at, 0.0, size, s);
     // Nothing goes over the margin.
     write!(
         c,
@@ -680,7 +699,7 @@ pub fn pdf(d: &Drawing, s: &Sheet) -> Vec<u8> {
         }
     }
     let size = s.letters * PT;
-    for t in d.placed_texts(s.letters / 1000.0 * s.scale as f64) {
+    for t in d.placed_texts(height) {
         let lines: Vec<&str> = t.text.lines().collect();
         let p = at(t.at);
         let wide = lines.iter().map(|l| width(l)).fold(0.0, f64::max) * size;
@@ -698,6 +717,25 @@ pub fn pdf(d: &Drawing, s: &Sheet) -> Vec<u8> {
             let y = p.y + high / 2.0 - size * (0.95 + 1.2 * i as f64);
             text(&mut c, DVec2::new(p.x - width(l) * size / 2.0, y), size, l);
         }
+    }
+    let middle_of = d.bounds().map_or(DVec2::ZERO, |[lo, hi]| (lo + hi) * 0.5);
+    let shapes = dims::place(dims, middle_of, height);
+    writeln!(c, "{:.3} w 0 G 0 g", 0.18 * PT).ok();
+    for l in &shapes.lines {
+        let [a, b] = l.map(at);
+        writeln!(c, "{:.3} {:.3} m {:.3} {:.3} l S", a.x, a.y, b.x, b.y).ok();
+    }
+    for t in &shapes.texts {
+        let [p, q, r, s] = t.corners(height).map(at);
+        writeln!(
+            c,
+            "1 g {:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l h f 0 g",
+            p.x, p.y, q.x, q.y, r.x, r.y, s.x, s.y
+        )
+        .ok();
+        let along = DVec2::from_angle(t.turn);
+        let from = at(t.at) - along * width(&t.text) * size * 0.5 - along.perp() * size * 0.36;
+        turned(&mut c, from, t.turn, size, &t.text);
     }
     c.extend(b"Q\n");
     // The title, and a bar to check the scale of a print.
@@ -788,7 +826,7 @@ pub fn pdf(d: &Drawing, s: &Sheet) -> Vec<u8> {
 
 /// A drawing at full size in millimetres, for CAD software. Each kind of element has its layers.
 /// `letters`: height of the texts in millimetres.
-pub fn dxf(d: &Drawing, letters: f64, fill: bool) -> Vec<u8> {
+pub fn dxf(d: &Drawing, dims: &[Dim], letters: f64, fill: bool) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::new();
     let mut put = |code: i32, value: &str| {
         write!(out, "{code}\r\n").ok();
@@ -813,7 +851,7 @@ pub fn dxf(d: &Drawing, letters: f64, fill: bool) -> Vec<u8> {
         .map(|k| ["CUT_", "VIEW_"].map(|s| format!("{s}{}", clean(k))))
         .collect();
     let mm = |x: f64| format!("{:.4}", x * 1000.0);
-    let [lo, hi] = d.bounds().unwrap_or_default();
+    let [lo, hi] = extent(d, dims, letters / 1000.0).unwrap_or_default();
     put(0, "SECTION");
     put(2, "HEADER");
     for (name, code, value) in [("$ACADVER", 1, "AC1009"), ("$DWGCODEPAGE", 3, "ansi_1252")] {
@@ -845,7 +883,12 @@ pub fn dxf(d: &Drawing, letters: f64, fill: bool) -> Vec<u8> {
     let names: std::collections::BTreeMap<&str, &str> = kinds
         .iter()
         .flat_map(|k| [(k[0].as_str(), "7"), (k[1].as_str(), "8")])
-        .chain([("0", "7"), ("TEXT", "3"), ("CUT_FILL", "9")])
+        .chain([
+            ("0", "7"),
+            ("TEXT", "3"),
+            ("DIMENSIONS", "1"),
+            ("CUT_FILL", "9"),
+        ])
         .collect();
     put(70, &names.len().to_string());
     for (name, color) in names {
@@ -895,6 +938,31 @@ pub fn dxf(d: &Drawing, letters: f64, fill: bool) -> Vec<u8> {
             put(72, "1");
             put(73, "2");
         }
+    }
+    let middle = d.bounds().map_or(DVec2::ZERO, |[lo, hi]| (lo + hi) * 0.5);
+    let shapes = dims::place(dims, middle, letters / 1000.0);
+    for l in &shapes.lines {
+        put(0, "LINE");
+        put(8, "DIMENSIONS");
+        for (k, p) in l.iter().enumerate() {
+            put(10 + k as i32, &mm(p.x));
+            put(20 + k as i32, &mm(p.y));
+            put(30 + k as i32, "0.0");
+        }
+    }
+    for t in &shapes.texts {
+        put(0, "TEXT");
+        put(8, "DIMENSIONS");
+        for code in [10, 11] {
+            put(code, &mm(t.at.x));
+            put(code + 10, &mm(t.at.y));
+            put(code + 20, "0.0");
+        }
+        put(40, &format!("{letters:.3}"));
+        put(1, &t.text);
+        put(50, &format!("{:.4}", t.turn.to_degrees()));
+        put(72, "1");
+        put(73, "2");
     }
     put(0, "ENDSEC");
     put(0, "EOF");
