@@ -176,6 +176,8 @@ impl App {
         }
         let mut best: HashMap<(u64, u32, String), usize> = HashMap::new();
         let mut list: Vec<(usize, Label)> = Vec::new();
+        // What is seen has a size of a few pixels at least.
+        let mut hint = "Everything is too small here: zoom in to see labels.";
         for (elem, at, size) in v.visible_places() {
             let (key, p) = elem;
             let d = if key == self.doc.key {
@@ -188,9 +190,17 @@ impl App {
             };
             let selected = d.selected.contains(&p);
             if self.labels.only_selected && !selected {
+                if hint.starts_with('E') {
+                    hint = "No selected element can be seen.";
+                }
                 continue;
             }
-            let Some(text) = d.texts().and_then(|t| text_of(&t, p)) else {
+            let Some(texts) = d.texts() else {
+                hint = "Reading…";
+                continue;
+            };
+            let Some(text) = text_of(&texts, p) else {
+                hint = "Nothing to show: choose another property.";
                 continue;
             };
             let label = Label {
@@ -220,6 +230,7 @@ impl App {
             v.labels = list.into_iter().map(|l| l.1).collect();
             v.label_size = self.labels.size;
         }
+        self.labels_hint = hint;
         self.labels_seen = Some(now);
         self.ctx.request_repaint();
     }
@@ -283,7 +294,7 @@ impl App {
             if n == MOST {
                 ui.weak("Zoom in to see more labels.");
             } else if n == 0 {
-                ui.weak("Nothing to show: choose another property.");
+                ui.weak(self.labels_hint);
             }
         });
     }

@@ -41,6 +41,8 @@ struct Draft {
     /// A text that is being typed, and where.
     typing: Option<([f32; 2], String)>,
     topic: Topic,
+    /// Not shown yet.
+    fresh: bool,
 }
 
 #[derive(Default)]
@@ -608,6 +610,7 @@ impl App {
         }
         self.notes.draft = Some(Draft {
             of,
+            fresh: true,
             tool: None,
             shapes: Vec::new(),
             path: Vec::new(),
@@ -725,10 +728,15 @@ impl App {
                 let line = |ui: &mut egui::Ui, name: &str, text: &mut String, hint: &str| {
                     ui.label(name);
                     let edit = egui::TextEdit::singleline(text).hint_text(hint);
-                    ui.add(edit.desired_width(220.0));
+                    let r = ui.add(edit.desired_width(220.0));
                     ui.end_row();
+                    r
                 };
-                line(ui, "Title", &mut d.topic.title, "For example: Hole missing");
+                let title = line(ui, "Title", &mut d.topic.title, "For example: Hole missing");
+                if std::mem::take(&mut d.fresh) {
+                    // Typing must not be taken for shortcuts.
+                    title.request_focus();
+                }
                 ui.label("Text");
                 let edit = egui::TextEdit::multiline(&mut d.topic.text).desired_rows(3);
                 ui.add(edit.desired_width(220.0));

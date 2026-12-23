@@ -844,6 +844,8 @@ struct App {
     labels: labels::Labels,
     /// The picture and choices that the labels are for.
     labels_seen: Option<(u64, labels::Labels)>,
+    /// Why there are no labels.
+    labels_hint: &'static str,
     /// Show everything but the selection faintly.
     fade_others: bool,
     sections: Sections,
@@ -919,6 +921,7 @@ impl App {
             show_spaces: false,
             labels: Default::default(),
             labels_seen: None,
+            labels_hint: "",
             fade_others: false,
             sections: Sections::default(),
             use_file_colors: true,
