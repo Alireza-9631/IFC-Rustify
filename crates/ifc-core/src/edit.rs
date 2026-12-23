@@ -12,7 +12,7 @@ use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
 use std::io::Write;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum Edit {
     /// Delete these records (record indices).
     Delete(Vec<u32>),
@@ -52,6 +52,31 @@ pub enum Edit {
     Groups(std::sync::Arc<Vec<crate::groups::Group>>),
     /// All documents as they are to be. The last one counts.
     Documents(std::sync::Arc<Vec<crate::documents::Document>>),
+}
+
+impl Edit {
+    /// Does everything that is changed exist in a file with so many records and products?
+    pub fn fits(&self, records: usize, products: usize) -> bool {
+        let there = |l: &[u32], n: usize| l.iter().all(|&i| (i as usize) < n);
+        let rec = |r: &Option<u32>| r.is_none_or(|r| (r as usize) < records);
+        match self {
+            Edit::Delete(targets)
+            | Edit::SetAttr { targets, .. }
+            | Edit::SetProp { targets, .. }
+            | Edit::AddProp { targets, .. }
+            | Edit::SetColor { targets, .. } => there(targets, records),
+            Edit::Schedules(all) => all.iter().all(|s| {
+                let fits = |s: &crate::schedule::Step| rec(&s.rec) && there(&s.elements, products);
+                rec(&s.rec) && s.steps.iter().all(fits)
+            }),
+            Edit::Groups(all) => all
+                .iter()
+                .all(|g| rec(&g.rec) && there(&g.elements, products)),
+            Edit::Documents(all) => all
+                .iter()
+                .all(|d| rec(&d.rec) && there(&d.elements, products)),
+        }
+    }
 }
 
 /// A new record.

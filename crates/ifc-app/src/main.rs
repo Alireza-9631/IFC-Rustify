@@ -25,6 +25,7 @@ mod labels;
 mod lists;
 mod notes;
 mod post;
+mod rescue;
 mod scans;
 mod sequence;
 mod session;
@@ -579,6 +580,10 @@ struct Doc {
     redo: Vec<(Vec<Edit>, Option<Batch>)>,
     /// State of the edits that is saved.
     saved_generation: Option<u64>,
+    /// Where the unsaved changes are kept.
+    rescue: Option<rescue::Rescue>,
+    /// Changes from before a crash that can be brought back.
+    rescue_offer: Option<rescue::Header>,
     /// Changes with every edit; different in every file.
     generation: u64,
     plan: Option<(u64, Arc<SavePlan>)>,
@@ -780,6 +785,8 @@ struct App {
     help: bool,
     /// Files opened before.
     recent: Vec<PathBuf>,
+    /// Changes that were not saved before a crash.
+    rescued: Vec<rescue::Header>,
     /// Waits for an answer: there are unsaved changes.
     leaving: Option<start::Leave>,
     quit: bool,
@@ -872,6 +879,7 @@ impl App {
             add_dialog: None,
             help: false,
             recent: start::recent(),
+            rescued: rescue::waiting(),
             leaving: None,
             quit: false,
             saving: None,
@@ -936,6 +944,8 @@ impl App {
             return;
         }
         self.store_session();
+        self.doc.forget_rescue();
+        self.others.iter_mut().for_each(Doc::forget_rescue);
         self.others.clear();
         self.doc = Doc::new(self.number());
         if let Some(v) = &mut self.viewer {
@@ -998,6 +1008,9 @@ impl App {
                 return;
             };
             self.activate(next);
+        }
+        if let Some(d) = self.doc_mut(key) {
+            d.forget_rescue();
         }
         self.others.retain(|d| d.key != key);
         self.sequence.forget(key);
@@ -1840,6 +1853,7 @@ impl App {
                             self.doc.model = Some(m.clone());
                             self.doc.filter_dirty = true;
                             self.start_geometry(m);
+                            self.find_rescue();
                         }
                         Err(e) => {
                             self.status = format!("Could not open {}.", path.display());
@@ -3958,7 +3972,8 @@ impl App {
             }
         }
         // (The question about unsaved changes comes first.)
-        if ctx.egui_wants_keyboard_input() || self.leaving.is_some() || self.name_dialog.is_some() {
+        let asking = self.leaving.is_some() || self.name_dialog.is_some() || self.rescuing();
+        if ctx.egui_wants_keyboard_input() || asking {
             return;
         }
         use egui::{Key, Modifiers};
@@ -4148,6 +4163,7 @@ impl App {
 
 impl eframe::App for App {
     fn on_exit(&mut self) {
+        self.end_rescue();
         self.store_session();
     }
 
@@ -4157,6 +4173,7 @@ impl eframe::App for App {
         self.shortcuts(&ctx);
         self.watch_close(&ctx);
         self.watch_session();
+        self.watch_rescue();
         if self.doc.filter_dirty {
             self.refilter();
         }
@@ -4282,6 +4299,7 @@ impl eframe::App for App {
         self.find_window(&ctx);
         self.help_window(&ctx);
         self.leave_window(&ctx);
+        self.rescue_window(&ctx);
     }
 }
 

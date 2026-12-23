@@ -215,7 +215,7 @@ pub fn for_each_ref(s: &[u8], mut f: impl FnMut(u64)) {
 
 /// A parameter value. Strings and reals keep their exact original text, so writing a record
 /// back out reproduces it byte for byte.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Value {
     Null,
     Derived,

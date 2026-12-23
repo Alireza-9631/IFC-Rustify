@@ -23,7 +23,7 @@ pub const STATUSES: &[(&str, [u8; 3])] = &[
     ("Problem", [225, 70, 60]),
 ];
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Group {
     /// The record, if it is in the file.
     pub rec: Option<u32>,

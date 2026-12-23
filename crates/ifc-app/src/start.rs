@@ -142,6 +142,11 @@ const TASKS: &[(&str, &str)] = &[
         "Undo a mistake",
         "Ctrl+Z, as often as you need; Ctrl+Y does it again.",
     ),
+    (
+        "Get changes back after the app or the computer stopped",
+        "Open the same file again and click Bring them back. The app keeps your unsaved changes \
+         by itself while you work.",
+    ),
 ];
 
 const KEYS: &[(&str, &str)] = &[
@@ -303,6 +308,22 @@ impl App {
                     }
                     ui.add_space(4.0);
                     ui.weak("or drop a file on this window");
+                    if !self.rescued.is_empty() {
+                        ui.add_space(20.0);
+                        ui.strong("Not saved the last time");
+                        for h in &self.rescued {
+                            let text = format!(
+                                "{}: bring back {} change(s) of {}",
+                                file_name(&h.path),
+                                fmt_n(h.changes),
+                                h.date
+                            );
+                            let r = ui.link(text);
+                            if r.on_hover_text(h.path.display().to_string()).clicked() {
+                                open = Some(h.path.clone());
+                            }
+                        }
+                    }
                     if !self.recent.is_empty() {
                         ui.add_space(20.0);
                         ui.strong("Opened before");

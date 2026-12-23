@@ -1777,6 +1777,7 @@ dependencies = [
  "regex",
  "rust_xlsxwriter",
  "rustc-hash 2.1.5",
+ "serde",
  "zip",
 ]
 

@@ -24,7 +24,7 @@ pub const DAY: i64 = 86_400;
 const MORNING: i64 = 8 * 3600;
 const EVENING: i64 = 17 * 3600;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     /// The elements are there from now on.
     Build,
@@ -34,7 +34,7 @@ pub enum Kind {
     Other,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Step {
     /// Tells steps apart.
     pub key: u64,
@@ -55,7 +55,7 @@ pub struct Step {
     pub elements: Arc<Vec<u32>>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Schedule {
     pub rec: Option<u32>,
     pub name: String,

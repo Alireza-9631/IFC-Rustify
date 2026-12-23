@@ -68,7 +68,7 @@ pub fn choices(m: &Model, p: u32) -> Option<Vec<String>> {
 }
 
 /// A property that is not in the file yet.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NewProp {
     /// Class of the record, e.g. IFCPROPERTYSINGLEVALUE.
     class: String,

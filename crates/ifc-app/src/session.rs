@@ -50,12 +50,15 @@ fn folder() -> Option<PathBuf> {
     setting_path("sessions")
 }
 
-fn path_for(model: &Path) -> Option<PathBuf> {
-    // FNV-1a: the same in every version of the app.
-    let text = model.to_string_lossy().to_lowercase();
-    let hash = text.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+/// FNV-1a: the same in every version of the app.
+pub fn hash(text: &str) -> u64 {
+    text.bytes().fold(0xcbf29ce484222325, |h, b| {
         (h ^ b as u64).wrapping_mul(0x100000001b3)
-    });
+    })
+}
+
+fn path_for(model: &Path) -> Option<PathBuf> {
+    let hash = hash(&model.to_string_lossy().to_lowercase());
     Some(folder()?.join(format!("{hash:016x}.json")))
 }
 

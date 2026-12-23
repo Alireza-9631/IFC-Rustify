@@ -218,7 +218,9 @@ The window has a simple order: **left** you find elements and choose what is sho
   **Advanced search…** first. Elements that have the property already get the new value.
 
 Nothing is written until **Save as…**, which always writes a new file. Until then every change can be
-undone and redone, and the app asks before unsaved changes would be lost.
+undone and redone, and the app asks before unsaved changes would be lost. If the app or the computer
+stops before you saved, open the same file again and click **Bring them back**: unsaved changes are
+kept in the settings folder while you work.
 
 | Shortcut | Action |
 |---|---|
