@@ -228,7 +228,7 @@ pub fn write(
                 done.triangles += s.triangles();
             }
         }
-        let fine: Vec<bool> = g.shared.iter().map(good).collect();
+        let fine: Vec<bool> = g.shared.iter().map(|s| good(s)).collect();
         let mut shapes: FxHashMap<u32, usize> = FxHashMap::default();
         let mut meshes: FxHashMap<(u32, u32), usize> = FxHashMap::default();
         for i in &g.instances {

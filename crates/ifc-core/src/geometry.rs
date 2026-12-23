@@ -16,9 +16,10 @@ use crate::quantity::{self, Quantity};
 use crate::step::Value;
 use glam::{DMat4, DVec2, DVec3, DVec4, Vec3};
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::f64::consts::TAU;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 /// A triangle mesh in f32.
 #[derive(Default, Clone, Debug)]
@@ -43,15 +44,15 @@ pub struct Instance {
     pub rows: [[f32; 4]; 3],
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Geometry {
     pub origin: [f64; 3],
     /// Metres per length unit of the coordinates.
     pub unit: f64,
     /// Meshes of `IfcRepresentationMap`s, in their own coordinates.
-    pub shared: Vec<MeshF>,
+    pub shared: Vec<Arc<MeshF>>,
     /// Product-specific meshes, already in world coordinates (relative to origin).
-    pub inline: Vec<(u32, MeshF)>,
+    pub inline: Vec<(u32, Arc<MeshF>)>,
     pub instances: Vec<Instance>,
     /// Per product index: min and max corner, or NaN when it has no geometry.
     pub product_bounds: Vec<[f32; 6]>,
@@ -66,6 +67,92 @@ pub struct Geometry {
     /// Geometry item types that are not supported yet, with counts.
     pub unsupported: Vec<(String, usize)>,
     pub seconds: f32,
+}
+
+impl Geometry {
+    /// The shapes of some elements (product, and how far it is moved), under their numbers in
+    /// the list from `first` on.
+    pub fn some(&self, items: &[(u32, [f64; 3])], first: u32) -> Geometry {
+        let mut at: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
+        for (k, x) in items.iter().enumerate() {
+            at.entry(x.0).or_default().push(k);
+        }
+        let by = |k: usize| items[k].1.map(|x| x as f32);
+        let of = |p: &u32| at.get(p).into_iter().flatten().copied();
+        let mut g = Geometry {
+            origin: self.origin,
+            unit: self.unit,
+            shared: self.shared.clone(),
+            bounds: self.bounds,
+            ..Default::default()
+        };
+        for (p, mesh) in &self.inline {
+            for k in of(p) {
+                let mut mesh = MeshF::clone(mesh);
+                for v in &mut mesh.positions {
+                    *v = std::array::from_fn(|i| v[i] + by(k)[i]);
+                }
+                g.triangles += mesh.triangles();
+                g.inline.push((first + k as u32, Arc::new(mesh)));
+            }
+        }
+        for i in &self.instances {
+            for k in of(&i.product) {
+                let mut i = i.clone();
+                i.product = first + k as u32;
+                i.rows.iter_mut().zip(by(k)).for_each(|(r, d)| r[3] += d);
+                g.triangles += self.shared[i.shared as usize].triangles();
+                g.instances.push(i);
+            }
+        }
+        g
+    }
+
+    /// With elements moved, and with copies, which have the number of their original.
+    pub fn placed(&self, moved: &[(u32, [f64; 3])], copies: &[(u32, [f64; 3])]) -> Geometry {
+        let mut g = self.clone();
+        let gone: FxHashSet<u32> = moved.iter().map(|x| x.0).collect();
+        g.inline.retain(|x| !gone.contains(&x.0));
+        g.instances.retain(|x| !gone.contains(&x.product));
+        let all: Vec<_> = moved.iter().chain(copies).copied().collect();
+        let more = self.some(&all, 0);
+        let number = |k: u32| all[k as usize].0;
+        let inline = more.inline.into_iter();
+        g.inline.extend(inline.map(|(k, m)| (number(k), m)));
+        g.instances.extend(more.instances.into_iter().map(|mut i| {
+            i.product = number(i.product);
+            i
+        }));
+        g.instances.sort_by_key(|i| i.shared);
+        g.triangles = g.inline.iter().map(|x| x.1.triangles()).sum::<usize>()
+            + (g.instances.iter())
+                .map(|i| g.shared[i.shared as usize].triangles())
+                .sum::<usize>();
+        let shifted = |(p, by): &(u32, [f64; 3])| {
+            let b = self.product_bounds.get(*p as usize).copied();
+            let b = b.unwrap_or([f32::NAN; 6]);
+            std::array::from_fn(|k| b[k] + by[k % 3] as f32)
+        };
+        for x in moved {
+            if let Some(b) = g.product_bounds.get_mut(x.0 as usize) {
+                *b = shifted(x);
+            }
+        }
+        let copied: Vec<[f32; 6]> = copies.iter().map(shifted).collect();
+        let all = g.product_bounds.iter().chain(&copied);
+        if let Some(b) = all.filter(|b| !b[0].is_nan()).copied().reduce(|a, b| {
+            std::array::from_fn(|k| {
+                if k < 3 {
+                    a[k].min(b[k])
+                } else {
+                    a[k].max(b[k])
+                }
+            })
+        }) {
+            g.bounds = b;
+        }
+        g
+    }
 }
 
 /// No colour in the file.
@@ -326,7 +413,7 @@ pub fn build(m: &Model, progress: &(dyn Fn(f32) + Sync)) -> Geometry {
         }
         if let Some(mesh) = o.inline {
             g.triangles += mesh.triangles();
-            g.inline.push((o.product, mesh));
+            g.inline.push((o.product, Arc::new(mesh)));
         }
         for inst in o.instances {
             g.triangles += shared[inst.shared as usize].triangles();
@@ -334,7 +421,7 @@ pub fn build(m: &Model, progress: &(dyn Fn(f32) + Sync)) -> Geometry {
         }
     }
     g.instances.sort_by_key(|i| i.shared);
-    g.shared = shared;
+    g.shared = shared.into_iter().map(Arc::new).collect();
     if lo.x.is_finite() {
         g.bounds = [
             lo.x as f32,
@@ -737,6 +824,15 @@ pub(crate) struct Ctx<'a> {
 }
 
 impl<'a> Ctx<'a> {
+    /// Without looking up the units: only for places.
+    pub(crate) fn new_plain(m: &'a Model) -> Self {
+        Ctx {
+            m,
+            angle_scale: 1.0,
+            unit: 1.0,
+        }
+    }
+
     pub(crate) fn new(m: &'a Model) -> Self {
         let mut cx = Ctx {
             m,
@@ -972,7 +1068,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// World matrix of an IfcObjectPlacement.
-    fn placement(&self, idx: u32, depth: u32) -> DMat4 {
+    pub(crate) fn placement(&self, idx: u32, depth: u32) -> DMat4 {
         if depth > 32 || self.tn(idx) != "IFCLOCALPLACEMENT" {
             return DMat4::IDENTITY;
         }

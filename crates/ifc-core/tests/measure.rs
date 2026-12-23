@@ -54,7 +54,7 @@ fn body(product: u32, planes: Vec<([f64; 3], f64)>) -> Body {
         unit: 1.0,
         product_bounds: vec![[-50., -50., -50., 50., 50., 50.]; 2],
         bounds: [-50., -50., -50., 50., 50., 50.],
-        inline: vec![(0, plate), (1, tube)],
+        inline: vec![(0, plate.into()), (1, tube.into())],
         ..Default::default()
     };
     Body::new(&g, &Index::new(&g), product, planes, 1e-5)

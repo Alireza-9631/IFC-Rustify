@@ -17,6 +17,7 @@ pub mod groups;
 pub mod measure;
 pub mod merge;
 pub mod model;
+pub mod place;
 pub mod position;
 pub mod props;
 pub mod quantity;

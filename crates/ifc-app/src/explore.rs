@@ -179,6 +179,7 @@ pub enum Act {
     /// Only the clicked part of the assembly.
     Part,
     Color,
+    Place,
     Status(Option<String>),
     /// Asks for the name of something.
     Name(Naming),
@@ -298,6 +299,7 @@ pub fn act_menu(ui: &mut egui::Ui, any: bool, info: &MenuInfo) -> Option<Act> {
             None => {}
         }
         item(ui, "Colour…", "C", Act::Color);
+        item(ui, "Move or copy…", "G", Act::Place);
         item(ui, "Add property…", "", Act::AddProperty);
         ui.separator();
         let status = ui.menu_button("Status", |ui| status_menu(ui, &info.statuses));
@@ -1123,6 +1125,7 @@ impl App {
             Act::Paper(what) => self.paper(what),
             Act::Join(k) => self.change_group(k, true),
             Act::Leave(k) => self.change_group(k, false),
+            Act::Place => self.place_dialog = Some(Default::default()),
             Act::Color => self.color_dialog = Some(self.last_color),
             Act::AddProperty => {
                 self.add_dialog = Some(AddDialog {
@@ -1191,6 +1194,11 @@ impl App {
                 ("Hide", "H", Act::Hide),
                 ("Show only", "Hide everything else (I)", Act::Only),
                 ("Colour…", "Written to the file on saving (C)", Act::Color),
+                (
+                    "Move or copy…",
+                    "By a distance, or as measured (G)",
+                    Act::Place,
+                ),
             ] {
                 if ui.button(text).on_hover_text(hint).clicked() {
                     act = Some(a);

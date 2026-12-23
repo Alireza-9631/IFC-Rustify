@@ -24,6 +24,7 @@ mod groups;
 mod labels;
 mod lists;
 mod notes;
+mod place;
 mod post;
 mod rescue;
 mod scans;
@@ -642,6 +643,9 @@ struct Doc {
     state_sig: (u64, u64),
     /// Last colours and visibility sent to the viewer, per product.
     state_3d: Vec<u32>,
+    /// Where the 3D view shows the elements, and how often that changed.
+    placed: ifc_core::place::Placed,
+    places: u64,
 }
 
 impl Doc {
@@ -807,6 +811,7 @@ struct App {
     picture: Option<PictureDialog>,
     drawing: Option<drawing::Dialog>,
     color_dialog: Option<ColorDialog>,
+    place_dialog: Option<place::Dialog>,
     /// The colour used last.
     last_color: ColorDialog,
     want_picture: bool,
@@ -893,6 +898,7 @@ impl App {
             picture: None,
             drawing: None,
             color_dialog: None,
+            place_dialog: None,
             last_color: ColorDialog {
                 rgb: [235, 90, 40],
                 clear: 0.0,
@@ -976,6 +982,7 @@ impl App {
         self.prop_dialog = None;
         self.add_dialog = None;
         self.color_dialog = None;
+        self.place_dialog = None;
         self.merging = None;
         self.position_of = None;
         self.closing = None;
@@ -1070,6 +1077,8 @@ impl App {
                 Edit::SetProp { .. }
                 | Edit::AddProp { .. }
                 | Edit::SetColor { .. }
+                | Edit::Move { .. }
+                | Edit::Copy { .. }
                 | Edit::Schedules(_)
                 | Edit::Groups(_)
                 | Edit::Documents(_) => {}
@@ -1082,6 +1091,7 @@ impl App {
         self.doc.filter_dirty = true;
         self.doc.edit_for = None;
         self.doc.focus_psets = None;
+        self.show_places(self.doc.key);
         let Some(m) = self.doc.model.clone() else {
             return;
         };
@@ -1939,6 +1949,7 @@ impl App {
                 Msg::Scene(gen, scene, colors, sizes) => {
                     if let Some(d) = self.doc_mut(gen) {
                         d.file_colors = colors;
+                        d.placed = Default::default();
                         d.rows.quantities = Some(Arc::new(sizes));
                         d.geom_progress = None;
                         d.state_sig = (u64::MAX, 0);
@@ -1964,6 +1975,7 @@ impl App {
                                                 Position… in the list of files to move it.";
                             }
                         }
+                        self.show_places(gen);
                     }
                 }
                 Msg::Picture(res) => {
@@ -4000,6 +4012,12 @@ impl App {
         {
             self.color_dialog = Some(self.last_color);
         }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::G))
+            && !self.doc.selected.is_empty()
+            && self.place_dialog.is_none()
+        {
+            self.place_dialog = Some(Default::default());
+        }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::T)) {
             self.fade_others = !self.fade_others;
             self.touch_3d();
@@ -4116,6 +4134,7 @@ impl App {
             | self.position_of.take().is_some()
             | self.merging.take().is_some()
             | self.color_dialog.take().is_some()
+            | self.place_dialog.take().is_some()
             | self.picture.take().is_some()
             | self.drawing.take().is_some();
         let mut measure = || self.viewer.as_mut().is_some_and(|v| v.cancel_measure());
@@ -4296,6 +4315,7 @@ impl eframe::App for App {
         self.picture_window(&ctx);
         self.drawing_window(&ctx);
         self.color_window(&ctx);
+        self.place_window(&ctx);
         self.find_window(&ctx);
         self.help_window(&ctx);
         self.leave_window(&ctx);
@@ -4354,6 +4374,8 @@ fn change_text(edits: &[Edit], batch: &Option<Batch>) -> String {
         Some(Edit::SetProp { targets, name, .. }) => format!("setting {name} on {}", n(targets)),
         Some(Edit::AddProp { targets, name, .. }) => format!("adding {name} to {}", n(targets)),
         Some(Edit::SetColor { targets, .. }) => format!("colouring {}", n(targets)),
+        Some(Edit::Move { targets, .. }) => format!("moving {}", n(targets)),
+        Some(Edit::Copy { targets, .. }) => format!("copying {}", n(targets)),
         Some(Edit::Schedules(_)) => "a change of the build sequence".into(),
         Some(Edit::Groups(_)) => "a change of the groups".into(),
         Some(Edit::Documents(_)) => "a change of the documents".into(),

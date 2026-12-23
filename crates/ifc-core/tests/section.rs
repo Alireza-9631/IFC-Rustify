@@ -30,7 +30,7 @@ fn model(inline: Vec<MeshF>) -> Geometry {
     Geometry {
         product_bounds: vec![[-100., -100., -100., 100., 100., 100.]; inline.len()],
         bounds: [-100., -100., -100., 100., 100., 100.],
-        inline: (0..).zip(inline).collect(),
+        inline: (0..).zip(inline.into_iter().map(Into::into)).collect(),
         ..Default::default()
     }
 }
@@ -131,7 +131,7 @@ fn instances_are_placed_and_mirrored() {
         rows,
     };
     let g = Geometry {
-        shared: vec![m],
+        shared: vec![m.into()],
         instances: vec![
             inst(0, [[1., 0., 0., 50.], [0., 1., 0., 0.], [0., 0., 1., 7.]]),
             inst(1, [[-1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 2., 7.]]),

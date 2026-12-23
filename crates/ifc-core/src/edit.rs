@@ -46,6 +46,10 @@ pub enum Edit {
         /// See [`crate::color::pack`].
         color: u32,
     },
+    /// Move these elements (see [`crate::place`]), in the unit and along the axes of the file.
+    Move { targets: Vec<u32>, by: [f64; 3] },
+    /// Copy these elements to a place this far from where they are.
+    Copy { targets: Vec<u32>, by: [f64; 3] },
     /// The build sequences are now these (see [`crate::schedule`]).
     Schedules(std::sync::Arc<Vec<crate::schedule::Schedule>>),
     /// The groups are now these (see [`crate::groups`]).
@@ -64,7 +68,9 @@ impl Edit {
             | Edit::SetAttr { targets, .. }
             | Edit::SetProp { targets, .. }
             | Edit::AddProp { targets, .. }
-            | Edit::SetColor { targets, .. } => there(targets, records),
+            | Edit::SetColor { targets, .. }
+            | Edit::Move { targets, .. }
+            | Edit::Copy { targets, .. } => there(targets, records),
             Edit::Schedules(all) => all.iter().all(|s| {
                 let fits = |s: &crate::schedule::Step| rec(&s.rec) && there(&s.elements, products);
                 rec(&s.rec) && s.steps.iter().all(fits)
@@ -97,6 +103,9 @@ pub struct SavePlan {
     pub props_changed: usize,
     /// Elements that get another colour.
     pub colors_changed: usize,
+    pub moved: usize,
+    /// New elements that are copies.
+    pub copied: usize,
     /// Steps, dates or elements of a build sequence change.
     pub schedule_changed: bool,
     /// Names or elements of groups change.
@@ -177,6 +186,8 @@ pub fn plan(m: &Model, edits: &[Edit]) -> Result<SavePlan, String> {
     crate::schedule::apply(m, edits, &mut plan)?;
     crate::groups::apply(m, edits, &mut plan)?;
     crate::documents::apply(m, edits, &mut plan)?;
+    // Last: a copy gets what the original has by now.
+    crate::place::apply(m, edits, &mut plan)?;
     Ok(plan)
 }
 

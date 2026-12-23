@@ -14,7 +14,7 @@ use ifc_core::measure::{self, Body, Distance, Feature, Shape, Touch, Way};
 use ifc_core::section;
 use rayon::prelude::*;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 use std::sync::{mpsc, Arc};
 use wgpu::util::DeviceExt;
@@ -340,8 +340,8 @@ fn on_plane(p: vec3<f32>, id: u32, tag: u32, lift: f32, part: u32) -> COut {
 }
 "#;
 
-/// Geometry on the GPU. Built on a background thread.
-pub struct GpuScene {
+/// Shapes on the GPU.
+pub struct Buffers {
     inline: Vec<(wgpu::Buffer, wgpu::Buffer)>,
     shared_vb: Option<wgpu::Buffer>,
     shared_ib: Option<wgpu::Buffer>,
@@ -349,7 +349,22 @@ pub struct GpuScene {
     shared: Vec<(u32, u32, i32)>,
     instance_bufs: Vec<wgpu::Buffer>,
     groups: Groups,
-    /// Kept in memory for cutting and for finding points.
+}
+
+/// The shapes of a file. Built on a background thread.
+pub struct GpuScene {
+    /// As in the file.
+    buffers: Arc<Buffers>,
+    /// Moved elements and copies: they have numbers after those of all elements, and the
+    /// element with the number `extra[k]` is drawn again as number `k`.
+    more: Option<Buffers>,
+    extra: Vec<u32>,
+    /// Elements that are drawn only there.
+    moved: HashSet<u32>,
+    /// Boxes around the copies of an element.
+    copies: HashMap<u32, [f32; 6]>,
+    in_file: Arc<Geometry>,
+    /// With what is moved and copied. Kept in memory for cutting and for finding points.
     pub geometry: Arc<Geometry>,
     index: measure::Index,
     pub product_bounds: Vec<[f32; 6]>,
@@ -362,6 +377,111 @@ pub struct GpuScene {
 
 impl GpuScene {
     pub fn upload(device: &wgpu::Device, g: Geometry) -> GpuScene {
+        let buffers = Arc::new(Buffers::upload(device, &g));
+        let g = Arc::new(g);
+        GpuScene::new(buffers, None, Vec::new(), HashSet::new(), g.clone(), g)
+    }
+
+    /// The same file with elements at other places (see [`ifc_core::place`]).
+    pub fn placed(
+        device: &wgpu::Device,
+        (buffers, in_file): (Arc<Buffers>, Arc<Geometry>),
+        moved: &[(u32, [f64; 3])],
+        copies: &[(u32, [f64; 3])],
+    ) -> GpuScene {
+        let all: Vec<_> = moved.iter().chain(copies).copied().collect();
+        let first = in_file.product_bounds.len() as u32;
+        let some = in_file.some(&all, first);
+        let more = (!all.is_empty()).then(|| Buffers::upload(device, &some));
+        let g = match all.is_empty() {
+            true => in_file.clone(),
+            false => Arc::new(in_file.placed(moved, copies)),
+        };
+        let extra = all.iter().map(|x| x.0).collect();
+        let mut boxes: HashMap<u32, [f32; 6]> = HashMap::new();
+        for (p, by) in copies {
+            if let Some(b) = in_file.product_bounds.get(*p as usize) {
+                let b = std::array::from_fn(|k| b[k] + by[k % 3] as f32);
+                let all = boxes.entry(*p).or_insert(EMPTY);
+                *all = join(*all, b);
+            }
+        }
+        let moved = moved.iter().map(|x| x.0).collect();
+        let mut scene = GpuScene::new(buffers, more, extra, moved, in_file, g);
+        scene.copies = boxes;
+        scene
+    }
+
+    /// What [`Self::placed`] starts from.
+    pub fn source(&self) -> (Arc<Buffers>, Arc<Geometry>) {
+        (self.buffers.clone(), self.in_file.clone())
+    }
+
+    fn new(
+        buffers: Arc<Buffers>,
+        more: Option<Buffers>,
+        extra: Vec<u32>,
+        moved: HashSet<u32>,
+        in_file: Arc<Geometry>,
+        g: Arc<Geometry>,
+    ) -> GpuScene {
+        GpuScene {
+            buffers,
+            more,
+            extra,
+            moved,
+            copies: HashMap::new(),
+            in_file,
+            product_bounds: g.product_bounds.clone(),
+            bounds: g.bounds,
+            triangles: g.triangles,
+            products_with_geometry: g.products_with_geometry,
+            unsupported: g.unsupported.clone(),
+            seconds: g.seconds,
+            index: measure::Index::new(&g),
+            geometry: g,
+        }
+    }
+
+    /// How many numbers the elements take.
+    fn numbers(&self) -> usize {
+        self.product_bounds.len() + self.extra.len()
+    }
+
+    /// The element with this number.
+    fn product(&self, id: u32) -> u32 {
+        let k = (id as usize).checked_sub(self.product_bounds.len());
+        k.and_then(|k| self.extra.get(k).copied()).unwrap_or(id)
+    }
+
+    /// The state of every number.
+    fn states(&self, state: &[u32]) -> Vec<u32> {
+        let of = |p: &u32| state.get(*p as usize).copied().unwrap_or(HIDDEN);
+        let mut all = state.to_vec();
+        for p in &self.moved {
+            if let Some(s) = all.get_mut(*p as usize) {
+                *s |= HIDDEN;
+            }
+        }
+        all.extend(self.extra.iter().map(of));
+        all
+    }
+
+    /// Cut surfaces of moved elements get the number under which these are drawn.
+    fn renumber(&self) -> impl Fn(&mut [section::Cut]) + Send + 'static {
+        let first = self.product_bounds.len() as u32;
+        let moved = self.moved.len();
+        let new: HashMap<u32, u32> = self.extra[..moved].iter().copied().zip(first..).collect();
+        move |cuts| {
+            for c in cuts {
+                c.product = new.get(&c.product).copied().unwrap_or(c.product);
+            }
+        }
+    }
+}
+
+impl Buffers {
+    fn upload(device: &wgpu::Device, g: &Geometry) -> Buffers {
         let mk = |label: &str, data: &[u8], usage: wgpu::BufferUsages| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
@@ -371,10 +491,10 @@ impl GpuScene {
         };
         // Copies of shared meshes: those to draw as copies, and those to draw as own meshes.
         type Own<'a> = (u32, &'a MeshF, Option<[[f32; 4]; 3]>);
-        let mut own: Vec<Own> = g.inline.iter().map(|(p, m)| (*p, m, None)).collect();
+        let mut own: Vec<Own> = g.inline.iter().map(|(p, m)| (*p, &**m, None)).collect();
         let mut copies = Vec::new();
         for some in g.instances.chunk_by(|a, b| a.shared == b.shared) {
-            let Some(m) = g.shared.get(some[0].shared as usize) else {
+            let Some(m) = g.shared.get(some[0].shared as usize).map(|m| &**m) else {
                 continue;
             };
             if m.indices.is_empty() {
@@ -526,21 +646,13 @@ impl GpuScene {
             let data = bytemuck::cast_slice(&raw);
             instance_bufs.push(mk("instances", data, wgpu::BufferUsages::VERTEX));
         }
-        GpuScene {
+        Buffers {
             inline,
             shared_vb,
             shared_ib,
             shared,
             instance_bufs,
             groups,
-            product_bounds: g.product_bounds.clone(),
-            bounds: g.bounds,
-            triangles: g.triangles,
-            products_with_geometry: g.products_with_geometry,
-            unsupported: g.unsupported.clone(),
-            seconds: g.seconds,
-            index: measure::Index::new(&g),
-            geometry: Arc::new(g),
         }
     }
 }
@@ -716,8 +828,10 @@ pub struct Layer {
     bind_group: Option<wgpu::BindGroup>,
     /// Some element is transparent.
     any_clear: bool,
-    /// What each group of elements has to show.
-    kinds: Vec<u8>,
+    /// What each group of elements has to show: those of the file, and moved ones and copies.
+    kinds: [Vec<u8>; 2],
+    /// Counts the changes of places.
+    version: u32,
     /// Which elements are not shown.
     hidden: Vec<bool>,
     slots: [Slot; MAX_PLANES],
@@ -980,6 +1094,16 @@ impl Measure {
             Way::Angle => angle_text(self.distance.angle.unwrap_or_default()),
             _ => length,
         }
+    }
+
+    /// From the first place to the second, in metres, if it is about two places.
+    pub fn way(&self, space: Space) -> Option<[f64; 3]> {
+        let two = matches!(
+            self.distance.way,
+            Way::Direct | Way::Perpendicular | Way::Shortest
+        );
+        let [a, b] = self.distance.ends;
+        (two && self.place.is_none()).then(|| [0, 1, 2].map(|k| (b[k] - a[k]) * space.unit))
     }
 
     /// As a dimension on a drawing with these axes. None when it does not lie in the drawing: its
@@ -1291,8 +1415,8 @@ pub struct Viewer {
     /// Elements the cursor was over.
     bodies: RefCell<HashMap<Elem, Arc<Body>>>,
     planes: [Option<Plane>; MAX_PLANES],
-    cut_tx: mpsc::Sender<(u64, usize, CutBuffers)>,
-    cut_rx: mpsc::Receiver<(u64, usize, CutBuffers)>,
+    cut_tx: mpsc::Sender<(u64, usize, u32, CutBuffers)>,
+    cut_rx: mpsc::Receiver<(u64, usize, u32, CutBuffers)>,
     /// Without and with section planes.
     solid: [Pipes; 2],
     /// Transparent elements: first the depth of the nearest one, then its colour.
@@ -1586,7 +1710,8 @@ impl Viewer {
             state_buf: None,
             bind_group: None,
             any_clear: false,
-            kinds: Vec::new(),
+            kinds: Default::default(),
+            version: 0,
             hidden: Vec::new(),
             slots: Default::default(),
         });
@@ -1621,6 +1746,16 @@ impl Viewer {
         self.place_layers();
     }
 
+    /// Shows a file with elements at other places.
+    pub fn replace_scene(&mut self, key: u64, scene: GpuScene) {
+        if let Some(l) = self.layers.iter_mut().find(|l| l.key == key) {
+            l.scene = scene;
+            l.version += 1;
+            l.slots = Default::default();
+        }
+        self.place_layers();
+    }
+
     pub fn show_layer(&mut self, key: u64, visible: bool) {
         if let Some(l) = self.layers.iter_mut().find(|l| l.key == key) {
             l.visible = visible;
@@ -1635,7 +1770,7 @@ impl Viewer {
             l.place = l.position.matrix(space, g.unit, g.origin);
             l.back = l.place.inverse();
             l.base = base;
-            base += l.scene.product_bounds.len() as u32;
+            base += l.scene.numbers() as u32;
         }
         for s in &mut self.scans {
             s.settle(space);
@@ -1725,10 +1860,11 @@ impl Viewer {
         b[0].is_finite() && dot(gap, gap).sqrt() > size(a) + size(b)
     }
 
-    /// Bounds of an element, if it has a shape.
+    /// Bounds of an element and its copies, if it has a shape.
     pub fn bounds_of(&self, key: u64, product: u32) -> Option<[f32; 6]> {
         let l = self.layer(key)?;
         let b = *l.scene.product_bounds.get(product as usize)?;
+        let b = l.scene.copies.get(&product).map_or(b, |c| join(b, *c));
         (!b[0].is_nan()).then(|| l.placed(b))
     }
 
@@ -1842,8 +1978,9 @@ impl Viewer {
     /// Takes finished cut surfaces, and starts computing those that are missing. Each plane has
     /// one computation at a time; while a plane moves, the newest position is next.
     fn update_cuts(&mut self, ctx: &egui::Context) {
-        while let Ok((key, k, cut)) = self.cut_rx.try_recv() {
-            if let Some(l) = self.layers.iter_mut().find(|l| l.key == key) {
+        while let Ok((key, k, version, cut)) = self.cut_rx.try_recv() {
+            let same = |l: &&mut Layer| l.key == key && l.version == version;
+            if let Some(l) = self.layers.iter_mut().find(same) {
                 l.slots[k].pending = None;
                 l.slots[k].cut = Some(cut);
                 self.dirty = true;
@@ -1861,10 +1998,12 @@ impl Viewer {
                 s.pending = Some(plane);
                 let (g, device) = (l.scene.geometry.clone(), self.device.clone());
                 let (tx, ctx, key) = (self.cut_tx.clone(), ctx.clone(), l.key);
+                let (version, renumber) = (l.version, l.scene.renumber());
                 std::thread::spawn(move || {
-                    let cuts = section::cut(&g, plane.normal, plane.pos);
-                    tx.send((key, k, CutBuffers::new(&device, plane, k, &cuts)))
-                        .ok();
+                    let mut cuts = section::cut(&g, plane.normal, plane.pos);
+                    renumber(&mut cuts);
+                    let cuts = CutBuffers::new(&device, plane, k, &cuts);
+                    tx.send((key, k, version, cuts)).ok();
                     ctx.request_repaint();
                 });
             }
@@ -1915,7 +2054,8 @@ impl Viewer {
             .layers
             .partition_point(|l| l.base <= id)
             .checked_sub(1)?;
-        Some((k, id - self.layers[k].base))
+        let l = &self.layers[k];
+        Some((k, l.scene.product(id - l.base)))
     }
 
     fn size(&self) -> Option<[u32; 2]> {
@@ -2882,10 +3022,15 @@ impl Viewer {
         let Some(l) = self.layers.iter_mut().find(|l| l.key == key) else {
             return;
         };
-        l.kinds = l.scene.groups.kinds(state, HIDDEN, FADED);
         l.hidden = state.iter().map(|s| s & HIDDEN != 0).collect();
         l.any_clear = state.iter().any(|s| s >> 26 != 0 && s & HIDDEN == 0);
-        let bytes: &[u8] = bytemuck::cast_slice(state);
+        let all = l.scene.states(state);
+        let kinds = |b: &Buffers| b.groups.kinds(&all, HIDDEN, FADED);
+        l.kinds = [
+            kinds(&l.scene.buffers),
+            l.scene.more.as_ref().map(kinds).unwrap_or_default(),
+        ];
+        let bytes: &[u8] = bytemuck::cast_slice(&all);
         let fits = l
             .state_buf
             .as_ref()
@@ -3033,13 +3178,29 @@ impl Viewer {
         eye: &Eye,
         kinds: u8,
     ) {
-        let (scene, Some(bg)) = (&layer.scene, &layer.bind_group) else {
+        let Some(bg) = &layer.bind_group else {
             return;
         };
         pass.set_bind_group(0, bg, &[]);
+        let scene = &layer.scene;
+        let both = std::iter::once(&*scene.buffers).chain(&scene.more);
+        for (b, of) in both.zip(&layer.kinds) {
+            self.draw_buffers(b, of, pass, pipes, eye, kinds);
+        }
+    }
+
+    fn draw_buffers(
+        &self,
+        scene: &Buffers,
+        of: &[u8],
+        pass: &mut wgpu::RenderPass<'_>,
+        pipes: &Pipes,
+        eye: &Eye,
+        kinds: u8,
+    ) {
         let (mut buffer, mut copies) = (u32::MAX, None);
         let mut triangles = 0;
-        for d in scene.groups.seen(eye, &layer.kinds, kinds) {
+        for d in scene.groups.seen(eye, of, kinds) {
             let inst = d.mesh != INLINE;
             if copies != Some(inst) {
                 pass.set_pipeline(if inst { &pipes.inst } else { &pipes.inline });
@@ -4000,6 +4161,7 @@ mod tests {
         assert_eq!(text, "5000");
         assert!(ends[0].distance(glam::DVec2::new(1.0, 0.0)) < 1e-9);
         assert!(ends[1].distance(glam::DVec2::new(4.0, 4.0)) < 1e-9);
+        assert_eq!(m.way(space), Some([3.0, 4.0, 0.0005]));
         // From the front it would be 3 m long.
         assert_eq!(m.on_drawing(space, DVec3::X, DVec3::Z), None);
         // Only the horizontal part of a slope.
@@ -4104,10 +4266,10 @@ mod tests {
         let mut g = Geometry {
             unit: 1.0,
             shared: vec![
-                block([0.0; 3], [0.05, 0.05, 0.1], 4),
-                block([0.0; 3], [0.6, 0.6, 0.7], 6),
+                block([0.0; 3], [0.05, 0.05, 0.1], 4).into(),
+                block([0.0; 3], [0.6, 0.6, 0.7], 6).into(),
                 // Only used once.
-                block([0.0; 3], [2.0, 2.0, 9.0], 3),
+                block([0.0; 3], [2.0, 2.0, 9.0], 3).into(),
             ],
             ..Default::default()
         };
@@ -4133,7 +4295,7 @@ mod tests {
                     std::array::from_fn(|k| at[k] + b[k]),
                 );
                 let id = add([a[0], a[1], a[2], b[0], b[1], b[2]]);
-                g.inline.push((id, block(a, b, parts)));
+                g.inline.push((id, block(a, b, parts).into()));
             };
             own([0.0, 0.0, -0.2], [4.9, 4.9, 0.0], 1);
             own([0.0; 3], [0.3, 0.3, 2.8], 4);
@@ -4251,6 +4413,71 @@ mod tests {
         assert!(v.scans().is_empty());
     }
 
+    /// Moved elements are drawn at their new place only, copies there too.
+    #[test]
+    fn moved_elements_are_drawn_and_found() {
+        let size = [300, 200];
+        let Some(mut v) = view(size) else {
+            println!("skipped: nothing to draw with");
+            return;
+        };
+        let g = rooms(2);
+        let n = g.product_bounds.len();
+        // The tall thing at the edge; it is the last one.
+        let tall = n as u32 - 1;
+        let scene = GpuScene::upload(&v.device, g);
+        let source = scene.source();
+        v.add_layer(1, scene, Position::default());
+        // A second file: its elements have the numbers after these.
+        let scene = GpuScene::upload(&v.device, rooms(1));
+        v.add_layer(2, scene, Position::default());
+        v.show_layer(2, false);
+        let state = vec![0x4040ff; n];
+        v.set_state(1, &state);
+        let all = v.layer(1).unwrap().scene.bounds;
+        let was = v.bounds_of(1, tall).unwrap();
+        let far = 100.0;
+        let at = |v: &mut Viewer, x: f32| {
+            // Looks at where the tall one is, or would be.
+            v.camera.target = Vec3::new((was[0] + was[3]) * 0.5 + x, was[1], 7.5);
+            (v.camera.yaw, v.camera.pitch, v.camera.dist) = (-FRAC_PI_2, 0.0, 12.0);
+            v.dirty = true;
+            v.render(false);
+            v.pick(size[0] / 2, size[1] / 2)
+        };
+        assert_eq!(at(&mut v, 0.0), Some((1, tall)));
+        assert_eq!(at(&mut v, far), None);
+        let change = |v: &mut Viewer, moved: &[f32], copies: &[f32]| {
+            let list =
+                |l: &[f32]| -> Vec<_> { l.iter().map(|&x| (tall, [x as f64, 0.0, 0.0])).collect() };
+            let new = GpuScene::placed(&v.device, source.clone(), &list(moved), &list(copies));
+            v.replace_scene(1, new);
+            v.set_state(1, &state);
+        };
+        change(&mut v, &[far], &[]);
+        assert_eq!(at(&mut v, 0.0), None);
+        assert_eq!(at(&mut v, far), Some((1, tall)));
+        assert_eq!(v.bounds_of(1, tall).unwrap()[0], was[0] + far);
+        change(&mut v, &[], &[far, 2.0 * far]);
+        for x in [0.0, far, 2.0 * far] {
+            assert_eq!(at(&mut v, x), Some((1, tall)));
+        }
+        assert_eq!(v.bounds_of(1, tall).unwrap()[3], was[3] + 2.0 * far);
+        assert_eq!(
+            v.layer(1).unwrap().scene.bounds[3],
+            all[3].max(was[3] + 2.0 * far)
+        );
+        // Hidden: the copies too.
+        let mut hidden = state.clone();
+        hidden[tall as usize] |= HIDDEN;
+        v.set_state(1, &hidden);
+        assert_eq!(at(&mut v, far), None);
+        change(&mut v, &[], &[]);
+        assert_eq!(at(&mut v, 0.0), Some((1, tall)));
+        assert_eq!(at(&mut v, far), None);
+        assert_eq!(v.layer(1).unwrap().scene.bounds, all);
+    }
+
     /// `cargo test --release -p ifc-app -- --ignored --nocapture how_fast_is_a_scan`
     #[test]
     #[ignore]
@@ -4364,7 +4591,7 @@ mod tests {
         let scene = GpuScene::upload(&v.device, g);
         println!(
             "{count} elements, {} groups, sent in {:.1?}",
-            scene.groups.list.len(),
+            scene.buffers.groups.list.len(),
             start.elapsed()
         );
         v.add_layer(1, scene, Position::default());

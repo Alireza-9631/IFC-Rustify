@@ -59,6 +59,12 @@ const TASKS: &[(&str, &str)] = &[
          file, select elements and click Colour….",
     ),
     (
+        "Move or copy elements",
+        "Select them and click Move or copy… on the right. Type how far, or first use Measure \
+         from a point of the element to where it should go and click As measured. Parts, \
+         openings and the doors in them go along.",
+    ),
+    (
         "Find something",
         "Type a name, tag or GlobalId in the search box on the left. Advanced search combines \
          conditions, for example Length > 6000.",
@@ -162,6 +168,7 @@ const KEYS: &[(&str, &str)] = &[
     ("T", "Fade everything but the selection"),
     ("Shift+H", "Show everything"),
     ("C", "Colour the selected elements"),
+    ("G", "Move or copy the selected elements"),
     ("Del", "Delete the selected elements"),
     ("Esc", "Deselect, or cancel"),
     ("B", "Select with a box"),

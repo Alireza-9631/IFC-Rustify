@@ -994,6 +994,29 @@ impl<'a, 'p> Writer<'a, 'p> {
         }
     }
 
+    /// A new record number.
+    pub(crate) fn id(&mut self) -> u64 {
+        self.next += 1;
+        self.next - 1
+    }
+
+    pub(crate) fn guid(&mut self) -> Value {
+        self.guids.next()
+    }
+
+    /// Adds a record with these parameters.
+    pub(crate) fn add(&mut self, id: u64, class: &str, params: Vec<Value>) {
+        self.plan.added.push(Added {
+            id,
+            class: class.to_ascii_uppercase(),
+            params,
+        });
+    }
+
+    pub(crate) fn added(&mut self) -> &mut Vec<Added> {
+        &mut self.plan.added
+    }
+
     pub(crate) fn is_deleted(&self, r: u32) -> bool {
         self.plan.deleted[r as usize]
     }

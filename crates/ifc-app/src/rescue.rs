@@ -426,6 +426,14 @@ mod tests {
                 targets: vec![3],
                 color: 0x80ff0000,
             },
+            Edit::Move {
+                targets: vec![3],
+                by: [1.5, -0.1, 1e-7],
+            },
+            Edit::Copy {
+                targets: vec![3],
+                by: [0.0, 1000.0, 0.3],
+            },
             Edit::Schedules(Arc::new(vec![schedule::Schedule {
                 rec: Some(4),
                 name: "Plan".into(),

@@ -42,7 +42,7 @@ The window has a simple order: **left** you find elements and choose what is sho
   - Right-click a group to hide it, zoom to it, or add it to the selection.
   - **Select them** selects everything that is found; **Show everything** takes all filters away.
 - **The line above the 3D view** tells what is filtered, hidden or faded. Click one to take it away.
-- **Right panel:** zoom to, hide, show only, colour or delete the selected elements, or select
+- **Right panel:** zoom to, hide, show only, colour, move, copy or delete the selected elements, or select
   similar ones (same class, name, material, storey, tag or phase). Below are the attributes and
   property sets (including those from the type). Type a new name, tag or other text and **Apply** it
   to every selected element.
@@ -64,6 +64,14 @@ The window has a simple order: **left** you find elements and choose what is sho
 - **Colour… (C):** gives the selected elements a colour and transparency. It is written into the IFC
   file on saving. Parts that share a shape with others are given their own record, so the others
   keep their colour.
+- **Move or copy… (G):** moves the selected elements, or copies them once or several times. Type how
+  far in metres, or measure from a point of the element to where it should go and click **As
+  measured**. Parts of assemblies, openings, and the doors and windows in them go along; everything
+  else stays, also if it was placed relative to a moved element. In the file, elements get a new
+  `IfcLocalPlacement`. A copy is a new element with its own GlobalId, in the same storey, assembly
+  and groups, with the same type, property sets and material. Until you save and open the new file,
+  copies have the colour and data of their original, are selected with it, and are not counted in
+  the table.
 - **Picture… (Ctrl+P):** saves the 3D view as a PNG, up to 12,000 pixels wide, with the
   measurements if you want.
 - **Several files:** **Add file…** (or dropping files on the window) shows more IFC files together.

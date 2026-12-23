@@ -56,7 +56,7 @@ fn model(meshes: Vec<MeshF>) -> Geometry {
     Geometry {
         product_bounds: meshes.iter().map(bounds).collect(),
         bounds: [-100., -100., -100., 100., 100., 100.],
-        inline: (0..).zip(meshes).collect(),
+        inline: (0..).zip(meshes.into_iter().map(Into::into)).collect(),
         unit: 1.0,
         ..Default::default()
     }
