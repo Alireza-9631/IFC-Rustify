@@ -72,6 +72,17 @@ The window has a simple order: **left** you find elements and choose what is sho
   to its file. **Position…** moves a file (origin X, Y, Z in metres) and turns it (degrees about X,
   then Y, then Z, around its own zero point). Units may differ. **Save as…**
   does not move a file; merging does.
+- **Point clouds:** **Add file…** (or drop it on the window) also shows a laser scan together with the
+  model: LAS, LAZ, E57, PLY, XYZ, PTS or CSV. Up to 20 million points are shown; larger scans are
+  thinned out evenly.
+  - **Look** chooses the colours (of the scan, its brightness, by height, or one) and the size of the
+    points. Sections cut the scan too, and **Measure** finds its points, for example to see how far a
+    column stands from where it should be.
+  - Scans in map coordinates are put in the right place when the model says where it is on the map
+    (`IfcMapConversion`). If not, **Place… > Put it on the model** brings it near. Then measure from a
+    point of the scan to the same point of the model and click **Place… > Move as measured**. The
+    place is remembered for each scan.
+  - A scan is only for viewing: it is not saved in the IFC file and not in PDF or DXF drawings.
 - **Merge into one file…** (under the list of files) saves the open files as one IFC, each where you
   placed it, with the changes you have not saved yet. The open files stay as they are.
   - The first file gives the project and the units; lengths, areas, angles and so on of the others
@@ -227,6 +238,9 @@ undone and redone, and the app asks before unsaved changes would be lost.
 | X | Section on/off |
 | M | Measure on/off |
 | V | Saved views |
+| N | Notes |
+| L | Labels |
+| W | Walk through the model |
 | T | Fade everything but the selection on/off |
 | P | Parallel projection on/off |
 | Q | Best shading on/off |

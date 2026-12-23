@@ -14,6 +14,7 @@ use std::sync::{mpsc, Arc};
 
 mod assembly;
 mod checks;
+mod clouds;
 mod cull;
 mod documents;
 mod drawing;
@@ -24,6 +25,7 @@ mod labels;
 mod lists;
 mod notes;
 mod post;
+mod scans;
 mod sequence;
 mod session;
 mod smooth;
@@ -945,7 +947,11 @@ impl App {
 
     /// Opens a file next to the open ones.
     fn add_file(&mut self, path: PathBuf) {
-        if self.doc.model.is_none() {
+        if scans::is_cloud(&path) {
+            if self.busy.is_none() {
+                self.add_cloud(path);
+            }
+        } else if self.doc.model.is_none() {
             self.open_file(path);
         } else if self.busy.is_none() {
             self.load(path, true);
@@ -3075,7 +3081,10 @@ impl App {
             });
             if ui
                 .add_enabled(has_model && idle, egui::Button::new("Add file…"))
-                .on_hover_text("Show another IFC file together with this one")
+                .on_hover_text(
+                    "Show another IFC file or a point cloud (LAS, LAZ, E57, PLY, XYZ, PTS) \
+                     together with this one",
+                )
                 .clicked()
             {
                 self.want_open = true;
@@ -3210,9 +3219,15 @@ impl App {
     }
 
     fn open_dialog(&mut self, frame: &eframe::Frame) {
-        let dialog = rfd::FileDialog::new()
-            .set_parent(frame)
-            .add_filter("IFC", &["ifc", "IFC"]);
+        let mut dialog = rfd::FileDialog::new().set_parent(frame);
+        if self.adding {
+            let mut all = vec!["ifc"];
+            all.extend(ifc_core::cloud::ENDINGS);
+            dialog = dialog
+                .add_filter("IFC models and point clouds", &all)
+                .add_filter("Point clouds", ifc_core::cloud::ENDINGS);
+        }
+        let dialog = dialog.add_filter("IFC", &["ifc", "IFC"]);
         if self.adding {
             self.waiting.extend(dialog.pick_files().unwrap_or_default());
         } else if let Some(p) = dialog.pick_file() {
@@ -3933,7 +3948,9 @@ impl App {
         });
         // One after the other: the first one decides the coordinates of the view.
         if self.busy.is_none() && self.doc.geom_progress.is_none() {
-            if let Some(p) = self.waiting.pop_front() {
+            // (Scans last: they are placed by the model.)
+            let model = self.waiting.iter().position(|p| !scans::is_cloud(p));
+            if let Some(p) = self.waiting.remove(model.unwrap_or(0)) {
                 self.add_file(p);
             }
         }

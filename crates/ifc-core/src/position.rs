@@ -19,6 +19,63 @@ pub struct Space {
     pub origin: [f64; 3],
 }
 
+impl crate::Model {
+    /// Where the coordinates of a map (or survey) are in this model, if it says so
+    /// (`IfcMapConversion`, and the property set that stands for it in IFC2X3).
+    pub fn map_position(&self) -> Option<Position> {
+        let number = |v: Option<crate::step::Value>| v.and_then(|v| v.as_f64());
+        let names = [
+            "Eastings",
+            "Northings",
+            "OrthogonalHeight",
+            "XAxisAbscissa",
+            "XAxisOrdinate",
+        ];
+        let rec = (0..self.len() as u32).find(|&r| self.type_name(r) == "IFCMAPCONVERSION");
+        let of: [Option<f64>; 5] = match rec {
+            Some(r) => names.map(|n| number(self.attr(r, n))),
+            None => {
+                let named = |r: u32, n: &str| {
+                    let t = self.attr(r, "Name").and_then(|v| v.as_str());
+                    t.is_some_and(|t| t.eq_ignore_ascii_case(n))
+                };
+                let set = (0..self.len() as u32).find(|&r| {
+                    self.type_name(r) == "IFCPROPERTYSET" && named(r, "ePset_MapConversion")
+                });
+                let props = set.and_then(|r| self.attr(r, "HasProperties"));
+                let mut of = [None; 5];
+                if let Some(crate::step::Value::List(l)) = props {
+                    let props = l.iter().filter_map(|v| self.idx_of(v.as_ref_id()?));
+                    for r in props.into_iter().collect::<Vec<u32>>() {
+                        if let Some(k) = names.iter().position(|n| named(r, n)) {
+                            of[k] = number(self.attr(r, "NominalValue"));
+                        }
+                    }
+                }
+                of
+            }
+        };
+        let [Some(e), Some(n), h, x, y] = of else {
+            return None;
+        };
+        let (x, y) = match (x, y) {
+            (Some(x), Some(y)) if x.hypot(y) > 1e-9 => (x, y),
+            _ => (1.0, 0.0),
+        };
+        // From the map back: first turned, then moved.
+        let turn = -y.atan2(x).to_degrees();
+        let turned = Position {
+            at: [0.0; 3],
+            turn: [0.0, 0.0, turn],
+        };
+        let at = -(turned.rotation() * DVec3::new(e, n, h.unwrap_or(0.0)));
+        Some(Position {
+            at: at.to_array(),
+            ..turned
+        })
+    }
+}
+
 impl Position {
     pub fn is_zero(&self) -> bool {
         *self == Position::default()

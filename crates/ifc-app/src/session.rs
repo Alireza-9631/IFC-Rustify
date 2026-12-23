@@ -27,6 +27,8 @@ pub struct Session {
     labels: Option<labels::Saved>,
     organise: String,
     whole: bool,
+    /// Point clouds.
+    clouds: Vec<PathBuf>,
 }
 
 #[derive(Default)]
@@ -119,6 +121,7 @@ impl App {
             labels: Some(self.labels.save()),
             organise: self.doc.explore.field.clone(),
             whole: self.whole,
+            clouds: v.scans().iter().map(|s| s.look.path.clone()).collect(),
         })
     }
 
@@ -253,6 +256,8 @@ impl App {
         if !s.organise.is_empty() && s.organise != self.doc.explore.field {
             self.organise(s.organise);
         }
+        self.waiting
+            .extend(s.clouds.iter().filter(|p| p.exists()).cloned());
         self.status = format!("As you left it on {}.", s.date);
         let gone = s.files.iter().filter(|f| !f.path.exists()).count();
         if gone > 0 {

@@ -3,6 +3,7 @@
 pub mod assembly;
 pub mod bcf;
 pub mod clash;
+pub mod cloud;
 pub mod color;
 pub mod compare;
 pub mod csg;

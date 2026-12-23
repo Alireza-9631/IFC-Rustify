@@ -130,6 +130,11 @@ const TASKS: &[(&str, &str)] = &[
         "Use Measure and Section above the 3D view. Click the button again to stop.",
     ),
     (
+        "Compare the model with a laser scan",
+        "Add file… opens point clouds (LAS, LAZ, E57, PLY, XYZ, PTS). Place… on the left moves the \
+         scan to the model, and Measure (M) finds its points.",
+    ),
+    (
         "Plan the build order",
         "Tools > Build sequence. Select elements, click New step, and move the time slider.",
     ),

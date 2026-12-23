@@ -631,6 +631,10 @@ impl App {
             self.file_list(ui);
             ui.separator();
         }
+        if self.has_clouds() {
+            self.cloud_list(ui);
+            ui.separator();
+        }
         let Some(m) = self.doc.model.clone() else {
             return;
         };

@@ -1,12 +1,14 @@
 //! 3D viewer: uploads IFC geometry to the GPU, renders it into a texture shown by egui, and
 //! picks elements by rendering element ids.
 
+use crate::clouds::{self, Scan};
 use crate::cull::{self, Draw, Eye, Groups, Pace, EMPTY, INLINE};
 use crate::post::{self, Post, COLOR_FORMAT, DEPTH_FORMAT, MSAA};
 use crate::smooth::smooth;
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 use glam::{DMat3, DMat4, DVec3, Mat4, Vec3, Vec4};
+use ifc_core::cloud::Cloud;
 use ifc_core::geometry::{Geometry, MeshF};
 use ifc_core::measure::{self, Body, Distance, Feature, Shape, Touch, Way};
 use ifc_core::section;
@@ -1018,7 +1020,11 @@ const WAYS: [(&str, Way); 7] = [
     ("angle", Way::Angle),
 ];
 
-const NAMES: [&str; 11] = [
+/// A point of a point cloud.
+pub const SCAN_POINT: &str = "Point of the scan";
+
+const NAMES: [&str; 12] = [
+    SCAN_POINT,
     "Corner",
     "Middle",
     "Point on line",
@@ -1282,6 +1288,10 @@ pub struct Viewer {
     /// Left drag draws a selection box instead of orbiting.
     pub box_mode: bool,
     pub walk: Walk,
+    scans: Vec<Scan>,
+    scan_pipe: clouds::Pipe,
+    /// How much of the point clouds is drawn while the view moves.
+    share: f32,
     /// The mouse draws, and does not turn the view.
     pub frozen: bool,
     pub ink: Vec<Ink>,
@@ -1445,6 +1455,7 @@ impl Viewer {
             Pass::Solid,
         );
         let (cut_tx, cut_rx) = mpsc::channel();
+        let scan_pipe = clouds::Pipe::new(&device, COLOR_FORMAT, DEPTH_FORMAT, MSAA);
         Viewer {
             measures: Vec::new(),
             measure_from: None,
@@ -1491,6 +1502,9 @@ impl Viewer {
             box_mode: false,
             area: None,
             walk: Default::default(),
+            scans: Vec::new(),
+            scan_pipe,
+            share: 1.0,
             frozen: false,
             ink: Vec::new(),
             lines: Vec::new(),
@@ -1582,6 +1596,9 @@ impl Viewer {
             l.base = base;
             base += l.scene.product_bounds.len() as u32;
         }
+        for s in &mut self.scans {
+            s.settle(space);
+        }
         self.place_planes();
         self.dirty = true;
     }
@@ -1598,8 +1615,73 @@ impl Viewer {
 
     /// Bounds of the files that are shown.
     pub fn bounds(&self) -> [f32; 6] {
+        let scans = self.scans.iter().filter(|s| s.visible);
+        scans.fold(self.model_bounds(), |b, s| join(b, s.bounds()))
+    }
+
+    /// Without the point clouds.
+    fn model_bounds(&self) -> [f32; 6] {
         let shown = self.layers.iter().filter(|l| l.visible);
         shown.fold(EMPTY, |b, l| join(b, l.placed(l.scene.bounds)))
+    }
+
+    pub fn scans(&self) -> &[Scan] {
+        &self.scans
+    }
+
+    pub fn add_scan(&mut self, key: u64, cloud: Cloud, look: clouds::Look) {
+        let mut s = Scan::new(&self.device, &self.scan_pipe, key, cloud, look);
+        s.settle(self.space());
+        // (A careful start; it goes up as fast as the graphics card is.)
+        self.share = self.share.min(4e6 / s.cloud.points.len().max(1) as f32);
+        self.scans.push(s);
+        self.dirty = true;
+    }
+
+    pub fn remove_scan(&mut self, key: u64) {
+        self.scans.retain(|s| s.key != key);
+        self.dirty = true;
+    }
+
+    pub fn show_scan(&mut self, key: u64, visible: bool) {
+        for s in self.scans.iter_mut().filter(|s| s.key == key) {
+            s.visible = visible;
+        }
+        self.dirty = true;
+    }
+
+    pub fn set_look(&mut self, key: u64, look: clouds::Look) {
+        let space = self.space();
+        for s in self.scans.iter_mut().filter(|s| s.key == key) {
+            s.look = look.clone();
+            s.settle(space);
+        }
+        self.dirty = true;
+    }
+
+    /// How far to move a cloud (metres) to put the middle of its base on that of the model.
+    pub fn scan_way(&self, key: u64) -> Option<[f64; 3]> {
+        let a = self.scans.iter().find(|s| s.key == key)?.bounds();
+        let b = self.model_bounds();
+        let base = |b: [f32; 6]| [(b[0] + b[3]) * 0.5, (b[1] + b[4]) * 0.5, b[2]];
+        let (from, to) = (base(a), base(b));
+        let way = [0, 1, 2].map(|k| (to[k] as f64 - from[k] as f64) * self.space().unit);
+        way.iter().all(|x| x.is_finite()).then_some(way)
+    }
+
+    /// Is a cloud so far from the model that they do not belong together like this?
+    pub fn scan_far(&self, key: u64) -> bool {
+        let Some(s) = self.scans.iter().find(|s| s.key == key) else {
+            return false;
+        };
+        let (a, b) = (s.bounds(), self.model_bounds());
+        let size = |b: [f32; 6]| {
+            let d = [0, 1, 2].map(|k| (b[k + 3] - b[k]) as f64);
+            dot(d, d).sqrt()
+        };
+        // The room between the two boxes.
+        let gap = [0, 1, 2].map(|k| (a[k] - b[k + 3]).max(b[k] - a[k + 3]).max(0.0) as f64);
+        b[0].is_finite() && dot(gap, gap).sqrt() > size(a) + size(b)
     }
 
     /// Bounds of an element, if it has a shape.
@@ -1801,6 +1883,40 @@ impl Viewer {
 
     /// What there is to measure to within `reach` pixels of a place in the picture.
     pub fn target_at(&self, at: [f32; 2], reach: f32, find: Find) -> Option<Target> {
+        let t = self.target_on_model(at, reach, find);
+        if matches!(find, Find::Line | Find::Surface | Find::Centre) || self.scans.is_empty() {
+            return t;
+        }
+        let point = self.scan_point(at, reach * 0.7);
+        let Some((p, depth)) = point else { return t };
+        if t.is_some() {
+            // The model counts where it is in front, or as good as.
+            let [w, h] = self.size()?;
+            let x = ((at[0] + 1.0) * 0.5 * w as f32) as u32;
+            let y = ((1.0 - at[1]) * 0.5 * h as f32) as u32;
+            let hit = self.pick(x, y).and_then(|e| self.surface_at(e, at));
+            let room = 0.01 / self.space().unit as f32;
+            let front = |h: Hit| self.camera.depth(DVec3::from(h.point).as_vec3()) < depth + room;
+            if hit.is_some_and(front) {
+                return t;
+            }
+        }
+        let f = Feature::point(p.to_array());
+        Some(Target::new(SCAN_POINT, f, None, self.space().unit))
+    }
+
+    /// The point of a cloud at a place in the picture, and how deep it is.
+    fn scan_point(&self, at: [f32; 2], reach: f32) -> Option<(DVec3, f32)> {
+        let view = self.view_proj()?;
+        let size = self.size()?.map(|x| x as f32);
+        let shown = self.scans.iter().filter(|s| s.visible);
+        let near = shown.filter_map(|s| s.nearest(view, size, at, reach, &self.planes));
+        let near = near.max_by(|a, b| a.1.total_cmp(&b.1))?;
+        Some((near.0, self.camera.depth(near.0.as_vec3())))
+    }
+
+    /// The same, of an element.
+    fn target_on_model(&self, at: [f32; 2], reach: f32, find: Find) -> Option<Target> {
         let find = match find {
             Find::Angle | Find::Place => Find::Point,
             f => f,
@@ -2705,6 +2821,7 @@ impl Viewer {
 
     pub fn clear(&mut self) {
         self.layers.clear();
+        self.scans.clear();
         self.lines.clear();
         self.ink.clear();
         self.frozen = false;
@@ -2974,13 +3091,33 @@ impl Viewer {
                 self.full_detail
             };
             let start = std::time::Instant::now();
-            self.render_to(f, f.size, [0, 0], self.light_background, detail);
-            self.coarse = detail > self.full_detail;
+            let share = match moving {
+                true => self.share,
+                false => 1.0,
+            };
+            let scale = self.points;
+            self.render_to(
+                f,
+                f.size,
+                [0, 0],
+                self.light_background,
+                detail,
+                (share, scale),
+            );
+            self.coarse = detail > self.full_detail || share < 1.0;
             if moving {
                 // Wait for the graphics card, to know how long it takes.
                 self.device.poll(wgpu::PollType::wait_indefinitely()).ok();
                 let seconds = start.elapsed().as_secs_f32();
                 self.pace.took(seconds, self.drawn.get());
+                if self.scans.iter().any(|s| s.visible) {
+                    let k = match seconds {
+                        s if s > 0.040 => (0.030 / s).max(0.05),
+                        s if s < 0.016 => 1.25,
+                        _ => 1.0,
+                    };
+                    self.share = (self.share * k).clamp(0.02, 1.0);
+                }
             }
         }
     }
@@ -2993,10 +3130,16 @@ impl Viewer {
         origin: [u32; 2],
         white: bool,
         detail: f32,
+        // Of the point clouds: how much to draw, and pixels for one on the screen.
+        (share, scale): (f32, f32),
     ) {
         self.drawn.set(0);
         let view = self.part_of_view(full, origin, t.size);
         let eyes = self.write_globals(view, full[1], detail);
+        let scans = || self.scans.iter().filter(|s| s.visible);
+        for s in scans() {
+            s.prepare(&self.queue, view, t.size, scale, &self.planes);
+        }
         let mut enc = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -3040,6 +3183,9 @@ impl Viewer {
                 for l in self.layers.iter().filter(|l| l.visible) {
                     self.draw_cuts(l, &mut pass, &self.cap_line, true);
                 }
+            }
+            for s in scans() {
+                s.draw(&mut pass, &self.scan_pipe, share);
             }
             self.draw_all(&mut pass, &self.clear_depth, &eyes, cull::CLEAR);
             self.draw_all(&mut pass, &self.clear_color, &eyes, cull::CLEAR);
@@ -3088,7 +3234,10 @@ impl Viewer {
                     Some(f) => f,
                     None => self.post.frame(&self.device, want),
                 };
-                self.render_to(&f, size, start, white, self.full_detail);
+                // Points as large as on the screen, seen from as far away.
+                let on_screen = self.size().map_or(size[1], |s| s[1]);
+                let scale = self.points * size[1] as f32 / on_screen.max(1) as f32;
+                self.render_to(&f, size, start, white, self.full_detail, (1.0, scale));
                 if let Some(o) = &mut over {
                     self.draw_over(o, &f, size, start, with);
                 }
@@ -3941,6 +4090,124 @@ mod tests {
         g.instances = copies.concat();
         g.products_with_geometry = g.product_bounds.len();
         g
+    }
+
+    /// A flat square of points, 4 × 4 m, standing at `y` = 0 around the zero point of the scan.
+    fn wall_scan(n: usize) -> Cloud {
+        let points = (0..n * n).map(|i| {
+            // (In no order, as they are after reading.)
+            let i = i * 7919 % (n * n);
+            let at = |k: usize| (k as f32 + 0.5) / n as f32 * 4.0 - 2.0;
+            ifc_core::cloud::Point {
+                at: [at(i % n), 0.0, at(i / n)],
+                rgb: [255, 0, 0],
+                light: 90,
+            }
+        });
+        Cloud {
+            origin: [500.0, 0.0, 0.0],
+            points: points.collect(),
+            total: (n * n) as u64,
+            has_color: true,
+            has_light: true,
+            bounds: [-2.0, 0.0, -2.0, 2.0, 0.0, 2.0],
+        }
+    }
+
+    #[test]
+    fn a_scan_is_drawn_cut_and_found() {
+        let size = [300, 200];
+        let Some(mut v) = view(size) else {
+            println!("skipped: nothing to draw with");
+            return;
+        };
+        let scene = GpuScene::upload(&v.device, rooms(2));
+        v.add_layer(1, scene, Position::default());
+        v.add_scan(7, wall_scan(400), clouds::Look::default());
+        assert!(v.scan_far(7));
+        let mut look = clouds::Look::default();
+        look.at = v.scan_way(7).unwrap();
+        v.set_look(7, look.clone());
+        assert!(!v.scan_far(7));
+        let (b, m) = (v.scans()[0].bounds(), v.model_bounds());
+        assert!((b[0] + b[3] - m[0] - m[3]).abs() < 1e-3 && (b[2] - m[2]).abs() < 1e-3);
+
+        // In front of everything.
+        look.at[1] -= 30.0;
+        v.set_look(7, look);
+        let b = v.scans()[0].bounds();
+        let middle = [0, 1, 2].map(|k| (b[k] + b[k + 3]) * 0.5);
+        v.camera.target = Vec3::from(middle);
+        (v.camera.yaw, v.camera.pitch, v.camera.dist) = (FRAC_PI_2, 0.0, 6.0);
+        if v.camera.eye().y > middle[1] {
+            v.camera.yaw = -FRAC_PI_2;
+        }
+        let red = |v: &mut Viewer| {
+            v.render(false);
+            let f = &v.target.as_ref().unwrap().0;
+            let all = v.read(&f.result, [0, 0], size).unwrap();
+            let up = all.len() / 2;
+            [&all[..up], &all[up..]].map(|p| {
+                let red = p.chunks_exact(4).filter(|c| c[0] > 150 && c[1] < 90);
+                red.count()
+            })
+        };
+        let [above, below] = red(&mut v);
+        assert!(above > 5_000 && below > 5_000, "{above} {below}");
+        let t = v.target_at([0.1, 0.1], REACH, Find::Any).unwrap();
+        assert_eq!(t.name, SCAN_POINT);
+        let p = t.feature.at;
+        assert!((p[1] - middle[1] as f64).abs() < 1e-3);
+        assert!((p[0] - middle[0] as f64).abs() < 1.0 && p[2] > middle[2] as f64);
+
+        // Without its upper half.
+        let mut planes = [None; MAX_PLANES];
+        planes[0] = Some(Plane {
+            normal: [0.0, 0.0, 1.0],
+            pos: middle[2] as f64,
+        });
+        v.set_planes(planes);
+        let [cut, below] = red(&mut v);
+        assert!(cut < above / 20 && below > 5_000, "{cut} {below}");
+        let t = v.target_at([0.1, 0.3], REACH, Find::Any);
+        assert!(t.is_none_or(|t| t.name != SCAN_POINT));
+
+        v.set_planes([None; MAX_PLANES]);
+        v.show_scan(7, false);
+        assert_eq!(red(&mut v), [0, 0]);
+        v.remove_scan(7);
+        assert!(v.scans().is_empty());
+    }
+
+    /// `cargo test --release -p ifc-app -- --ignored --nocapture how_fast_is_a_scan`
+    #[test]
+    #[ignore]
+    fn how_fast_is_a_scan() {
+        let mut v = view([1400, 800]).unwrap();
+        let scene = GpuScene::upload(&v.device, rooms(1));
+        v.add_layer(1, scene, Position::default());
+        let cloud = wall_scan(4472);
+        let start = std::time::Instant::now();
+        v.add_scan(7, cloud, clouds::Look::default());
+        println!("20 million points, sent in {:.1?}", start.elapsed());
+        let mut look = clouds::Look::default();
+        look.at = v.scan_way(7).unwrap();
+        v.set_look(7, look);
+        v.fit(v.bounds());
+        let start = std::time::Instant::now();
+        v.render(false);
+        v.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+        println!("whole picture in {:.1?}", start.elapsed());
+        for _ in 0..12 {
+            let start = std::time::Instant::now();
+            v.render(true);
+            print!("{:.0?} ({:.0} %)  ", start.elapsed(), v.share * 100.0);
+        }
+        let start = std::time::Instant::now();
+        for k in 0..5 {
+            v.target_at([k as f32 * 0.02, 0.05], REACH, Find::Any);
+        }
+        println!("\n{:.1?} per cursor move", start.elapsed() / 5);
     }
 
     /// Leaving out what cannot be seen must not change the picture, nor what a click finds.
