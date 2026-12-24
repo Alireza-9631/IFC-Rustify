@@ -79,6 +79,15 @@ pub struct Rows {
 }
 
 impl Rows {
+    /// There are other elements now.
+    pub fn start_again(&mut self) {
+        self.cells.clear();
+        self.groups = None;
+        self.rows.clear();
+        self.totals = None;
+        self.dirty = true;
+    }
+
     fn flatten(&mut self) {
         self.rows.clear();
         let Some(g) = &self.groups else { return };

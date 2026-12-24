@@ -1,6 +1,6 @@
 use glam::{DAffine3, DVec3};
 use ifc_core::geometry::{build, Geometry};
-use ifc_core::place::{family, family_to_copy, placed, turning};
+use ifc_core::place::{family, family_to_copy, placed, repeated, turning, with_copies};
 use ifc_core::{Edit, Model, Value};
 
 fn model(name: &str) -> Model {
@@ -8,13 +8,23 @@ fn model(name: &str) -> Model {
     Model::open(format!("{dir}{name}").as_ref(), &|_, _| {}).unwrap()
 }
 
+/// With the copies in memory.
+fn grown(m: &Model, edits: &[Edit]) -> Model {
+    let new = with_copies(m, edits).unwrap();
+    let new = new.unwrap_or_else(|| m.clone());
+    assert!(new.inverse_is_right());
+    assert_eq!(new.count_dangling_refs(), m.count_dangling_refs());
+    new
+}
+
 fn saved(m: &Model, edits: &[Edit]) -> Model {
+    let m = &grown(m, edits);
     let plan = ifc_core::plan(m, edits).unwrap();
     let mut out = Vec::new();
     ifc_core::edit::write(m, &plan, &mut out, &mut |_| {}).unwrap();
     let new = Model::from_bytes(out).unwrap();
     assert_eq!(new.count_dangling_refs(), 0);
-    let mut ids = new.ids.clone();
+    let mut ids: Vec<u64> = new.ids.iter().copied().collect();
     ids.sort_unstable();
     ids.dedup();
     assert_eq!(ids.len(), new.len(), "an id is used twice");
@@ -231,6 +241,7 @@ fn copied_elements() {
                 let mut edits = vec![Edit::Copy {
                     targets: targets.clone(),
                     by,
+                    seed: 7,
                 }];
                 let away = [0.0, 7.0 / g.unit, 0.0];
                 if move_too {
@@ -299,7 +310,7 @@ fn copied_elements() {
     }
 }
 
-/// A copy gets the changed data and colour of its original, and none if that is deleted.
+/// A copy gets the data that its original has at that time. Later each is on its own.
 #[test]
 fn copies_with_other_changes() {
     let m = model("small_ifc4.ifc");
@@ -312,6 +323,7 @@ fn copies_with_other_changes() {
     let copy = Edit::Copy {
         targets: family_to_copy(&m, &[r]),
         by: [1.0, 0.0, 0.0],
+        seed: 7,
     };
     let prop = ifc_core::props::NewProp::parse("IfcText", "x").unwrap();
     let add = Edit::AddProp {
@@ -320,14 +332,188 @@ fn copies_with_other_changes() {
         name: "Note".into(),
         prop,
     };
-    let new = saved(&m, &[copy.clone(), add]);
-    let with = |p: &&ifc_core::model::Product| {
-        let sets = new.property_sets(p.rec);
-        sets.iter().any(|s| s.name == "Mine")
+    let with = |edits: &[Edit]| {
+        let new = saved(&m, edits);
+        let mine = |r: u32| new.property_sets(r).iter().any(|s| s.name == "Mine");
+        new.products.iter().filter(|p| mine(p.rec)).count()
     };
-    assert_eq!(new.products.iter().filter(with).count(), 2);
-    let gone = saved(&m, &[copy, Edit::Delete(vec![r])]);
-    assert!(gone.products.len() < m.products.len());
+    assert_eq!(with(&[copy.clone(), add.clone()]), 1);
+    let mut edits = vec![add, copy.clone()];
+    let first = m.products.len() as u32;
+    let more = repeated(&grown(&m, &edits), &edits, first);
+    assert_eq!(more.len(), 1);
+    edits.extend(more);
+    assert_eq!(with(&edits), 2);
+    // Without the original, the copy stays with its parts.
+    let delete = Edit::Delete(vec![r]);
+    let alone = saved(&m, std::slice::from_ref(&delete)).products.len();
+    let parts = family_to_copy(&m, &[r]).len();
+    let gone = saved(&m, &[copy, delete]);
+    assert_eq!(gone.products.len(), alone + parts);
+}
+
+/// In memory, a copy is the same as after saving and opening the new file.
+#[test]
+fn copies_are_full_elements() {
+    for name in FILES {
+        let m = model(name);
+        let g = shapes(&m);
+        let n = m.products.len();
+        let all: Vec<u32> = m.products.iter().map(|p| p.rec).collect();
+        let targets = family_to_copy(&m, &all);
+        let by = |x: f64| [x / g.unit, 0.0, 0.0];
+        let turn = |targets: Vec<u32>| Edit::Turn {
+            targets,
+            at: [0.0; 3],
+            axis: [0.0, 0.0, 1.0],
+            degrees: 30.0,
+        };
+        // Turned, copied, and these copied again after they were moved.
+        let mut edits = vec![
+            turn(targets.clone()),
+            Edit::Copy {
+                targets: targets.clone(),
+                by: by(20.0),
+                seed: 1,
+            },
+        ];
+        let one = grown(&m, &edits);
+        let copies =
+            |m: &Model| -> Vec<u32> { m.products[m.in_file().1..].iter().map(|p| p.rec).collect() };
+        edits.push(Edit::Move {
+            targets: copies(&one),
+            by: by(5.0),
+        });
+        let again = Edit::Copy {
+            targets: copies(&one),
+            by: by(100.0),
+            seed: 1,
+        };
+        edits.push(again);
+        let two = grown(&m, &edits);
+        assert_eq!(two.products.len(), n + 2 * targets.len());
+        assert_eq!(two.in_file(), (m.len(), n));
+        // One after the other gives the same as all at once.
+        let same = grown(&one, &edits);
+        let guids = |m: &Model| -> Vec<_> { m.products.iter().map(|p| p.guid.clone()).collect() };
+        assert_eq!(guids(&two), guids(&same));
+
+        let new = saved(&m, &edits);
+        let after = shapes(&new);
+        // As the 3D view makes them.
+        let made: Vec<_> = (n as u32..two.products.len() as u32)
+            .map(|p| two.origin(p).map(|o| (o.root, o.way)).unwrap())
+            .collect();
+        let moved = placed(&edits);
+        let ways = |p: u32| moved.get(&two.products[p as usize].rec).copied();
+        let copied: Vec<_> = (n as u32..)
+            .zip(made)
+            .map(|(p, x)| (x.0, ways(p).unwrap_or_default() * x.1))
+            .collect();
+        let old: Vec<_> = (0..n as u32).filter_map(|p| Some((p, ways(p)?))).collect();
+        let view = g.placed(&old, &copied);
+        assert_eq!(view.product_bounds.len(), two.products.len());
+        assert_eq!(view.products_with_geometry, after.products_with_geometry);
+        // The shapes made from the records in memory.
+        let inside = shapes(&two);
+        for (p, x) in (0..).zip(&two.products) {
+            let q = new.product_by_guid(&x.guid).unwrap();
+            let y = &new.products[q as usize];
+            assert_eq!((&x.name, &x.tag, x.class), (&y.name, &y.tag, y.class));
+            assert_eq!(two.product_by_guid(&x.guid), Some(p));
+            assert_eq!(two.product_of[&x.rec], p);
+            let node =
+                |m: &Model, c: u32| m.spatial.get(c as usize).map(|n| (n.name.clone(), n.count));
+            assert_eq!(node(&two, x.container), node(&new, y.container));
+            let sets = |m: &Model, r| -> Vec<String> {
+                let sets = m.property_sets(r);
+                let mut all: Vec<_> = sets
+                    .iter()
+                    .map(|s| format!("{} {}", s.name, s.props.len()))
+                    .collect();
+                all.sort();
+                all
+            };
+            assert_eq!(sets(&two, x.rec), sets(&new, y.rec));
+            match (bounds(&view, p), bounds(&after, q)) {
+                (Some(a), Some(b)) => {
+                    assert!(near(a, b, [0.0; 3], g.unit * 0.5), "{name} {a:?} {b:?}")
+                }
+                (a, b) => assert_eq!(a.is_none(), b.is_none(), "{name} {}", x.name),
+            }
+            // (There, what was moved is still at its place in the file.)
+            let o = two.origin(p).map(|o| (o.root, o.way));
+            if let Some((root, way)) = o.filter(|_| ways(p).is_none()) {
+                let should = g.placed(&[], &[(root, way)]);
+                let (a, b) = (bounds(&should, n as u32), bounds(&inside, p));
+                if let (Some(a), Some(b)) = (a, b) {
+                    assert!(near(a, b, [0.0; 3], g.unit * 0.5), "{name} {a:?} {b:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Changes of the copies only, and all copies deleted again.
+#[test]
+fn changed_copies() {
+    let m = model("small_ifc4.ifc");
+    let g = shapes(&m);
+    let n = m.products.len();
+    let is_wall = |p: &&ifc_core::model::Product| m.type_name(p.rec).starts_with("IFCWALL");
+    let wall = m.products.iter().find(is_wall).unwrap();
+    let mut edits = vec![Edit::Copy {
+        targets: family_to_copy(&m, &[wall.rec]),
+        by: [3.0 / g.unit, 0.0, 0.0],
+        seed: 5,
+    }];
+    let two = grown(&m, &edits);
+    let k = two.products[n..]
+        .iter()
+        .position(|p| p.name == wall.name)
+        .unwrap()
+        + n;
+    let copy = &two.products[k];
+    edits.push(Edit::SetAttr {
+        targets: vec![copy.rec],
+        attr: "Name".into(),
+        value: Value::string("Mine"),
+    });
+    edits.push(Edit::SetColor {
+        targets: vec![copy.rec],
+        color: 0x0000ff,
+    });
+    edits.push(Edit::SetProp {
+        targets: vec![copy.rec],
+        pset: "Pset_WallCommon".into(),
+        name: "FireRating".into(),
+        value: Some("REI999".into()),
+        like: None,
+    });
+    let new = saved(&m, &edits);
+    let after = shapes(&new);
+    let look = |guid: &str| {
+        let q = new.product_by_guid(guid).unwrap();
+        let p = &new.products[q as usize];
+        let fire = new.property_sets(p.rec).into_iter().flat_map(|s| s.props);
+        let fire = fire.filter(|x| x.name == "FireRating").map(|x| x.value);
+        (
+            p.name.to_string(),
+            after.product_colors[q as usize],
+            fire.collect::<Vec<_>>(),
+        )
+    };
+    let (a, b) = (look(&wall.guid), look(&copy.guid));
+    assert_eq!(a.0, &*wall.name);
+    assert_eq!(b.0, "Mine");
+    assert_eq!(b.1, 0x0000ff);
+    assert_ne!(a.1, b.1);
+    assert_eq!(b.2, ["REI999"]);
+    assert_ne!(a.2, b.2);
+    // Deleted: nothing of them is left.
+    edits.push(Edit::Delete(family(&two, &[copy.rec])));
+    let gone = saved(&m, &edits);
+    assert_eq!((gone.len(), gone.products.len()), (m.len(), n));
 }
 
 /// Joining files with changes gives the same as saving first and joining then.
@@ -345,6 +531,7 @@ fn moved_and_joined() {
                 Edit::Copy {
                     targets: family_to_copy(&m, &chosen),
                     by: [0.0, 0.0, 9.0 / g.unit],
+                    seed: 3,
                 },
                 Edit::Move {
                     targets: family(&m, &chosen),
@@ -356,6 +543,7 @@ fn moved_and_joined() {
                 turn: [0.0, 0.0, 30.0],
             };
             let joined = |m: &Model, edits: &[Edit]| {
+                let m = &grown(m, edits);
                 let plan = ifc_core::plan(m, edits).unwrap();
                 let part = Part {
                     model: m,
@@ -384,4 +572,51 @@ fn moved_and_joined() {
             }
         }
     }
+}
+
+/// `cargo test --release -p ifc-core --test place -- --ignored --nocapture how_fast`
+#[test]
+#[ignore]
+fn how_fast_are_copies() {
+    let mut m = model("small_ifc4.ifc");
+    let mut seed = 0;
+    let mut copy = |targets: Vec<u32>| {
+        seed += 1;
+        let by = [seed as f64, 0.0, 0.0];
+        Edit::Copy { targets, by, seed }
+    };
+    let size = std::env::var("ELEMENTS").ok().and_then(|n| n.parse().ok());
+    while m.products.len() < size.unwrap_or(300_000) {
+        let t = std::time::Instant::now();
+        let all: Vec<u32> = m.products.iter().map(|p| p.rec).collect();
+        let edits = [copy(family_to_copy(&m, &all))];
+        let a = t.elapsed();
+        let new = with_copies(&m, &edits).unwrap().unwrap();
+        let b = t.elapsed();
+        m = saved_only(&new, &edits);
+        println!("{}: {a:.2?} {b:.2?} {:.2?}", m.products.len(), t.elapsed());
+    }
+    println!("{} elements, {} records", m.products.len(), m.len());
+    let mut time = |what: &str, targets: Vec<u32>, times: usize| {
+        let edits: Vec<Edit> = (0..times).map(|_| copy(targets.clone())).collect();
+        let t = std::time::Instant::now();
+        let new = with_copies(&m, &edits).unwrap().unwrap();
+        let made = t.elapsed();
+        let t = std::time::Instant::now();
+        ifc_core::plan(&new, &edits).unwrap();
+        println!("{what}: {made:.2?}, and planning {:.2?}", t.elapsed());
+    };
+    let wall = |p: &&ifc_core::model::Product| m.type_name(p.rec) == "IFCWALL";
+    let walls: Vec<u32> = m.products.iter().filter(wall).map(|p| p.rec).collect();
+    let one = family_to_copy(&m, &walls[..1]);
+    time("one wall", one.clone(), 1);
+    time("one wall, 100 times", one, 100);
+    time("10,000 walls", family_to_copy(&m, &walls[..10_000]), 1);
+}
+
+fn saved_only(m: &Model, edits: &[Edit]) -> Model {
+    let mut out = Vec::new();
+    let plan = ifc_core::plan(m, edits).unwrap();
+    ifc_core::edit::write(m, &plan, &mut out, &mut |_| {}).unwrap();
+    Model::from_bytes(out).unwrap()
 }

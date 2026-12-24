@@ -102,6 +102,25 @@ pub struct Clashes {
     picked: Option<usize>,
 }
 
+impl Tools {
+    /// Forgets results about a file that has fewer elements now.
+    pub fn forget(&mut self, key: u64) {
+        if let Some(v) = &mut self.versions {
+            if v.result.as_ref().is_some_and(|r| r.files.contains(&key)) {
+                v.result = None;
+                v.rows.clear();
+                v.picked = None;
+            }
+        }
+        if let Some(c) = &mut self.clashes {
+            if c.result.as_ref().is_some_and(|r| r.files.contains(&key)) {
+                c.result = None;
+                c.picked = None;
+            }
+        }
+    }
+}
+
 /// Products of a file that are deleted.
 pub fn gone(d: &Doc) -> Vec<bool> {
     let plan = d.plan.as_ref().filter(|(g, _)| *g == d.generation);

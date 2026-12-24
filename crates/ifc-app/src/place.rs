@@ -1,9 +1,9 @@
 //! Moving, turning and copying the selected elements.
 
-use crate::viewer::GpuScene;
 use crate::*;
 use glam::DVec3;
 use ifc_core::place;
+use std::hash::{BuildHasher, Hasher, RandomState};
 
 /// The window.
 #[derive(Clone, Copy)]
@@ -247,24 +247,39 @@ impl App {
         if copies == 0 {
             self.status = format!("Moved {what}. {undo}");
             self.doc.edits.push(Edit::Move { targets, by });
+            self.edits_changed();
         } else {
             let times = match copies {
                 1 => String::new(),
                 n => format!(" {n} times"),
             };
-            self.status = format!(
-                "Copied {what}{times}. {undo} Until you save and open the new file, a copy has \
-                 the colour and data of the original, and is selected with it."
-            );
             let start = self.doc.edits.len();
-            self.doc.edits.extend((1..=copies).map(|k| Edit::Copy {
+            let first = m.products.len() as u32;
+            let mut all = self.doc.edits.clone();
+            all.extend((1..=copies).map(|k| Edit::Copy {
                 targets: targets.clone(),
                 by: by.map(|x| x * k as f64),
+                seed: RandomState::new().build_hasher().finish(),
             }));
-            let text = format!("copying {what}{times}");
-            self.doc.batches.push((start, copies, text));
+            let chosen = self.doc.selected.clone();
+            self.regrow("Copying", m, all, Some(start), move |app, all| {
+                let Some(all) = app.grown(all) else { return };
+                let count = all.len() - start;
+                app.doc.edits = all;
+                let text = format!("copying {what}{times}");
+                app.doc.batches.push((start, count, text));
+                // Go on with the new ones.
+                if let Some(m) = &app.doc.model {
+                    let new = first..m.products.len() as u32;
+                    let of = |p: &u32| m.origin(*p).is_some_and(|o| chosen.contains(&o.from));
+                    app.doc.selected = new.filter(of).collect();
+                    app.doc.focus = app.doc.selected.iter().min().copied();
+                    app.doc.part = None;
+                }
+                app.status = format!("Copied {what}{times}. The copies are selected now. {undo}");
+                app.edits_changed();
+            });
         }
-        self.edits_changed();
     }
 
     /// Shows the elements of a file where they are after the changes.
@@ -276,7 +291,7 @@ impl App {
         };
         let Some(d) = self.doc_mut(key) else { return };
         let Some(m) = d.model.clone() else { return };
-        let new = place::placed(&d.edits);
+        let new = regrow::shown(&m, &d.edits);
         if new == d.placed {
             return;
         }
@@ -285,11 +300,7 @@ impl App {
         let turn = d.places;
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
-            let of = |(r, by): (u32, glam::DAffine3)| Some((*m.product_of.get(&r)?, by));
-            let mut moved: Vec<_> = new.moved.into_iter().filter_map(of).collect();
-            moved.sort_unstable_by_key(|x| x.0);
-            let copies: Vec<_> = new.copies.into_iter().flatten().filter_map(of).collect();
-            let scene = GpuScene::placed(&device, source, &moved, &copies);
+            let scene = regrow::scene(&device, source, &m, &new.0);
             let done = move |app: &mut App| {
                 let current = app.doc_mut(key).filter(|d| d.places == turn);
                 let Some(state) = current.map(|d| d.state_3d.clone()) else {

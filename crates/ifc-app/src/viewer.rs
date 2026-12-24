@@ -355,14 +355,12 @@ pub struct Buffers {
 pub struct GpuScene {
     /// As in the file.
     buffers: Arc<Buffers>,
-    /// Moved elements and copies: they have numbers after those of all elements, and the
-    /// element with the number `extra[k]` is drawn again as number `k`.
+    /// Copies, and moved elements. These have numbers after those of all elements: number `k`
+    /// after them is the element `extra[k]`.
     more: Option<Buffers>,
     extra: Vec<u32>,
     /// Elements that are drawn only there.
     moved: HashSet<u32>,
-    /// Boxes around the copies of an element.
-    copies: HashMap<u32, [f32; 6]>,
     in_file: Arc<Geometry>,
     /// With what is moved and copied. Kept in memory for cutting and for finding points.
     pub geometry: Arc<Geometry>,
@@ -382,32 +380,28 @@ impl GpuScene {
         GpuScene::new(buffers, None, Vec::new(), HashSet::new(), g.clone(), g)
     }
 
-    /// The same file with elements at other places (see [`ifc_core::place`]).
+    /// The same file with elements at other places, and with copies after them (see
+    /// [`ifc_core::place`]).
     pub fn placed(
         device: &wgpu::Device,
         (buffers, in_file): (Arc<Buffers>, Arc<Geometry>),
         moved: &[(u32, DAffine3)],
         copies: &[(u32, DAffine3)],
     ) -> GpuScene {
-        let all: Vec<_> = moved.iter().chain(copies).copied().collect();
-        let first = in_file.product_bounds.len() as u32;
-        let some = in_file.some(&all, first);
+        let n = in_file.product_bounds.len() as u32;
+        let first = n + copies.len() as u32;
+        let new = (n..).zip(copies.iter().chain(moved));
+        let all: Vec<_> = new.map(|(k, x)| (x.0, k, x.1)).collect();
+        debug_assert_eq!(all.len() as u32 + n, first + moved.len() as u32);
+        let some = in_file.some(&all);
         let more = (!all.is_empty()).then(|| Buffers::upload(device, &some));
         let g = match all.is_empty() {
             true => in_file.clone(),
             false => Arc::new(in_file.placed(moved, copies)),
         };
-        let extra = all.iter().map(|x| x.0).collect();
-        let mut boxes: HashMap<u32, [f32; 6]> = HashMap::new();
-        let at = in_file.some(copies, 0).boxes(copies.len());
-        for ((p, _), b) in copies.iter().zip(at) {
-            let all = boxes.entry(*p).or_insert(EMPTY);
-            *all = join(*all, b);
-        }
-        let moved = moved.iter().map(|x| x.0).collect();
-        let mut scene = GpuScene::new(buffers, more, extra, moved, in_file, g);
-        scene.copies = boxes;
-        scene
+        let extra: Vec<u32> = moved.iter().map(|x| x.0).collect();
+        let moved = extra.iter().copied().collect();
+        GpuScene::new(buffers, more, extra, moved, in_file, g)
     }
 
     /// What [`Self::placed`] starts from.
@@ -428,7 +422,6 @@ impl GpuScene {
             more,
             extra,
             moved,
-            copies: HashMap::new(),
             in_file,
             product_bounds: g.product_bounds.clone(),
             bounds: g.bounds,
@@ -456,6 +449,7 @@ impl GpuScene {
     fn states(&self, state: &[u32]) -> Vec<u32> {
         let of = |p: &u32| state.get(*p as usize).copied().unwrap_or(HIDDEN);
         let mut all = state.to_vec();
+        all.resize(self.product_bounds.len(), HIDDEN);
         for p in &self.moved {
             if let Some(s) = all.get_mut(*p as usize) {
                 *s |= HIDDEN;
@@ -468,8 +462,7 @@ impl GpuScene {
     /// Cut surfaces of moved elements get the number under which these are drawn.
     fn renumber(&self) -> impl Fn(&mut [section::Cut]) + Send + 'static {
         let first = self.product_bounds.len() as u32;
-        let moved = self.moved.len();
-        let new: HashMap<u32, u32> = self.extra[..moved].iter().copied().zip(first..).collect();
+        let new: HashMap<u32, u32> = self.extra.iter().copied().zip(first..).collect();
         move |cuts| {
             for c in cuts {
                 c.product = new.get(&c.product).copied().unwrap_or(c.product);
@@ -1869,11 +1862,10 @@ impl Viewer {
         b[0].is_finite() && dot(gap, gap).sqrt() > size(a) + size(b)
     }
 
-    /// Bounds of an element and its copies, if it has a shape.
+    /// Bounds of an element, if it has a shape.
     pub fn bounds_of(&self, key: u64, product: u32) -> Option<[f32; 6]> {
         let l = self.layer(key)?;
         let b = *l.scene.product_bounds.get(product as usize)?;
-        let b = l.scene.copies.get(&product).map_or(b, |c| join(b, *c));
         (!b[0].is_nan()).then(|| l.placed(b))
     }
 
@@ -4510,6 +4502,8 @@ mod tests {
                 |l: &[f32]| -> Vec<_> { l.iter().map(|&x| (tall, along_x(x as f64))).collect() };
             let new = GpuScene::placed(&v.device, source.clone(), &list(moved), &list(copies));
             v.replace_scene(1, new);
+            let mut state = state.clone();
+            state.resize(n + copies.len(), 0x4040ff);
             v.set_state(1, &state);
         };
         change(&mut v, &[far], &[]);
@@ -4517,19 +4511,26 @@ mod tests {
         assert_eq!(at(&mut v, far), Some((1, tall)));
         assert_eq!(v.bounds_of(1, tall).unwrap()[0], was[0] + far);
         change(&mut v, &[], &[far, 2.0 * far]);
-        for x in [0.0, far, 2.0 * far] {
-            assert_eq!(at(&mut v, x), Some((1, tall)));
+        // Each is an element of its own.
+        for (x, p) in [(0.0, tall), (far, tall + 1), (2.0 * far, tall + 2)] {
+            assert_eq!(at(&mut v, x), Some((1, p)));
+            assert_eq!(v.bounds_of(1, p).unwrap()[3], was[3] + x);
         }
-        assert_eq!(v.bounds_of(1, tall).unwrap()[3], was[3] + 2.0 * far);
         assert_eq!(
             v.layer(1).unwrap().scene.bounds[3],
             all[3].max(was[3] + 2.0 * far)
         );
-        // Hidden: the copies too.
+        // Moved ones, next to copies.
+        change(&mut v, &[-far], &[far]);
+        for (x, p) in [(0.0, None), (-far, Some(tall)), (far, Some(tall + 1))] {
+            assert_eq!(at(&mut v, x), p.map(|p| (1, p)));
+        }
+        // Hidden: only the copy.
         let mut hidden = state.clone();
-        hidden[tall as usize] |= HIDDEN;
+        hidden.push(0x4040ff | HIDDEN);
         v.set_state(1, &hidden);
         assert_eq!(at(&mut v, far), None);
+        assert_eq!(at(&mut v, -far), Some((1, tall)));
         change(&mut v, &[], &[]);
         assert_eq!(at(&mut v, 0.0), Some((1, tall)));
         assert_eq!(at(&mut v, far), None);

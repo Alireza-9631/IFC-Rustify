@@ -28,9 +28,13 @@ export (IFC2X3), select or delete elements, change their data, save, without wai
 
 Each source file starts with a line that says what it is for. How things work together:
 
-- A model is read once and never changed. Changes are a list of `Edit`s (`edit.rs`); saving writes the
+- What is read of a file never changes. Changes are a list of `Edit`s (`edit.rs`); saving writes the
   old records with the edits applied. After a change call `edits_changed()`, which raises
   `doc.generation`, so that everything calculated from the model is renewed.
+- Copies are the exception: `place::with_copies` gives a new `Model` that shares what was read and has the
+  records and products of the copies after it (`grow.rs`). Numbers stay valid when it grows. `doc.model` has
+  them, `doc.file` does not; `App::regrow` changes the model, the lists per element and the 3D view together.
+  `ifc_core::plan` needs the model with the copies.
 - Background work: `App::work(what, run, done)`. The result comes back as
   `Msg::Do(Box::new(move |app| …))`, which must set `app.busy = None`.
 - The 3D view uses the unit of the first file, relative to `space.origin`. Metres in the world are
@@ -71,4 +75,4 @@ cargo test --release -p ifc-app -- --ignored --nocapture how_fast
 - Attached documents: opening one with a click.
 - Curved shapes (advanced B-reps, NURBS) from a real program. The test bodies were made by hand.
 - Calculated quantities, compared with an independent program. Dimensions in a DXF, in a CAD program.
-- Moving elements while several files with different positions are open.
+- Moving elements, turning and copying them while several files with different positions are open.

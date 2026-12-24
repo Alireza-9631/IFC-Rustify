@@ -34,7 +34,9 @@ pub struct ValueList {
 impl ValueList {
     /// The place of a product's value in `counts`.
     pub fn at(&self, product: u32) -> usize {
-        (self.data.of[product as usize] as usize).min(self.data.texts.len())
+        let of = self.data.of.get(product as usize);
+        of.map_or(usize::MAX, |&k| k as usize)
+            .min(self.data.texts.len())
     }
 
     /// The places of all values of a product.
@@ -139,6 +141,16 @@ impl Default for Explore {
             pool: Vec::new(),
             chosen: None,
         }
+    }
+}
+
+impl Explore {
+    /// There are `n` elements now.
+    pub fn start_again(&mut self, n: u32) {
+        self.pool.retain(|p| *p < n);
+        self.rows.clear();
+        self.rows_dirty = true;
+        self.chosen = None;
     }
 }
 

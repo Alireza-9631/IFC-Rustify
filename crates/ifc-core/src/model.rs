@@ -1,12 +1,14 @@
 //! An opened IFC file: record index, schema, inverse references, products and the
 //! spatial structure.
 
+use crate::grow::{Origin, Stretch};
 use crate::schema::Schema;
 use crate::step::{self, for_each_ref, Rec, Value};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 
 pub const NONE: u32 = u32::MAX;
 
@@ -66,29 +68,63 @@ enum Lookup {
     Map(FxHashMap<u64, u32>),
 }
 
+/// What was read from a file, and the copies made since then (see [`crate::grow`]).
+#[derive(Clone)]
 pub struct Model {
     pub path: PathBuf,
-    data: Source,
+    data: Arc<Source>,
+    /// Text of the records that are not in the file.
+    pub(crate) more: Vec<u8>,
     pub schema: &'static Schema,
     /// `FILE_SCHEMA` identifier as written in the file.
     pub schema_id: String,
-    pub recs: Vec<Rec>,
-    pub ids: Vec<u64>,
-    lookup: Lookup,
+    pub recs: Stretch<Rec>,
+    pub ids: Stretch<u64>,
+    lookup: Arc<Lookup>,
+    pub(crate) more_ids: FxHashMap<u64, u32>,
     pub type_names: Vec<String>,
     /// Schema entity per interned type (None for unknown types).
     pub type_ent: Vec<Option<u16>>,
     pub type_flags: Vec<u16>,
-    inv_off: Vec<u32>,
-    inv: Vec<u32>,
+    inv_off: Arc<Vec<u32>>,
+    inv: Arc<Vec<u32>>,
+    /// Records whose references are others than in the file.
+    pub(crate) more_inv: FxHashMap<u32, Vec<u32>>,
     pub products: Vec<Product>,
+    /// Of the last products, which are not in the file.
+    pub(crate) origins: Vec<Origin>,
+    /// How many edits that make copies are taken in.
+    pub copied: usize,
     /// Record index → product index.
     pub product_of: FxHashMap<u32, u32>,
     pub guid_map: FxHashMap<Box<str>, u32>,
     pub spatial: Vec<SpatialNode>,
     pub spatial_of: FxHashMap<u32, u32>,
     pub load_seconds: f32,
-    assemblies: std::sync::OnceLock<crate::assembly::Assemblies>,
+    pub(crate) assemblies: std::sync::OnceLock<Arc<crate::assembly::Assemblies>>,
+}
+
+/// The flags of an entity type.
+pub(crate) fn kinds(schema: &Schema, e: Option<u16>) -> u16 {
+    const KINDS: [(&str, u16); 9] = [
+        ("IfcRoot", flags::ROOT),
+        ("IfcProduct", flags::PRODUCT),
+        ("IfcTypeObject", flags::TYPE_OBJECT),
+        ("IfcSpatialStructureElement", flags::SPATIAL),
+        ("IfcSpatialElement", flags::SPATIAL),
+        ("IfcProject", flags::SPATIAL | flags::PROJECT),
+        ("IfcRelationship", flags::RELATIONSHIP),
+        ("IfcPropertyDefinition", flags::PROPERTY_DEF),
+        ("IfcMaterialDefinition", flags::KEEP),
+    ];
+    let Some(e) = e else { return 0 };
+    let is = |a: &str| schema.entity(a).is_some_and(|a| schema.is_a(e, a));
+    let mut f = KINDS.iter().filter(|k| is(k.0)).fold(0, |f, k| f | k.1);
+    let name = &schema.def(e).name;
+    if name.starts_with("IfcMaterial") && !name.ends_with("Usage") {
+        f |= flags::KEEP;
+    }
+    f
 }
 
 /// Loading stages reported to the progress callback.
@@ -134,52 +170,27 @@ impl Model {
         };
 
         let type_ent: Vec<Option<u16>> = ix.type_names.iter().map(|t| schema.entity(t)).collect();
-        let anc = |name: &str| schema.entity(name);
-        let checks: Vec<(Option<u16>, u16)> = vec![
-            (anc("IfcRoot"), flags::ROOT),
-            (anc("IfcProduct"), flags::PRODUCT),
-            (anc("IfcTypeObject"), flags::TYPE_OBJECT),
-            (anc("IfcSpatialStructureElement"), flags::SPATIAL),
-            (anc("IfcSpatialElement"), flags::SPATIAL),
-            (anc("IfcProject"), flags::SPATIAL | flags::PROJECT),
-            (anc("IfcRelationship"), flags::RELATIONSHIP),
-            (anc("IfcPropertyDefinition"), flags::PROPERTY_DEF),
-            (anc("IfcMaterialDefinition"), flags::KEEP),
-        ];
-        let type_flags: Vec<u16> = type_ent
-            .iter()
-            .map(|e| {
-                let Some(e) = *e else { return 0 };
-                let mut f = 0;
-                for (a, bit) in &checks {
-                    if let Some(a) = a {
-                        if schema.is_a(e, *a) {
-                            f |= bit;
-                        }
-                    }
-                }
-                let name = &schema.def(e).name;
-                if name.starts_with("IfcMaterial") && !name.ends_with("Usage") {
-                    f |= flags::KEEP;
-                }
-                f
-            })
-            .collect();
+        let type_flags = type_ent.iter().map(|&e| kinds(schema, e)).collect();
 
         let mut model = Model {
             path,
-            data,
+            data: Arc::new(data),
+            more: Vec::new(),
             schema,
             schema_id: ix.schema_id,
-            recs: ix.recs,
-            ids: ix.ids,
-            lookup,
+            recs: Stretch::new(ix.recs),
+            ids: Stretch::new(ix.ids),
+            lookup: Arc::new(lookup),
+            more_ids: FxHashMap::default(),
             type_names: ix.type_names,
             type_ent,
             type_flags,
-            inv_off: Vec::new(),
-            inv: Vec::new(),
+            inv_off: Default::default(),
+            inv: Default::default(),
+            more_inv: FxHashMap::default(),
             products: Vec::new(),
+            origins: Vec::new(),
+            copied: 0,
             product_of: FxHashMap::default(),
             guid_map: FxHashMap::default(),
             spatial: Vec::new(),
@@ -202,13 +213,21 @@ impl Model {
     /// Which elements are parts of which; worked out the first time.
     pub fn assemblies(&self) -> &crate::assembly::Assemblies {
         self.assemblies
-            .get_or_init(|| crate::assembly::Assemblies::new(self))
+            .get_or_init(|| Arc::new(crate::assembly::Assemblies::new(self)))
     }
 
     // ----- basic access ----------------------------------------------------------------------
 
+    /// The file as it was read.
     pub fn data(&self) -> &[u8] {
         &self.data
+    }
+
+    fn bytes(&self, from: u64, to: u64) -> &[u8] {
+        match from.checked_sub(self.data.len() as u64) {
+            None => &self.data[from as usize..to as usize],
+            Some(at) => &self.more[at as usize..(at + to - from) as usize],
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -224,22 +243,23 @@ impl Model {
     }
 
     pub fn idx_of(&self, id: u64) -> Option<u32> {
-        match &self.lookup {
+        let known = match &*self.lookup {
             Lookup::Dense(v) => v.get(id as usize).copied().filter(|&i| i != NONE),
             Lookup::Map(m) => m.get(&id).copied(),
-        }
+        };
+        known.or_else(|| self.more_ids.get(&id).copied())
     }
 
     /// Full record text `#id=TYPE(...);`.
     pub fn rec_bytes(&self, idx: u32) -> &[u8] {
         let r = self.recs[idx as usize];
-        &self.data[r.start as usize..(r.start + r.len as u64) as usize]
+        self.bytes(r.start, r.start + r.len as u64)
     }
 
     /// Parameter list text, from `(` up to (not including) the closing `;`.
     pub fn params_bytes(&self, idx: u32) -> &[u8] {
         let r = self.recs[idx as usize];
-        &self.data[(r.start + r.pofs as u64) as usize..(r.start + r.len as u64 - 1) as usize]
+        self.bytes(r.start + r.pofs as u64, r.start + r.len as u64 - 1)
     }
 
     pub fn params(&self, idx: u32) -> Result<Vec<Value>, String> {
@@ -285,7 +305,15 @@ impl Model {
 
     /// Records that reference `idx` (one entry per reference).
     pub fn referrers(&self, idx: u32) -> &[u32] {
+        if !self.more_inv.is_empty() {
+            if let Some(l) = self.more_inv.get(&idx) {
+                return l;
+            }
+        }
         let i = idx as usize;
+        if i + 1 >= self.inv_off.len() {
+            return &[];
+        }
         &self.inv[self.inv_off[i] as usize..self.inv_off[i + 1] as usize]
     }
 
@@ -355,8 +383,27 @@ impl Model {
                 }
             });
         });
-        self.inv_off = off;
-        self.inv = inv;
+        self.inv_off = Arc::new(off);
+        self.inv = Arc::new(inv);
+    }
+
+    pub(crate) fn product(&self, rec: u32) -> Product {
+        let params = self.params(rec).unwrap_or_default();
+        let get = |name: &str| -> Box<str> {
+            self.attr_index(rec, name)
+                .and_then(|i| params.get(i))
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .into_boxed_str()
+        };
+        Product {
+            rec,
+            class: self.recs[rec as usize].ty,
+            container: NONE,
+            guid: get("GlobalId"),
+            name: get("Name"),
+            tag: get("Tag"),
+        }
     }
 
     fn build_products(&mut self) {
@@ -364,27 +411,7 @@ impl Model {
         let recs: Vec<u32> = (0..self.len() as u32)
             .filter(|&i| self.flags(i) & wanted != 0)
             .collect();
-        let products: Vec<Product> = recs
-            .par_iter()
-            .map(|&rec| {
-                let params = self.params(rec).unwrap_or_default();
-                let get = |name: &str| -> Box<str> {
-                    self.attr_index(rec, name)
-                        .and_then(|i| params.get(i))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default()
-                        .into_boxed_str()
-                };
-                Product {
-                    rec,
-                    class: self.recs[rec as usize].ty,
-                    container: NONE,
-                    guid: get("GlobalId"),
-                    name: get("Name"),
-                    tag: get("Tag"),
-                }
-            })
-            .collect();
+        let products: Vec<Product> = recs.par_iter().map(|&rec| self.product(rec)).collect();
         self.product_of = products
             .iter()
             .enumerate()

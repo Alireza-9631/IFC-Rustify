@@ -57,7 +57,15 @@ pub enum Edit {
         degrees: f64,
     },
     /// Copy these elements to a place this far from where they are.
-    Copy { targets: Vec<u32>, by: [f64; 3] },
+    /// Later edits can change the copies, which come after the other records and products (see
+    /// [`crate::place::with_copies`]).
+    Copy {
+        targets: Vec<u32>,
+        by: [f64; 3],
+        /// Any number of its own: the copies get the same GlobalIds each time.
+        #[serde(default)]
+        seed: u64,
+    },
     /// Write these calculated sizes (see [`crate::takeoff`]).
     Quantities(std::sync::Arc<Vec<crate::takeoff::Sizes>>),
     /// The build sequences are now these (see [`crate::schedule`]).
@@ -147,8 +155,13 @@ impl SavePlan {
     }
 }
 
-/// Works out every record to delete or rewrite for a list of edits.
+/// Works out every record to delete or rewrite for a list of edits. If there are copies among
+/// them, `m` must have these already (see [`crate::place::with_copies`]).
 pub fn plan(m: &Model, edits: &[Edit]) -> Result<SavePlan, String> {
+    let copies = edits.iter().filter(|e| matches!(e, Edit::Copy { .. }));
+    if copies.count() != m.copied {
+        return Err("the copies are not made yet".into());
+    }
     let mut st = Planner {
         m,
         plan: SavePlan {
@@ -201,7 +214,6 @@ pub fn plan(m: &Model, edits: &[Edit]) -> Result<SavePlan, String> {
     crate::groups::apply(m, edits, &mut plan)?;
     crate::documents::apply(m, edits, &mut plan)?;
     crate::takeoff::apply(m, edits, &mut plan)?;
-    // Last: a copy gets what the original has by now.
     crate::place::apply(m, edits, &mut plan)?;
     Ok(plan)
 }
@@ -674,9 +686,16 @@ pub(crate) fn write_with(
     let data = m.data();
     let mut prev_end = 0usize;
     let mut buf = Vec::new();
-    let n = m.len();
-    for i in 0..n {
-        let r = m.recs[i];
+    let write_changed = |i: u32, params: &[Value], buf: &mut Vec<u8>| {
+        buf.push(b'#');
+        buf.extend_from_slice(m.id(i).to_string().as_bytes());
+        buf.push(b'=');
+        buf.extend_from_slice(m.type_name(i).as_bytes());
+        write_list(params, buf);
+        buf.push(b';');
+    };
+    let n = m.recs.base().len();
+    for (i, r) in m.recs.base().iter().enumerate() {
         let start = r.start as usize;
         let end = start + r.len as usize;
         let gap = &data[prev_end..start];
@@ -692,14 +711,10 @@ pub(crate) fn write_with(
         match plan.patched.get(&(i as u32)) {
             Some(params) => {
                 buf.clear();
-                buf.push(b'#');
-                buf.extend_from_slice(m.ids[i].to_string().as_bytes());
-                buf.push(b'=');
-                buf.extend_from_slice(m.type_name(i as u32).as_bytes());
-                write_list(params, &mut buf);
-                buf.push(b';');
+                write_changed(i as u32, params, &mut buf);
                 out.write_all(&buf)?;
             }
+            None if m.recs.is_changed(i as u32) => out.write_all(m.rec_bytes(i as u32))?,
             None => out.write_all(&data[start..end])?,
         }
         if i % 1_000_000 == 0 {
@@ -712,6 +727,16 @@ pub(crate) fn write_with(
     } else {
         b"\n"
     };
+    // Copies.
+    for i in (n..m.len()).filter(|&i| !plan.deleted[i]) {
+        buf.clear();
+        buf.extend_from_slice(newline);
+        match plan.patched.get(&(i as u32)) {
+            Some(params) => write_changed(i as u32, params, &mut buf),
+            None => buf.extend_from_slice(m.rec_bytes(i as u32)),
+        }
+        out.write_all(&buf)?;
+    }
     for a in &plan.added {
         buf.clear();
         buf.extend_from_slice(newline);

@@ -35,7 +35,7 @@ fn merged_with(files: &[(&Model, Position)], plans: &[SavePlan], join: bool) -> 
     let report = write(&parts, Options { join }, &mut out, &mut |_| {}).unwrap();
     let m = Model::from_bytes(out).unwrap();
     assert_eq!(m.count_dangling_refs(), 0);
-    let mut ids = m.ids.clone();
+    let mut ids: Vec<u64> = m.ids.iter().copied().collect();
     ids.sort_unstable();
     ids.dedup();
     assert_eq!(ids.len(), m.len(), "an id is used twice");

@@ -26,6 +26,7 @@ mod lists;
 mod notes;
 mod place;
 mod post;
+mod regrow;
 mod rescue;
 mod scans;
 mod sequence;
@@ -572,7 +573,10 @@ type Batch = (usize, usize, String);
 struct Doc {
     /// Tells files apart, also in the 3D view.
     key: u64,
+    /// With the copies that the edits make.
     model: Option<Arc<Model>>,
+    /// Without them.
+    file: Option<Arc<Model>>,
 
     // Pending edits.
     edits: Vec<Edit>,
@@ -645,7 +649,7 @@ struct Doc {
     /// Last colours and visibility sent to the viewer, per product.
     state_3d: Vec<u32>,
     /// Where the 3D view shows the elements, and how often that changed.
-    placed: ifc_core::place::Placed,
+    placed: regrow::Shown,
     places: u64,
 }
 
@@ -1870,6 +1874,7 @@ impl App {
                                 .map(|t| viewer::class_color(m.class_name(t as u16)))
                                 .collect();
                             self.doc.model = Some(m.clone());
+                            self.doc.file = Some(m.clone());
                             self.doc.filter_dirty = true;
                             self.start_geometry(m);
                             self.find_rescue();
@@ -1960,6 +1965,7 @@ impl App {
                         d.file_colors = colors;
                         d.placed = Default::default();
                         d.rows.quantities = Some(Arc::new(sizes));
+                        d.fill_lists();
                         d.geom_progress = None;
                         d.state_sig = (u64::MAX, 0);
                         let position = d.position;
@@ -2688,7 +2694,31 @@ impl App {
         self.edits_changed();
     }
 
+    /// Where the last change begins in the list of edits.
+    fn last_edit(&self) -> usize {
+        let end = self.doc.edits.len();
+        let batch = self.doc.batches.last().filter(|b| b.0 + b.1 == end);
+        batch.map_or(end.saturating_sub(1), |b| b.0)
+    }
+
     fn undo(&mut self) {
+        let at = self.last_edit();
+        let copies = regrow::makes_copies(&self.doc.edits[at..]);
+        if let (true, Some(file)) = (copies, self.doc.file.clone()) {
+            if self.busy.is_none() {
+                let left = self.doc.edits[..at].to_vec();
+                self.regrow("Undoing", file, left, None, |app, r| {
+                    if app.grown(r).is_some() {
+                        app.undo_now();
+                    }
+                });
+            }
+            return;
+        }
+        self.undo_now();
+    }
+
+    fn undo_now(&mut self) {
         let end = self.doc.edits.len();
         if end == 0 {
             return;
@@ -2707,6 +2737,22 @@ impl App {
     }
 
     fn redo(&mut self) {
+        let next = self.doc.redo.last().filter(|x| regrow::makes_copies(&x.0));
+        if let (Some((more, _)), Some(m)) = (next, self.doc.model.clone()) {
+            if self.busy.is_none() {
+                let all = self.doc.edits.iter().chain(more).cloned().collect();
+                self.regrow("Copying", m, all, None, |app, r| {
+                    if app.grown(r).is_some() {
+                        app.redo_now();
+                    }
+                });
+            }
+            return;
+        }
+        self.redo_now();
+    }
+
+    fn redo_now(&mut self) {
         let mut redo = std::mem::take(&mut self.doc.redo);
         let Some((edits, batch)) = redo.pop() else {
             return;
@@ -4350,7 +4396,7 @@ fn hidden(deleted: &HashSet<u32>, plan: Option<&SavePlan>, rec: u32) -> bool {
     // Once planned, the plan decides: it may keep some selected records (the project, and
     // storeys that still hold elements).
     match plan {
-        Some(p) => p.deleted[rec as usize],
+        Some(p) => p.deleted.get(rec as usize).copied().unwrap_or_default(),
         None => deleted.contains(&rec),
     }
 }

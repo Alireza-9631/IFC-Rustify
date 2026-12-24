@@ -1000,6 +1000,10 @@ impl<'a, 'p> Writer<'a, 'p> {
         self.next - 1
     }
 
+    pub(crate) fn set_guids(&mut self, guids: Guids) {
+        self.guids = guids;
+    }
+
     pub(crate) fn guid(&mut self) -> Value {
         self.guids.next()
     }
@@ -1011,10 +1015,6 @@ impl<'a, 'p> Writer<'a, 'p> {
             class: class.to_ascii_uppercase(),
             params,
         });
-    }
-
-    pub(crate) fn added(&mut self) -> &mut Vec<Added> {
-        &mut self.plan.added
     }
 
     pub(crate) fn is_deleted(&self, r: u32) -> bool {

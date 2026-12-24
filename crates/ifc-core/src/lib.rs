@@ -15,6 +15,7 @@ pub mod edit;
 pub mod geometry;
 pub mod gltf;
 pub mod groups;
+pub mod grow;
 pub mod measure;
 pub mod merge;
 pub mod model;

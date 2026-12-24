@@ -70,11 +70,11 @@ The window has a simple order: **left** you find elements and choose what is sho
   far in metres, or measure from a point of the element to where it should go and click **As
   measured**. Parts of assemblies, openings, and the doors and windows in them go along; everything
   else stays, also if it was placed relative to a moved element. In the file, elements get a new
-  `IfcLocalPlacement`. **Turn** in the same window turns the selected elements by an angle, around their
-  middle or the first point of the last measurement, and around the upright, X or Y axis. A copy is a new element with its own GlobalId, in the same storey, assembly
-  and groups, with the same type, property sets and material. Until you save and open the new file,
-  copies have the colour and data of their original, are selected with it, and are not counted in
-  the table.
+  `IfcLocalPlacement`. **Turn** in the same window turns the selected elements by an angle, around
+  their middle or the first point of the last measurement, and around the upright, X or Y axis. A copy
+  is a new element with its own GlobalId, in the same storey, assembly and groups, with the same type,
+  property sets, material, colour and data. It is there at once like any other element: select, count,
+  colour, change, move or copy it. After copying, the copies are selected.
 - **Picture… (Ctrl+P):** saves the 3D view as a PNG, up to 12,000 pixels wide, with the
   measurements if you want.
 - **Several files:** **Add file…** (or dropping files on the window) shows more IFC files together.

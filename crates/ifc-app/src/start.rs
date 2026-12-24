@@ -62,7 +62,7 @@ const TASKS: &[(&str, &str)] = &[
         "Move or copy elements",
         "Select them and click Move, turn, copy… on the right. Type how far, or first use Measure \
          from a point of the element to where it should go and click As measured. Parts, \
-         openings and the doors in them go along.",
+         openings and the doors in them go along. Copies are selected at once, to go on with them.",
     ),
     (
         "Turn elements",

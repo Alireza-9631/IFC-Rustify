@@ -82,14 +82,13 @@ impl Geometry {
         DAffine3::from_mat3_translation(t.matrix3, by)
     }
 
-    /// The shapes of some elements (product, and where it goes), under their numbers in the list
-    /// from `first` on.
-    pub fn some(&self, items: &[(u32, DAffine3)], first: u32) -> Geometry {
+    /// The shapes of some elements: the product, its number in the result, and where it goes.
+    pub fn some(&self, items: &[(u32, u32, DAffine3)]) -> Geometry {
         let mut at: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
         for (k, x) in items.iter().enumerate() {
             at.entry(x.0).or_default().push(k);
         }
-        let ways: Vec<DAffine3> = items.iter().map(|x| self.local(&x.1)).collect();
+        let ways: Vec<DAffine3> = items.iter().map(|x| self.local(&x.2)).collect();
         let of = |p: &u32| at.get(p).into_iter().flatten().copied();
         let mut g = Geometry {
             origin: self.origin,
@@ -106,13 +105,13 @@ impl Geometry {
                     *v = ways[k].transform_point3(p).as_vec3().to_array();
                 }
                 g.triangles += mesh.triangles();
-                g.inline.push((first + k as u32, Arc::new(mesh)));
+                g.inline.push((items[k].1, Arc::new(mesh)));
             }
         }
         for i in &self.instances {
             for k in of(&i.product) {
                 let mut i = i.clone();
-                i.product = first + k as u32;
+                i.product = items[k].1;
                 i.rows = turned(&i.rows, &ways[k]);
                 g.triangles += self.shared[i.shared as usize].triangles();
                 g.instances.push(i);
@@ -121,33 +120,33 @@ impl Geometry {
         g
     }
 
-    /// With elements moved, and with copies, which have the number of their original.
+    /// With elements moved, and with copies, which come after the other elements.
     pub fn placed(&self, moved: &[(u32, DAffine3)], copies: &[(u32, DAffine3)]) -> Geometry {
         let mut g = self.clone();
         let gone: FxHashSet<u32> = moved.iter().map(|x| x.0).collect();
         g.inline.retain(|x| !gone.contains(&x.0));
         g.instances.retain(|x| !gone.contains(&x.product));
-        let all: Vec<_> = moved.iter().chain(copies).copied().collect();
-        let more = self.some(&all, 0);
-        let boxes = more.boxes(all.len());
-        let number = |k: u32| all[k as usize].0;
-        let inline = more.inline.into_iter();
-        g.inline.extend(inline.map(|(k, m)| (number(k), m)));
-        g.instances.extend(more.instances.into_iter().map(|mut i| {
-            i.product = number(i.product);
-            i
-        }));
+        let n = self.product_bounds.len();
+        let all = moved.iter().map(|x| (x.0, x.0, x.1));
+        let copied = (n as u32..).zip(copies).map(|(k, x)| (x.0, k, x.1));
+        let more = self.some(&all.chain(copied).collect::<Vec<_>>());
+        let boxes = more.boxes(n + copies.len());
+        g.inline.extend(more.inline);
+        g.instances.extend(more.instances);
         g.instances.sort_by_key(|i| i.shared);
         g.triangles = g.inline.iter().map(|x| x.1.triangles()).sum::<usize>()
             + (g.instances.iter())
                 .map(|i| g.shared[i.shared as usize].triangles())
                 .sum::<usize>();
-        for (x, new) in moved.iter().zip(&boxes) {
+        for x in moved {
             if let Some(b) = g.product_bounds.get_mut(x.0 as usize) {
-                *b = *new;
+                *b = boxes[x.0 as usize];
             }
         }
-        let all = g.product_bounds.iter().chain(&boxes[moved.len()..]);
+        g.product_bounds.extend(&boxes[n..]);
+        let shown = |b: &[f32; 6]| !b[0].is_nan();
+        g.products_with_geometry += boxes[n..].iter().filter(|b| shown(b)).count();
+        let all = g.product_bounds.iter();
         if let Some(b) = all.filter(|b| !b[0].is_nan()).copied().reduce(|a, b| {
             std::array::from_fn(|k| {
                 if k < 3 {

@@ -67,7 +67,7 @@ impl Header {
             path,
             size: about.len(),
             modified: modified.as_nanos() as u64,
-            records: m.len(),
+            records: m.in_file().0,
             changes: 0,
             date: String::new(),
         })
@@ -110,7 +110,7 @@ fn kept(dir: &Path) -> Vec<(PathBuf, Header)> {
     all.into_iter().map(|(h, p)| (p, h)).collect()
 }
 
-fn read(path: &Path, records: usize, products: usize) -> Result<Changes, String> {
+fn read(path: &Path) -> Result<Changes, String> {
     let f = File::open(path).map_err(|e| e.to_string())?;
     let mut f = std::io::BufReader::new(f);
     f.read_line(&mut String::new()).map_err(|e| e.to_string())?;
@@ -119,7 +119,7 @@ fn read(path: &Path, records: usize, products: usize) -> Result<Changes, String>
         .batches
         .iter()
         .all(|b| b.1 > 0 && b.0 + b.1 <= c.edits.len());
-    if !batches || !c.edits.iter().all(|e| e.fits(records, products)) {
+    if !batches {
         return Err("they do not belong to this file".into());
     }
     Ok(c)
@@ -312,43 +312,67 @@ impl App {
         if self.doc.key != key {
             self.activate(key);
         }
-        let (Some(m), Some(r)) = (self.doc.model.clone(), &self.doc.rescue) else {
+        let Some(r) = &self.doc.rescue else {
             return;
         };
         let path = r.path.clone();
         self.work(
             "Bringing back your changes",
-            move |_| read(&path, m.len(), m.products.len()),
+            move |_| read(&path),
             move |res| {
                 Msg::Do(Box::new(move |app: &mut App| {
                     app.busy = None;
                     if app.doc.key != key {
                         return;
                     }
-                    app.doc.rescue_offer = None;
                     match res {
-                        Ok(c) => {
-                            // Something may have been changed before the question was answered.
-                            let at = app.doc.edits.len();
-                            app.doc.edits.extend(c.edits);
-                            let batches = c.batches.into_iter();
-                            app.doc
-                                .batches
-                                .extend(batches.map(|(k, n, what)| (k + at, n, what)));
-                            app.edits_changed();
-                            app.status = format!(
-                                "Your {} change(s) are back. They are not saved yet.",
-                                fmt_n(app.doc.changes())
-                            );
-                        }
-                        Err(e) => {
-                            // What is there stays; new changes go to another place.
-                            app.doc.rescue = None;
-                            app.error =
-                                Some(format!("The changes could not be brought back:\n{e}"));
-                        }
+                        Ok(c) => app.make_again(c),
+                        Err(e) => app.not_back(&e),
                     }
                 }))
+            },
+        );
+    }
+}
+
+impl App {
+    fn not_back(&mut self, e: &str) {
+        // What is there stays; new changes go to another place.
+        self.doc.rescue_offer = None;
+        self.doc.rescue = None;
+        self.error = Some(format!("The changes could not be brought back:\n{e}"));
+    }
+
+    /// Makes changes from before a crash again.
+    fn make_again(&mut self, c: Changes) {
+        let Some(m) = self.doc.model.clone() else {
+            return;
+        };
+        // Something may have been changed before the question was answered.
+        let at = self.doc.edits.len();
+        let all: Vec<Edit> = self.doc.edits.iter().cloned().chain(c.edits).collect();
+        let batches = c.batches;
+        self.regrow(
+            "Bringing back your changes",
+            m,
+            all,
+            None,
+            move |app, all| {
+                let all = match all {
+                    Ok(x) => x,
+                    Err(e) => return app.not_back(&e),
+                };
+                app.doc.rescue_offer = None;
+                app.doc.edits = all;
+                let batches = batches.into_iter();
+                app.doc
+                    .batches
+                    .extend(batches.map(|(k, n, what)| (k + at, n, what)));
+                app.edits_changed();
+                app.status = format!(
+                    "Your {} change(s) are back. They are not saved yet.",
+                    fmt_n(app.doc.changes())
+                );
             },
         );
     }
@@ -439,6 +463,7 @@ mod tests {
             Edit::Copy {
                 targets: vec![3],
                 by: [0.0, 1000.0, 0.3],
+                seed: u64::MAX,
             },
             Edit::Quantities(Arc::new(vec![(3, [Some(1.5), None, Some(1e-7), None])])),
             Edit::Schedules(Arc::new(vec![schedule::Schedule {
@@ -481,12 +506,13 @@ mod tests {
         let found = kept(&dir);
         assert_eq!(found.len(), 1);
         assert!(found[0].1.same_file(&h) && found[0].1 == h);
-        let back = read(&found[0].0, 100, 10).unwrap();
+        let back = read(&found[0].0).unwrap();
         assert_eq!(format!("{:?}", back.edits), format!("{:?}", c.edits));
         assert_eq!(back.batches, c.batches);
         // Not for a file with fewer records.
-        assert!(read(&found[0].0, 50, 10).is_err());
-        assert!(read(&found[0].0, 100, 2).is_err());
+        let fit = |records, products| back.edits.iter().all(|e| e.fits(records, products));
+        assert!(fit(100, 10));
+        assert!(!fit(50, 10) && !fit(100, 2));
 
         // Unanswered changes are never written over.
         let r = Rescue::new(&dir, &h).unwrap();
@@ -513,7 +539,7 @@ mod tests {
         std::fs::write(dir.join("b.json"), text).unwrap();
         let found = kept(&dir);
         assert_eq!(found.len(), 1);
-        assert!(read(&found[0].0, 100, 10).is_err() && found[0].0.exists());
+        assert!(read(&found[0].0).is_err() && found[0].0.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

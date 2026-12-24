@@ -6,21 +6,14 @@
 
 use crate::edit::{Edit, SavePlan};
 use crate::model::{flags, Model};
-use crate::props::real_text;
+use crate::props::{real_text, Guids};
 use crate::schedule::Writer;
 use crate::step::Value;
 use glam::{DAffine3, DMat3, DVec3};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-/// Where elements are after some edits: how each point goes from its place in the file to the new
-/// one, in the unit of the file.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Placed {
-    /// By record.
-    pub moved: FxHashMap<u32, DAffine3>,
-    /// Elements that were copied together.
-    pub copies: Vec<Vec<(u32, DAffine3)>>,
-}
+/// How each point of elements (by record) goes to its new place.
+pub type Ways = FxHashMap<u32, DAffine3>;
 
 /// Turning around a line through `at`.
 pub fn turning(at: [f64; 3], axis: [f64; 3], degrees: f64) -> DAffine3 {
@@ -40,47 +33,30 @@ fn still(t: &DAffine3) -> bool {
     t.matrix3.abs_diff_eq(DMat3::IDENTITY, 1e-12) && t.translation.abs().max_element() < 1e-6
 }
 
-impl Placed {
-    pub fn is_empty(&self) -> bool {
-        self.moved.is_empty() && self.copies.is_empty()
+fn go(moved: &mut FxHashMap<u32, DAffine3>, e: &Edit) {
+    let (targets, way) = match e {
+        Edit::Move { targets, by } => (targets, DAffine3::from_translation(DVec3::from(*by))),
+        Edit::Turn {
+            targets,
+            at,
+            axis,
+            degrees,
+        } => (targets, turning(*at, *axis, *degrees)),
+        _ => return,
+    };
+    for &t in targets {
+        let now = moved.entry(t).or_default();
+        *now = way * *now;
     }
 }
 
-pub fn placed(edits: &[Edit]) -> Placed {
-    let mut p = Placed::default();
-    for e in edits {
-        match e {
-            Edit::Move { targets, by } => {
-                let by = DAffine3::from_translation(DVec3::from(*by));
-                for &t in targets {
-                    let now = p.moved.entry(t).or_default();
-                    *now = by * *now;
-                }
-            }
-            Edit::Turn {
-                targets,
-                at,
-                axis,
-                degrees,
-            } => {
-                let turn = turning(*at, *axis, *degrees);
-                for &t in targets {
-                    let now = p.moved.entry(t).or_default();
-                    *now = turn * *now;
-                }
-            }
-            Edit::Copy { targets, by } => {
-                // From where they are now.
-                let at = |t: &u32| p.moved.get(t).copied().unwrap_or_default();
-                let by = DAffine3::from_translation(DVec3::from(*by));
-                p.copies
-                    .push(targets.iter().map(|t| (*t, by * at(t))).collect());
-            }
-            _ => {}
-        }
-    }
-    p.moved.retain(|_, by| !still(by));
-    p
+/// How each point of the elements (records) that are elsewhere after some edits goes from its
+/// place before to the new one, in the unit of the file.
+pub fn placed(edits: &[Edit]) -> Ways {
+    let mut moved = FxHashMap::default();
+    edits.iter().for_each(|e| go(&mut moved, e));
+    moved.retain(|_, by| !still(by));
+    moved
 }
 
 /// The relationships between two elements that go along: class, attribute of the element, and
@@ -205,38 +181,38 @@ struct Places<'a, 'p> {
     m: &'a Model,
     moved: &'a FxHashMap<u32, DAffine3>,
     all: FxHashMap<u32, All>,
-    /// Placements that change, and how what they place goes.
-    changed: FxHashMap<u32, DAffine3>,
-    /// Where new records of other changes are in the plan.
-    known: FxHashMap<u64, usize>,
+    /// Placements that change.
+    changed: FxHashSet<u32>,
 }
 
 pub(crate) fn apply(m: &Model, edits: &[Edit], plan: &mut SavePlan) -> Result<(), String> {
-    let mut p = placed(edits);
-    if p.is_empty() {
-        return Ok(());
+    let (first, copies) = (m.in_file().1, m.products.iter());
+    let copies = copies.skip(first).filter(|p| !plan.deleted[p.rec as usize]);
+    plan.copied = copies.count();
+    let mut moved = placed(edits);
+    moved.retain(|&r, _| !plan.deleted[r as usize] && movable(m, r));
+    plan.moved = moved.len();
+    match moved.is_empty() {
+        true => Ok(()),
+        false => Places::new(m, plan, &moved).shift(),
     }
-    let there = |r: u32, plan: &SavePlan| !plan.deleted[r as usize] && movable(m, r);
-    p.moved.retain(|&r, _| there(r, plan));
-    for c in &mut p.copies {
-        c.retain(|x| there(x.0, plan));
-    }
-    p.copies.retain(|c| !c.is_empty());
-    plan.moved = p.moved.len();
-    plan.copied = p.copies.iter().map(Vec::len).sum();
-    let mut x = Places {
-        w: Writer::new(m, plan),
-        m,
-        moved: &p.moved,
-        all: FxHashMap::default(),
-        changed: FxHashMap::default(),
-        known: FxHashMap::default(),
-    };
-    x.shift()?;
-    x.copy(&p.copies)
 }
 
-impl Places<'_, '_> {
+impl<'a, 'p> Places<'a, 'p> {
+    fn new(
+        m: &'a Model,
+        plan: &'p mut SavePlan,
+        moved: &'a FxHashMap<u32, DAffine3>,
+    ) -> Places<'a, 'p> {
+        Places {
+            w: Writer::new(m, plan),
+            m,
+            moved,
+            all: FxHashMap::default(),
+            changed: FxHashSet::default(),
+        }
+    }
+
     fn reference(&self, r: u32, attr: &str) -> Option<u32> {
         let id = self.m.attr(r, attr)?.as_ref_id()?;
         self.m.idx_of(id)
@@ -405,7 +381,7 @@ impl Places<'_, '_> {
                     _ => break,
                 }
             }
-            if self.changed.insert(top, by).is_some() {
+            if !self.changed.insert(top) {
                 continue;
             }
             let way = self.inside(Some(top), by);
@@ -417,165 +393,129 @@ impl Places<'_, '_> {
         Ok(())
     }
 
-    /// Where a placement goes by [`Self::shift`].
-    fn went(&self, p: Option<u32>) -> DAffine3 {
-        let up = |p: &u32| self.reference(*p, "PlacementRelTo");
-        std::iter::successors(p, up)
-            .take(64)
-            .find_map(|p| self.changed.get(&p).copied())
-            .unwrap_or_default()
-    }
-
-    fn copy(&mut self, copies: &[Vec<(u32, DAffine3)>]) -> Result<(), String> {
-        if copies.is_empty() {
-            return Ok(());
-        }
+    /// Copies elements that go along together, in a model without other changes. Gives the ids
+    /// of the copies.
+    fn copy(&mut self, set: &[(u32, DAffine3)]) -> Result<FxHashMap<u32, u64>, String> {
         let m = self.m;
-        // Copies to add to a list, by record or, for new ones, by their place in the plan.
-        let mut more: FxHashMap<(bool, u32, usize), Vec<Value>> = FxHashMap::default();
-        // What other changes added for the originals (such as new property sets).
-        let originals: FxHashSet<u64> = copies.iter().flatten().map(|x| m.id(x.0)).collect();
-        let mut added: FxHashMap<u64, Vec<(u32, usize)>> = FxHashMap::default();
-        for (i, a) in self.w.added().iter().enumerate() {
-            self.known.insert(a.id, i);
-            let Some(k) = list_of(m, &a.class) else {
-                continue;
-            };
-            for id in refs(a.params.get(k)) {
-                if originals.contains(&id) {
-                    added.entry(id).or_default().push((i as u32, k));
-                }
-            }
-        }
-        for set in copies {
-            let shifts: FxHashMap<u32, DAffine3> = set.iter().copied().collect();
-            let ids: FxHashMap<u32, u64> = set.iter().map(|x| (x.0, self.w.id())).collect();
-            // Placements of the originals, and those of their copies.
-            let mut places: FxHashMap<u32, (u64, DAffine3)> = FxHashMap::default();
-            for &(r, by) in set {
-                if let Some(p) = self.reference(r, "ObjectPlacement") {
-                    if !places.contains_key(&p) {
-                        let id = self.w.id();
-                        places.insert(p, (id, by));
-                    }
-                }
-            }
-            let mut done: FxHashSet<u32> = FxHashSet::default();
-            let mut links: FxHashSet<u32> = FxHashSet::default();
-            for &(r, by) in set {
-                let mut params = self.w.params(r)?;
-                let put = |params: &mut Vec<Value>, attr: &str, v: Value| {
-                    if let Some(x) = m.attr_index(r, attr).and_then(|k| params.get_mut(k)) {
-                        *x = v;
-                    }
-                };
-                put(&mut params, "GlobalId", self.w.guid());
-                let old = self.reference(r, "ObjectPlacement");
-                let shape = m.attr_index(r, "Representation");
-                let shape = shape.and_then(|k| params.get(k)?.as_ref_id());
-                let place = match old {
-                    None if shape.is_none() => None,
-                    None => Some(self.placement(None, by)),
-                    Some(p) => match places[&p] {
-                        (id, same) if same == by => {
-                            if done.insert(p) {
-                                self.place_copy(p, id, by, &places);
-                            }
-                            Some(id)
-                        }
-                        // It shares a placement with one that goes elsewhere.
-                        _ => {
-                            let up = self.reference(p, "PlacementRelTo");
-                            let by = self.went(up).inverse() * by;
-                            Some(self.placement(Some(p), by))
-                        }
-                    },
-                };
-                put(
-                    &mut params,
-                    "ObjectPlacement",
-                    place.map_or(Value::Null, Value::Ref),
-                );
-                if let Some(id) = shape {
-                    let new = self.shape(id, &mut more)?;
-                    put(&mut params, "Representation", Value::Ref(new));
-                }
-                self.w.add(ids[&r], m.type_name(r), params);
-
-                let me = Value::Ref(ids[&r]);
-                let mut seen: FxHashSet<u32> = FxHashSet::default();
-                for &rel in m.referrers(r) {
-                    if self.w.is_deleted(rel) || !seen.insert(rel) {
-                        continue;
-                    }
-                    let class = m.type_name(rel);
-                    if let Some(k) = list_of(m, class) {
-                        if refs(self.w.params(rel)?.get(k)).contains(&m.id(r)) {
-                            let list = more.entry((false, rel, k)).or_default();
-                            list.push(me.clone());
-                        }
-                        continue;
-                    }
-                    let Some(&(_, from, to)) = FAMILY.iter().find(|f| f.0 == class) else {
-                        continue;
-                    };
-                    let whole = self.reference(rel, from);
-                    if whole.is_some_and(|x| shifts.contains_key(&x)) {
-                        links.insert(rel);
-                    } else if to == "RelatedObjects" {
-                        // One more part of the same assembly.
-                        let k = m.attr_index(rel, to).unwrap_or(5);
-                        more.entry((false, rel, k)).or_default().push(me.clone());
-                    }
-                }
-                for &(i, k) in added.get(&m.id(r)).into_iter().flatten() {
-                    more.entry((true, i, k)).or_default().push(me.clone());
-                }
-            }
-            // The copies belong to each other as the originals do.
-            let mut links: Vec<u32> = links.into_iter().collect();
-            links.sort_unstable();
-            for rel in links {
-                let mut params = self.w.params(rel)?;
-                let class = m.type_name(rel);
-                let &(_, from, to) = FAMILY.iter().find(|f| f.0 == class).unwrap();
-                let new = |id: u64| ids.get(&m.idx_of(id)?).map(|&n| Value::Ref(n));
-                let mut whole = true;
-                for attr in [from, to] {
-                    let v = m.attr_index(rel, attr).and_then(|k| params.get_mut(k));
-                    match v {
-                        Some(Value::List(l)) => {
-                            *l = l.iter().filter_map(|v| new(v.as_ref_id()?)).collect();
-                            whole &= !l.is_empty();
-                        }
-                        Some(v) => match v.as_ref_id().and_then(new) {
-                            Some(n) => *v = n,
-                            None => whole = false,
-                        },
-                        None => whole = false,
-                    }
-                }
-                if whole {
-                    params[0] = self.w.guid();
+        // Copies to add to a list, by record and attribute.
+        let mut more: FxHashMap<(u32, usize), Vec<Value>> = FxHashMap::default();
+        let ids: FxHashMap<u32, u64> = set.iter().map(|x| (x.0, self.w.id())).collect();
+        // Placements of the originals, and those of their copies.
+        let mut places: FxHashMap<u32, (u64, DAffine3)> = FxHashMap::default();
+        for &(r, by) in set {
+            if let Some(p) = self.reference(r, "ObjectPlacement") {
+                if !places.contains_key(&p) {
                     let id = self.w.id();
-                    self.w.add(id, class, params);
+                    places.insert(p, (id, by));
                 }
             }
         }
-        for ((new, at, k), items) in more {
-            let mut params = match new {
-                true => self.w.added()[at as usize].params.clone(),
-                false => self.w.params(at)?,
+        let mut done: FxHashSet<u32> = FxHashSet::default();
+        let mut links: FxHashSet<u32> = FxHashSet::default();
+        // What is read of relationships: a storey can have a very long list of elements.
+        let mut lists: FxHashMap<u32, FxHashSet<u64>> = FxHashMap::default();
+        let mut wholes: FxHashMap<u32, Option<u32>> = FxHashMap::default();
+        for &(r, by) in set {
+            let mut params = m.params(r)?;
+            let put = |params: &mut Vec<Value>, attr: &str, v: Value| {
+                if let Some(x) = m.attr_index(r, attr).and_then(|k| params.get_mut(k)) {
+                    *x = v;
+                }
             };
+            put(&mut params, "GlobalId", self.w.guid());
+            let old = self.reference(r, "ObjectPlacement");
+            let shape = m.attr_index(r, "Representation");
+            let shape = shape.and_then(|k| params.get(k)?.as_ref_id());
+            let place = match old {
+                None if shape.is_none() => None,
+                None => Some(self.placement(None, by)),
+                Some(p) => match places[&p] {
+                    (id, same) if same == by => {
+                        if done.insert(p) {
+                            self.place_copy(p, id, by, &places);
+                        }
+                        Some(id)
+                    }
+                    // It shares a placement with one that goes elsewhere.
+                    _ => Some(self.placement(Some(p), by)),
+                },
+            };
+            let place = place.map_or(Value::Null, Value::Ref);
+            put(&mut params, "ObjectPlacement", place);
+            if let Some(id) = shape {
+                let new = self.shape(id, &mut more)?;
+                put(&mut params, "Representation", Value::Ref(new));
+            }
+            self.w.add(ids[&r], m.type_name(r), params);
+
+            let me = Value::Ref(ids[&r]);
+            let mut seen: FxHashSet<u32> = FxHashSet::default();
+            for &rel in m.referrers(r) {
+                if !seen.insert(rel) {
+                    continue;
+                }
+                let class = m.type_name(rel);
+                if let Some(k) = list_of(m, class) {
+                    if !lists.contains_key(&rel) {
+                        lists.insert(rel, refs(m.params(rel)?.get(k)).into_iter().collect());
+                    }
+                    if lists[&rel].contains(&m.id(r)) {
+                        more.entry((rel, k)).or_default().push(me.clone());
+                    }
+                    continue;
+                }
+                let Some(&(_, from, to)) = FAMILY.iter().find(|f| f.0 == class) else {
+                    continue;
+                };
+                let whole = *wholes
+                    .entry(rel)
+                    .or_insert_with(|| self.reference(rel, from));
+                if whole.is_some_and(|x| ids.contains_key(&x)) {
+                    links.insert(rel);
+                } else if to == "RelatedObjects" {
+                    // One more part of the same assembly.
+                    let k = m.attr_index(rel, to).unwrap_or(5);
+                    more.entry((rel, k)).or_default().push(me.clone());
+                }
+            }
+        }
+        // The copies belong to each other as the originals do.
+        let mut links: Vec<u32> = links.into_iter().collect();
+        links.sort_unstable();
+        for rel in links {
+            let mut params = m.params(rel)?;
+            let class = m.type_name(rel);
+            let &(_, from, to) = FAMILY.iter().find(|f| f.0 == class).unwrap();
+            let new = |id: u64| ids.get(&m.idx_of(id)?).map(|&n| Value::Ref(n));
+            let mut whole = true;
+            for attr in [from, to] {
+                let v = m.attr_index(rel, attr).and_then(|k| params.get_mut(k));
+                match v {
+                    Some(Value::List(l)) => {
+                        *l = l.iter().filter_map(|v| new(v.as_ref_id()?)).collect();
+                        whole &= !l.is_empty();
+                    }
+                    Some(v) => match v.as_ref_id().and_then(new) {
+                        Some(n) => *v = n,
+                        None => whole = false,
+                    },
+                    None => whole = false,
+                }
+            }
+            if whole {
+                params[0] = self.w.guid();
+                let id = self.w.id();
+                self.w.add(id, class, params);
+            }
+        }
+        for ((at, k), items) in more {
+            let mut params = self.w.params(at)?;
             if let Some(Value::List(l)) = params.get_mut(k) {
                 l.extend(items);
             }
-            match new {
-                true => self.w.added()[at as usize].params = params,
-                false => self.w.patch(at, params),
-            }
+            self.w.patch(at, params);
         }
-        Ok(())
+        Ok(ids)
     }
 
     /// The placement of a copy, relative to that of what it is copied with, if it was so before.
@@ -591,7 +531,7 @@ impl Places<'_, '_> {
             Some(&(new, same)) if same == by => (Value::Ref(new), DAffine3::IDENTITY),
             _ => {
                 let old = self.m.attr(p, "PlacementRelTo").unwrap_or(Value::Null);
-                (old, self.inside(Some(p), self.went(up).inverse() * by))
+                (old, self.inside(Some(p), by))
             }
         };
         let axis = self.axis(Some(p), way);
@@ -602,51 +542,187 @@ impl Places<'_, '_> {
         self.w.put(Some(id), "IfcLocalPlacement", attrs);
     }
 
-    /// Class and parameters of a record of the file, or of a new one.
-    fn record(&mut self, id: u64) -> Result<Option<(String, Vec<Value>)>, String> {
-        if let Some(r) = self.m.idx_of(id) {
-            return Ok(Some((self.m.type_name(r).to_string(), self.w.params(r)?)));
-        }
-        let Some(&i) = self.known.get(&id) else {
-            return Ok(None);
-        };
-        let a = &self.w.added()[i];
-        Ok(Some((a.class.clone(), a.params.clone())))
-    }
-
     /// A shape of its own (each belongs to one element only), made of the same items.
     fn shape(
         &mut self,
         id: u64,
-        more: &mut FxHashMap<(bool, u32, usize), Vec<Value>>,
+        more: &mut FxHashMap<(u32, usize), Vec<Value>>,
     ) -> Result<u64, String> {
         let m = self.m;
-        let Some((class, mut params)) = self.record(id)? else {
+        let Some(shape) = m.idx_of(id) else {
             return Ok(id);
         };
+        let mut params = m.params(shape)?;
         // IfcProductRepresentation: Name, Description, Representations.
         if let Some(Value::List(l)) = params.get_mut(2) {
             for v in l {
-                let Some(old) = v.as_ref_id() else { continue };
-                let Some((class, rep)) = self.record(old)? else {
+                let Some(old) = v.as_ref_id().and_then(|id| m.idx_of(id)) else {
                     continue;
                 };
                 let new = self.w.id();
-                self.w.add(new, &class, rep);
+                self.w.add(new, m.type_name(old), m.params(old)?);
                 *v = Value::Ref(new);
                 // It is on the same layers.
-                for &r in m.idx_of(old).map_or(&[][..], |i| m.referrers(i)) {
-                    if m.type_name(r).starts_with("IFCPRESENTATIONLAYER") && !self.w.is_deleted(r) {
-                        let list = more.entry((false, r, 2)).or_default();
-                        list.push(Value::Ref(new));
+                for &r in m.referrers(old) {
+                    if m.type_name(r).starts_with("IFCPRESENTATIONLAYER") {
+                        more.entry((r, 2)).or_default().push(Value::Ref(new));
                     }
                 }
             }
         }
         let new = self.w.id();
-        self.w.add(new, &class, params);
+        self.w.add(new, m.type_name(shape), params);
         Ok(new)
     }
+}
+
+/// The model with the copies that these edits make, or None if it has them. It may have those of
+/// the first edits already. Copies are made from the elements as in the file, at the place where
+/// the edits before have put them: other changes have to be repeated (see [`repeated`]).
+pub fn with_copies(m: &Model, edits: &[Edit]) -> Result<Option<Model>, String> {
+    let mut new: Option<Model> = None;
+    let mut moved = FxHashMap::default();
+    let mut known = m.copied;
+    for e in edits {
+        let now = new.as_ref().unwrap_or(m);
+        if !e.fits(now.len(), now.products.len()) {
+            return Err("the changes do not belong to this file".into());
+        }
+        go(&mut moved, e);
+        let Edit::Copy { targets, by, seed } = e else {
+            continue;
+        };
+        if known > 0 {
+            known -= 1;
+            continue;
+        }
+        let now = new.get_or_insert_with(|| m.clone());
+        let by = DAffine3::from_translation(DVec3::from(*by));
+        let at = |r: &u32| by * moved.get(r).copied().unwrap_or_default();
+        let set: Vec<(u32, DAffine3)> = targets.iter().map(|r| (*r, at(r))).collect();
+        make(now, set, *seed)?;
+    }
+    // (Now, and not later when the window needs it.)
+    if let Some(m) = &new {
+        m.assemblies();
+    }
+    match known {
+        0 => Ok(new),
+        _ => Err("the model has other copies".into()),
+    }
+}
+
+fn make(m: &mut Model, mut set: Vec<(u32, DAffine3)>, seed: u64) -> Result<(), String> {
+    set.retain(|x| movable(m, x.0));
+    let mut plan = SavePlan {
+        deleted: vec![false; m.len()],
+        ..Default::default()
+    };
+    let mut copies = FxHashMap::default();
+    if let Some(first) = set.first() {
+        let mut x = Places::new(m, &mut plan, &NOTHING);
+        // (Another number too: without it, a second copy would be the same as the first.)
+        let seed = seed.wrapping_add(m.copied as u64);
+        x.w.set_guids(Guids::of(m.params_bytes(first.0), seed));
+        let ids = x.copy(&set)?;
+        copies.extend(set.iter().map(|x| (ids[&x.0], (m.product_of[&x.0], x.1))));
+    }
+    m.grow(plan, &copies);
+    m.copied += 1;
+    Ok(())
+}
+
+static NOTHING: std::sync::LazyLock<FxHashMap<u32, DAffine3>> =
+    std::sync::LazyLock::new(FxHashMap::default);
+
+/// The changes that copies have to get so that they are like their originals: those of the edits
+/// before. `first`: the first product that is a new copy.
+pub fn repeated(m: &Model, edits: &[Edit], first: u32) -> Vec<Edit> {
+    // Copies by the product, and by the record, of their original.
+    let mut products: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+    for p in first..m.products.len() as u32 {
+        if let Some(o) = m.origin(p) {
+            products.entry(o.from).or_default().push(p);
+        }
+    }
+    let of_rec = |r: &u32| -> Vec<u32> {
+        let list = m.product_of.get(r).and_then(|p| products.get(p));
+        let list = list.into_iter().flatten();
+        list.map(|&p| m.products[p as usize].rec).collect()
+    };
+    let recs = |l: &[u32]| -> Vec<u32> { l.iter().flat_map(of_rec).collect() };
+    let mut out = Vec::new();
+    for e in edits {
+        let mut e = match e {
+            // (That one stays its own.)
+            Edit::SetAttr { attr, .. } if attr.eq_ignore_ascii_case("GlobalId") => continue,
+            Edit::SetAttr { .. }
+            | Edit::SetProp { .. }
+            | Edit::AddProp { .. }
+            | Edit::SetColor { .. } => e.clone(),
+            Edit::Quantities(all) => {
+                let new = all.iter();
+                let new = new.flat_map(|x| of_rec(&x.0).into_iter().map(|r| (r, x.1)));
+                let new: Vec<_> = new.collect();
+                if !new.is_empty() {
+                    out.push(Edit::Quantities(new.into()));
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        if let Edit::SetAttr { targets, .. }
+        | Edit::SetProp { targets, .. }
+        | Edit::AddProp { targets, .. }
+        | Edit::SetColor { targets, .. } = &mut e
+        {
+            *targets = recs(targets);
+            if targets.is_empty() {
+                continue;
+            }
+        }
+        out.push(e);
+    }
+    // Of these, the last one counts.
+    let with = |l: &mut std::sync::Arc<Vec<u32>>| {
+        let mut new: Vec<u32> = l
+            .iter()
+            .filter_map(|p| products.get(p))
+            .flatten()
+            .copied()
+            .collect();
+        let any = !new.is_empty();
+        if any {
+            new.extend(l.iter());
+            new.sort_unstable();
+            new.dedup();
+            *l = new.into();
+        }
+        any
+    };
+    let last = edits.iter().rev().find_map(|e| match e {
+        Edit::Groups(l) => Some(l.to_vec()),
+        _ => None,
+    });
+    if let Some(mut l) = last {
+        if l.iter_mut()
+            .fold(false, |any, g| with(&mut g.elements) || any)
+        {
+            out.push(Edit::Groups(l.into()));
+        }
+    }
+    let last = edits.iter().rev().find_map(|e| match e {
+        Edit::Documents(l) => Some(l.to_vec()),
+        _ => None,
+    });
+    if let Some(mut l) = last {
+        if l.iter_mut()
+            .fold(false, |any, d| with(&mut d.elements) || any)
+        {
+            out.push(Edit::Documents(l.into()));
+        }
+    }
+    out
 }
 
 /// The attribute with the elements that a relationship applies to.

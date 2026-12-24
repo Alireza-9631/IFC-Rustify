@@ -1502,6 +1502,8 @@ pub(crate) fn apply(m: &Model, edits: &[Edit], plan: &mut SavePlan) -> Result<()
 /// Random GlobalIds (a version 4 UUID in IFC's 22-character form).
 pub(crate) struct Guids {
     seed: std::collections::hash_map::RandomState,
+    /// Not random: always the same ones for this.
+    fixed: Option<(u64, u64)>,
     n: u64,
 }
 
@@ -1509,7 +1511,19 @@ impl Guids {
     pub(crate) fn new() -> Self {
         Guids {
             seed: Default::default(),
+            fixed: None,
             n: 0,
+        }
+    }
+
+    /// The same ones each time for the same text and number.
+    pub(crate) fn of(text: &[u8], seed: u64) -> Self {
+        let text = text.iter().fold(0xcbf29ce484222325, |h: u64, &b| {
+            (h ^ b as u64).wrapping_mul(0x100000001b3)
+        });
+        Guids {
+            fixed: Some((text, seed)),
+            ..Guids::new()
         }
     }
 
@@ -1517,6 +1531,9 @@ impl Guids {
         const DIGITS: &[u8; 64] =
             b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$";
         let half = |k: u64| {
+            if let Some((a, b)) = self.fixed {
+                return [a, b, self.n].into_iter().fold(k, |h, x| mix(h ^ mix(x))) as u128;
+            }
             let mut h = self.seed.build_hasher();
             h.write_u64(self.n);
             h.write_u64(k);
@@ -1529,4 +1546,12 @@ impl Guids {
         let s = (0..22).rev().map(|i| DIGITS[(x >> (6 * i)) as usize & 63]);
         Value::Str(s.collect())
     }
+}
+
+/// Spreads the bits of a number (splitmix64).
+fn mix(x: u64) -> u64 {
+    let x = x.wrapping_add(0x9e3779b97f4a7c15);
+    let x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    let x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+    x ^ (x >> 31)
 }
