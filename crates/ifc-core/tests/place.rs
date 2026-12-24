@@ -1,5 +1,6 @@
+use glam::{DAffine3, DVec3};
 use ifc_core::geometry::{build, Geometry};
-use ifc_core::place::{family, family_to_copy, placed};
+use ifc_core::place::{family, family_to_copy, placed, turning};
 use ifc_core::{Edit, Model, Value};
 
 fn model(name: &str) -> Model {
@@ -73,7 +74,10 @@ fn moved_elements() {
             let after = shapes(&new);
             let view: Vec<_> = targets
                 .iter()
-                .filter_map(|r| Some((*m.product_of.get(r)?, by)))
+                .filter_map(|r| {
+                    let by = DAffine3::from_translation(by.into());
+                    Some((*m.product_of.get(r)?, by))
+                })
                 .collect();
             let view = g.placed(&view, &[]);
             for (p, x) in m.products.iter().enumerate() {
@@ -95,6 +99,93 @@ fn moved_elements() {
     }
 }
 
+/// The box around each element after all of its points went another way.
+fn boxes(g: &Geometry, way: impl Fn(u32) -> DAffine3) -> Vec<[f64; 6]> {
+    let mut out = vec![[f64::NAN; 6]; g.product_bounds.len()];
+    let origin = DVec3::from(g.origin);
+    let mut add = |p: u32, v: DVec3| {
+        let v = way(p).transform_point3(v + origin);
+        for k in 0..3 {
+            let b = &mut out[p as usize];
+            b[k] = b[k].min(v[k]);
+            b[k + 3] = b[k + 3].max(v[k]);
+        }
+    };
+    for (p, mesh) in &g.inline {
+        for v in &mesh.positions {
+            add(*p, DVec3::from(v.map(f64::from)));
+        }
+    }
+    for i in &g.instances {
+        for v in &g.shared[i.shared as usize].positions {
+            let r = i.rows.map(|r| r.map(f64::from));
+            let v = v.map(f64::from);
+            let at = |r: [f64; 4]| r[0] * v[0] + r[1] * v[1] + r[2] * v[2] + r[3];
+            add(i.product, DVec3::from(r.map(at)));
+        }
+    }
+    out
+}
+
+/// Turned elements, also after or before moving, and around a slanted axis: in the saved file,
+/// in the 3D view, and calculated from the points.
+#[test]
+fn turned_elements() {
+    for name in FILES {
+        let m = model(name);
+        let g = shapes(&m);
+        let b = g.bounds.map(f64::from);
+        let at = [0, 1, 2].map(|k| b[k] * 0.3 + b[k + 3] * 0.7 + g.origin[k]);
+        let all: Vec<u32> = m.products.iter().map(|p| p.rec).collect();
+        let mut sets: Vec<Vec<u32>> = all.iter().map(|&r| family(&m, &[r])).collect();
+        sets.push(family(&m, &all));
+        sets.retain(|s| !s.is_empty());
+        for (axis, degrees) in [([0.0, 0.0, 1.0], 90.0), ([0.3, -0.5, 0.8], 33.3)] {
+            let by = [1.25 / g.unit, -2.5 / g.unit, 0.3 / g.unit];
+            for targets in &sets {
+                let turn = Edit::Turn {
+                    targets: targets.clone(),
+                    at,
+                    axis,
+                    degrees,
+                };
+                let go = Edit::Move {
+                    targets: targets.clone(),
+                    by,
+                };
+                let way = DAffine3::from_translation(by.into()) * turning(at, axis, degrees);
+                let of = |p: u32| match targets.contains(&m.products[p as usize].rec) {
+                    true => way,
+                    false => DAffine3::IDENTITY,
+                };
+                let should = boxes(&g, of);
+                let new = saved(&m, &[turn, go]);
+                let after = shapes(&new);
+                let view: Vec<_> = targets.iter().map(|r| (m.product_of[r], way)).collect();
+                let view = g.placed(&view, &[]);
+                for (p, x) in m.products.iter().enumerate() {
+                    let q = new.product_by_guid(&x.guid).unwrap();
+                    let (a, b) = (should[p], bounds(&after, q));
+                    assert_eq!(a[0].is_nan(), b.is_none(), "{name} {}", x.name);
+                    // (A pipe gets its corners at other angles: up to 0.3 mm.)
+                    let Some(b) = b else { continue };
+                    assert!(
+                        near(a, b, [0.0; 3], g.unit * 0.5),
+                        "{name} {} {a:?} {b:?}",
+                        x.name
+                    );
+                    let v = bounds(&view, p as u32).unwrap();
+                    assert!(
+                        near(a, v, [0.0; 3], g.unit),
+                        "{name} {} {a:?} {v:?}",
+                        x.name
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Back to where it was.
 #[test]
 fn there_and_back() {
@@ -108,6 +199,16 @@ fn there_and_back() {
     assert!(placed(&edits).is_empty());
     let plan = ifc_core::plan(&m, &edits).unwrap();
     assert!(plan.patched.is_empty() && plan.added.is_empty());
+    // Four quarter turns, and a third back.
+    let turn = |degrees| Edit::Turn {
+        targets: targets.clone(),
+        at: [123456.7, -7654321.0, 12.0],
+        axis: [0.0, 0.0, 1.0],
+        degrees,
+    };
+    assert!(placed(&[90.0; 4].map(turn)).is_empty());
+    assert!(!placed(&[90.0; 3].map(turn)).is_empty());
+    assert!(placed(&[33.0, -33.0].map(turn)).is_empty());
 }
 
 #[test]

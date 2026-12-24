@@ -1085,6 +1085,7 @@ impl App {
                 | Edit::AddProp { .. }
                 | Edit::SetColor { .. }
                 | Edit::Move { .. }
+                | Edit::Turn { .. }
                 | Edit::Copy { .. }
                 | Edit::Quantities(_)
                 | Edit::Schedules(_)
@@ -4385,6 +4386,7 @@ fn change_text(edits: &[Edit], batch: &Option<Batch>) -> String {
         Some(Edit::AddProp { targets, name, .. }) => format!("adding {name} to {}", n(targets)),
         Some(Edit::SetColor { targets, .. }) => format!("colouring {}", n(targets)),
         Some(Edit::Move { targets, .. }) => format!("moving {}", n(targets)),
+        Some(Edit::Turn { targets, .. }) => format!("turning {}", n(targets)),
         Some(Edit::Copy { targets, .. }) => format!("copying {}", n(targets)),
         Some(Edit::Quantities(l)) => {
             format!("adding the quantities of {} element(s)", fmt_n(l.len()))

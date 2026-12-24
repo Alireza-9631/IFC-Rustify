@@ -1,4 +1,4 @@
-//! Moving and copying the selected elements.
+//! Moving, turning and copying the selected elements.
 
 use crate::viewer::GpuScene;
 use crate::*;
@@ -11,6 +11,19 @@ pub struct Dialog {
     /// In metres, along the axes of the 3D view.
     by: [f64; 3],
     copies: usize,
+    turn: bool,
+    degrees: f64,
+    /// Around the last measured point instead of the middle.
+    measured: bool,
+    /// X, Y or Z.
+    axis: usize,
+}
+
+/// What to do with the selected elements.
+enum Go {
+    Move,
+    Copy,
+    Turn,
 }
 
 impl Default for Dialog {
@@ -18,8 +31,73 @@ impl Default for Dialog {
         Dialog {
             by: [0.0; 3],
             copies: 1,
+            turn: false,
+            degrees: 90.0,
+            measured: false,
+            axis: 2,
         }
     }
+}
+
+/// How many are changed, as in "6 element(s) with 12 parts".
+fn with_parts(targets: &[u32], chosen: &[u32]) -> String {
+    let chosen: HashSet<u32> = chosen.iter().copied().collect();
+    let picked = targets.iter().filter(|r| chosen.contains(r)).count();
+    let mut what = format!("{} element(s)", fmt_n(picked));
+    if targets.len() > picked {
+        what += &format!(" with {} parts", fmt_n(targets.len() - picked));
+    }
+    what
+}
+
+/// The window for turning. True: do it.
+fn turn_part(ui: &mut egui::Ui, d: &mut Dialog, start: bool, ready: bool, n: usize) -> bool {
+    ui.horizontal(|ui| {
+        ui.label("Angle:");
+        ui.add(
+            egui::DragValue::new(&mut d.degrees)
+                .speed(1.0)
+                .max_decimals(4)
+                .suffix("°"),
+        );
+        for x in [90.0, -90.0, 180.0] {
+            if ui.button(format!("{x}°")).clicked() {
+                d.degrees = x;
+            }
+        }
+    });
+    ui.weak(match d.axis {
+        2 => "Seen from above: more than 0 turns to the left, less than 0 to the right.",
+        _ => "More than 0 turns to the left, seen against the direction of the axis.",
+    });
+    ui.add_space(4.0);
+    ui.label("Around:");
+    ui.radio_value(&mut d.measured, false, "The middle of what is selected");
+    let hint = "First click Measure above the 3D view, and click the point to turn around";
+    let r = egui::RadioButton::new(
+        d.measured && start,
+        "The first point of the last measurement",
+    );
+    let r = ui.add_enabled(start, r);
+    if r.on_hover_text(hint).on_disabled_hover_text(hint).clicked() {
+        d.measured = true;
+    }
+    ui.horizontal(|ui| {
+        ui.label("Axis:");
+        for (k, text) in [(2, "Upright (Z)"), (0, "X"), (1, "Y")] {
+            ui.radio_value(&mut d.axis, k, text);
+        }
+    });
+    ui.separator();
+    let can = ready && n > 0 && d.degrees % 360.0 != 0.0;
+    let text = format!("Turn {} selected", fmt_n(n));
+    let go = ui.add_enabled(can, egui::Button::new(text)).clicked();
+    ui.weak(match (n, ready) {
+        (0, _) => "Select what to turn first.",
+        (_, false) => "The 3D view is not ready yet.",
+        _ => "Parts, openings, and the doors and windows in them go along.",
+    });
+    go
 }
 
 impl App {
@@ -31,12 +109,24 @@ impl App {
         let measured = v.and_then(|v| v.measures.last()?.way(v.space()));
         let n = self.doc.selected.len();
         let ready = self.way([0.0; 3]).is_some();
+        let start = v.and_then(|v| Some(v.measures.last()?.start()));
         let (mut open, mut go) = (true, None);
-        egui::Window::new("Move or copy")
+        egui::Window::new("Move, turn or copy")
             .open(&mut open)
             .resizable(false)
             .default_pos([320.0, 200.0])
             .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut d.turn, false, "Move or copy");
+                    ui.selectable_value(&mut d.turn, true, "Turn");
+                });
+                ui.separator();
+                if d.turn {
+                    if turn_part(ui, &mut d, start.is_some(), ready, n) {
+                        go = Some(Go::Turn);
+                    }
+                    return;
+                }
                 ui.label("How far, in metres:");
                 ui.horizontal(|ui| {
                     for (x, axis) in d.by.iter_mut().zip(["X", "Y", "Z (up)"]) {
@@ -61,7 +151,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let text = format!("Move {} selected", fmt_n(n));
                     if ui.add_enabled(can, egui::Button::new(text)).clicked() {
-                        go = Some(0);
+                        go = Some(Go::Move);
                     }
                     ui.separator();
                     let text = match d.copies {
@@ -69,7 +159,7 @@ impl App {
                         k => format!("Make {k} copies"),
                     };
                     if ui.add_enabled(can, egui::Button::new(text)).clicked() {
-                        go = Some(d.copies);
+                        go = Some(Go::Copy);
                     }
                     ui.add(egui::DragValue::new(&mut d.copies).range(1..=100))
                         .on_hover_text("How many copies, each this far from the one before");
@@ -83,9 +173,49 @@ impl App {
                 }
             });
         self.place_dialog = open.then_some(d);
-        if let Some(copies) = go {
-            self.place_selected(d.by, copies);
+        match go {
+            Some(Go::Move) => self.place_selected(d.by, 0),
+            Some(Go::Copy) => self.place_selected(d.by, d.copies),
+            Some(Go::Turn) => self.turn_selected(d, start.filter(|_| d.measured)),
+            None => {}
         }
+    }
+
+    /// Turns the selected elements around a point of the view (none: their middle).
+    fn turn_selected(&mut self, d: Dialog, at: Option<[f64; 3]>) {
+        let Some(m) = self.doc.model.clone() else {
+            return;
+        };
+        let middle = |b: [f32; 6]| [0, 1, 2].map(|k| (b[k] as f64 + b[k + 3] as f64) * 0.5);
+        let at = at.or_else(|| self.selection_bounds().map(middle));
+        let layer = self.viewer.as_ref().and_then(|v| v.layer(self.doc.key));
+        let (Some(at), Some(l)) = (at, layer) else {
+            self.status = "The selected elements have no shape to turn around its middle.".into();
+            return;
+        };
+        let axis = [DVec3::X, DVec3::Y, DVec3::Z][d.axis];
+        let axis = l.place().inverse().transform_vector3(axis).normalize();
+        let at = l.in_file(at.into()).to_array();
+        let chosen = self.doc.selected.iter();
+        let chosen: Vec<u32> = chosen.map(|&p| m.products[p as usize].rec).collect();
+        let mut targets = place::family(&m, &chosen);
+        targets.retain(|&r| !self.is_hidden(r));
+        if targets.is_empty() {
+            self.status = "The selected elements have no place of their own to change.".into();
+            return;
+        }
+        self.status = format!(
+            "Turned {} by {}°. Nothing is written until you save. Ctrl+Z to undo.",
+            with_parts(&targets, &chosen),
+            d.degrees
+        );
+        self.doc.edits.push(Edit::Turn {
+            targets,
+            at,
+            axis: axis.to_array(),
+            degrees: d.degrees,
+        });
+        self.edits_changed();
     }
 
     /// Metres along the axes of the view, in the unit and along the axes of the file.
@@ -112,11 +242,7 @@ impl App {
             self.status = "The selected elements have no place of their own to change.".into();
             return;
         }
-        let picked = targets.iter().filter(|r| chosen.contains(r)).count();
-        let mut what = format!("{} element(s)", fmt_n(picked));
-        if targets.len() > picked {
-            what += &format!(" with {} parts", fmt_n(targets.len() - picked));
-        }
+        let what = with_parts(&targets, &chosen);
         let undo = "Nothing is written until you save. Ctrl+Z to undo.";
         if copies == 0 {
             self.status = format!("Moved {what}. {undo}");
@@ -159,7 +285,7 @@ impl App {
         let turn = d.places;
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
-            let of = |(r, by): (u32, DVec3)| Some((*m.product_of.get(&r)?, by.to_array()));
+            let of = |(r, by): (u32, glam::DAffine3)| Some((*m.product_of.get(&r)?, by));
             let mut moved: Vec<_> = new.moved.into_iter().filter_map(of).collect();
             moved.sort_unstable_by_key(|x| x.0);
             let copies: Vec<_> = new.copies.into_iter().flatten().filter_map(of).collect();

@@ -66,11 +66,12 @@ The window has a simple order: **left** you find elements and choose what is sho
 - **Colour… (C):** gives the selected elements a colour and transparency. It is written into the IFC
   file on saving. Parts that share a shape with others are given their own record, so the others
   keep their colour.
-- **Move or copy… (G):** moves the selected elements, or copies them once or several times. Type how
+- **Move, turn, copy… (G):** moves the selected elements, or copies them once or several times. Type how
   far in metres, or measure from a point of the element to where it should go and click **As
   measured**. Parts of assemblies, openings, and the doors and windows in them go along; everything
   else stays, also if it was placed relative to a moved element. In the file, elements get a new
-  `IfcLocalPlacement`. A copy is a new element with its own GlobalId, in the same storey, assembly
+  `IfcLocalPlacement`. **Turn** in the same window turns the selected elements by an angle, around their
+  middle or the first point of the last measurement, and around the upright, X or Y axis. A copy is a new element with its own GlobalId, in the same storey, assembly
   and groups, with the same type, property sets and material. Until you save and open the new file,
   copies have the colour and data of their original, are selected with it, and are not counted in
   the table.

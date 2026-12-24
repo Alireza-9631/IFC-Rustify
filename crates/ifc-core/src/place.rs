@@ -1,4 +1,4 @@
-//! Moving and copying elements.
+//! Moving, turning and copying elements.
 //!
 //! Elements move by a new `IfcLocalPlacement`, or a new location in the one they have if nothing
 //! else depends on it. A copy is a new element with a shape made of the same items, and belongs
@@ -9,16 +9,35 @@ use crate::model::{flags, Model};
 use crate::props::real_text;
 use crate::schedule::Writer;
 use crate::step::Value;
-use glam::{DMat3, DVec3};
+use glam::{DAffine3, DMat3, DVec3};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-/// Where elements are after some edits, as shifts from their place in the file, in its unit.
+/// Where elements are after some edits: how each point goes from its place in the file to the new
+/// one, in the unit of the file.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Placed {
     /// By record.
-    pub moved: FxHashMap<u32, DVec3>,
+    pub moved: FxHashMap<u32, DAffine3>,
     /// Elements that were copied together.
-    pub copies: Vec<Vec<(u32, DVec3)>>,
+    pub copies: Vec<Vec<(u32, DAffine3)>>,
+}
+
+/// Turning around a line through `at`.
+pub fn turning(at: [f64; 3], axis: [f64; 3], degrees: f64) -> DAffine3 {
+    let axis = DVec3::from(axis).normalize_or(DVec3::Z);
+    let at = DVec3::from(at);
+    // (A quarter turn has no noise like 6e-17.)
+    let turn = DMat3::from_axis_angle(axis, degrees.rem_euclid(360.0).to_radians());
+    let turn = turn
+        .to_cols_array()
+        .map(|x| (x * 1e15).round() / 1e15 + 0.0);
+    let turn = DMat3::from_cols_array(&turn);
+    DAffine3::from_mat3_translation(turn, at - turn * at)
+}
+
+/// Back where it was, but for the noise of calculating.
+fn still(t: &DAffine3) -> bool {
+    t.matrix3.abs_diff_eq(DMat3::IDENTITY, 1e-12) && t.translation.abs().max_element() < 1e-6
 }
 
 impl Placed {
@@ -32,21 +51,35 @@ pub fn placed(edits: &[Edit]) -> Placed {
     for e in edits {
         match e {
             Edit::Move { targets, by } => {
+                let by = DAffine3::from_translation(DVec3::from(*by));
                 for &t in targets {
-                    *p.moved.entry(t).or_default() += DVec3::from(*by);
+                    let now = p.moved.entry(t).or_default();
+                    *now = by * *now;
+                }
+            }
+            Edit::Turn {
+                targets,
+                at,
+                axis,
+                degrees,
+            } => {
+                let turn = turning(*at, *axis, *degrees);
+                for &t in targets {
+                    let now = p.moved.entry(t).or_default();
+                    *now = turn * *now;
                 }
             }
             Edit::Copy { targets, by } => {
                 // From where they are now.
                 let at = |t: &u32| p.moved.get(t).copied().unwrap_or_default();
-                let all = targets.iter().map(|t| (*t, at(t) + DVec3::from(*by)));
-                let all = all.collect();
-                p.copies.push(all);
+                let by = DAffine3::from_translation(DVec3::from(*by));
+                p.copies
+                    .push(targets.iter().map(|t| (*t, by * at(t))).collect());
             }
             _ => {}
         }
     }
-    p.moved.retain(|_, by| *by != DVec3::ZERO);
+    p.moved.retain(|_, by| !still(by));
     p
 }
 
@@ -162,7 +195,7 @@ fn movable(m: &Model, r: u32) -> bool {
 enum All {
     /// There are none.
     None,
-    By(DVec3),
+    By(DAffine3),
     /// Not all in the same way.
     Mixed,
 }
@@ -170,10 +203,10 @@ enum All {
 struct Places<'a, 'p> {
     w: Writer<'a, 'p>,
     m: &'a Model,
-    moved: &'a FxHashMap<u32, DVec3>,
+    moved: &'a FxHashMap<u32, DAffine3>,
     all: FxHashMap<u32, All>,
-    /// Placements with another location, and how far that is.
-    changed: FxHashMap<u32, DVec3>,
+    /// Placements that change, and how what they place goes.
+    changed: FxHashMap<u32, DAffine3>,
     /// Where new records of other changes are in the plan.
     known: FxHashMap<u64, usize>,
 }
@@ -240,13 +273,25 @@ impl Places<'_, '_> {
         all
     }
 
-    /// Turns a way in the world into one in the coordinates that a placement is given in.
-    fn inside(&self, placement: Option<u32>, by: DVec3) -> DVec3 {
+    /// A way in the world, in the coordinates that a placement is given in.
+    fn inside(&self, placement: Option<u32>, by: DAffine3) -> DAffine3 {
         let parent = placement.and_then(|p| self.reference(p, "PlacementRelTo"));
         let cx = crate::geometry::Ctx::new_plain(self.m);
         parent.map_or(by, |p| {
-            DMat3::from_mat4(cx.placement(p, 0)).transpose() * by
+            let p = DAffine3::from_mat4(cx.placement(p, 0));
+            if by.matrix3 == DMat3::IDENTITY {
+                return DAffine3::from_translation(p.matrix3.transpose() * by.translation);
+            }
+            p.inverse() * by * p
         })
+    }
+
+    fn direction(&mut self, d: DVec3) -> Value {
+        // (Exact enough for a metre at the other end of the country.)
+        let round = |x: f64| ((x * 1e14).round() / 1e14) + 0.0;
+        let list = d.to_array().map(|x| Value::Real(real_text(round(x))));
+        let d = vec![("DirectionRatios", Value::List(list.to_vec()))];
+        Value::Ref(self.w.put(None, "IfcDirection", d))
     }
 
     fn coordinates(at: DVec3) -> Value {
@@ -256,35 +301,34 @@ impl Places<'_, '_> {
         Value::List(list.to_vec())
     }
 
-    /// A new axis placement: that of `placement` (none: the origin), `by` further.
-    fn axis(&mut self, placement: Option<u32>, by: DVec3) -> u64 {
+    /// A new axis placement: that of `placement` (none: the origin) after going this way.
+    fn axis(&mut self, placement: Option<u32>, by: DAffine3) -> u64 {
         let m = self.m;
         let old = placement.and_then(|p| self.reference(p, "RelativePlacement"));
         let cx = crate::geometry::Ctx::new_plain(m);
-        let at = old.map(|a| cx.axis2(a));
-        let at_point = at.map_or(DVec3::ZERO, |a| a.w_axis.truncate()) + by;
-        let point = vec![("Coordinates", Self::coordinates(at_point))];
+        let at = old.map(|a| DAffine3::from_mat4(cx.axis2(a)));
+        let new = by * at.unwrap_or_default();
+        let point = vec![("Coordinates", Self::coordinates(new.translation))];
         let point = self.w.put(None, "IfcCartesianPoint", point);
         let mut attrs = vec![("Location", Value::Ref(point))];
-        if let Some(old) = old {
+        if by.matrix3 != DMat3::IDENTITY {
+            attrs.push(("Axis", self.direction(new.matrix3.z_axis)));
+            attrs.push(("RefDirection", self.direction(new.matrix3.x_axis)));
+        } else if let Some(old) = old {
             if m.type_name(old) == "IFCAXIS2PLACEMENT3D" {
                 let same = |n| m.attr(old, n).unwrap_or(Value::Null);
                 attrs.push(("Axis", same("Axis")));
                 attrs.push(("RefDirection", same("RefDirection")));
-            } else if let Some(x) = at.map(|a| a.x_axis.truncate()) {
-                let mut direction = |d: DVec3| {
-                    let d = vec![("DirectionRatios", Self::coordinates(d))];
-                    Value::Ref(self.w.put(None, "IfcDirection", d))
-                };
-                attrs.push(("Axis", direction(DVec3::Z)));
-                attrs.push(("RefDirection", direction(x)));
+            } else {
+                attrs.push(("Axis", self.direction(DVec3::Z)));
+                attrs.push(("RefDirection", self.direction(new.matrix3.x_axis)));
             }
         }
         self.w.put(None, "IfcAxis2Placement3D", attrs)
     }
 
     /// A new placement next to `old` (none: in the world).
-    fn placement(&mut self, old: Option<u32>, by: DVec3) -> u64 {
+    fn placement(&mut self, old: Option<u32>, by: DAffine3) -> u64 {
         let by = self.inside(old, by);
         let axis = self.axis(old, by);
         let parent = old.and_then(|p| self.m.attr(p, "PlacementRelTo"));
@@ -295,9 +339,9 @@ impl Places<'_, '_> {
         self.w.put(None, "IfcLocalPlacement", attrs)
     }
 
-    /// Changes only the coordinates, if nothing else uses them. The old records would stay in
-    /// the file without use.
-    fn shift_in_place(&mut self, p: u32, by: DVec3) -> Result<bool, String> {
+    /// Changes only the coordinates and directions, if nothing else uses them. The old records
+    /// would stay in the file without use.
+    fn shift_in_place(&mut self, p: u32, by: DAffine3) -> Result<bool, String> {
         let m = self.m;
         let Some(axis) = self.reference(p, "RelativePlacement") else {
             return Ok(false);
@@ -311,16 +355,27 @@ impl Places<'_, '_> {
             return Ok(false);
         }
         let cx = crate::geometry::Ctx::new_plain(m);
-        let at = cx.axis2(axis).w_axis.truncate() + by;
-        self.w.set(point, "Coordinates", Self::coordinates(at))?;
+        let new = by * DAffine3::from_mat4(cx.axis2(axis));
+        let at = Self::coordinates(new.translation);
+        self.w.set(point, "Coordinates", at)?;
+        if by.matrix3 != DMat3::IDENTITY {
+            let to = [new.matrix3.z_axis, new.matrix3.x_axis];
+            for (attr, d) in ["Axis", "RefDirection"].into_iter().zip(to) {
+                if let Some(old) = self.reference(axis, attr).filter(|&d| alone(d)) {
+                    self.w.drop_record(old);
+                }
+                let d = self.direction(d);
+                self.w.set(axis, attr, d)?;
+            }
+        }
         Ok(true)
     }
 
     fn shift(&mut self) -> Result<(), String> {
-        let mut order: Vec<(u32, DVec3)> = self.moved.iter().map(|(&r, &by)| (r, by)).collect();
+        let mut order: Vec<(u32, DAffine3)> = self.moved.iter().map(|(&r, &by)| (r, by)).collect();
         order.sort_unstable_by_key(|x| x.0);
         // Elements that shared a placement still do.
-        let mut new: FxHashMap<(u32, [u64; 3]), u64> = FxHashMap::default();
+        let mut new: FxHashMap<(u32, [u64; 12]), u64> = FxHashMap::default();
         for (r, by) in order {
             let Some(p) = self.reference(r, "ObjectPlacement") else {
                 if self.m.attr(r, "Representation") != Some(Value::Null) {
@@ -330,7 +385,7 @@ impl Places<'_, '_> {
                 continue;
             };
             if self.all(p, 0) != All::By(by) {
-                let key = (p, by.to_array().map(f64::to_bits));
+                let key = (p, by.to_cols_array().map(f64::to_bits));
                 let id = match new.get(&key) {
                     Some(&id) => id,
                     None => {
@@ -362,8 +417,8 @@ impl Places<'_, '_> {
         Ok(())
     }
 
-    /// How far a placement is moved by [`Self::shift`].
-    fn went(&self, p: Option<u32>) -> DVec3 {
+    /// Where a placement goes by [`Self::shift`].
+    fn went(&self, p: Option<u32>) -> DAffine3 {
         let up = |p: &u32| self.reference(*p, "PlacementRelTo");
         std::iter::successors(p, up)
             .take(64)
@@ -371,7 +426,7 @@ impl Places<'_, '_> {
             .unwrap_or_default()
     }
 
-    fn copy(&mut self, copies: &[Vec<(u32, DVec3)>]) -> Result<(), String> {
+    fn copy(&mut self, copies: &[Vec<(u32, DAffine3)>]) -> Result<(), String> {
         if copies.is_empty() {
             return Ok(());
         }
@@ -393,10 +448,10 @@ impl Places<'_, '_> {
             }
         }
         for set in copies {
-            let shifts: FxHashMap<u32, DVec3> = set.iter().copied().collect();
+            let shifts: FxHashMap<u32, DAffine3> = set.iter().copied().collect();
             let ids: FxHashMap<u32, u64> = set.iter().map(|x| (x.0, self.w.id())).collect();
             // Placements of the originals, and those of their copies.
-            let mut places: FxHashMap<u32, (u64, DVec3)> = FxHashMap::default();
+            let mut places: FxHashMap<u32, (u64, DAffine3)> = FxHashMap::default();
             for &(r, by) in set {
                 if let Some(p) = self.reference(r, "ObjectPlacement") {
                     if !places.contains_key(&p) {
@@ -431,7 +486,7 @@ impl Places<'_, '_> {
                         // It shares a placement with one that goes elsewhere.
                         _ => {
                             let up = self.reference(p, "PlacementRelTo");
-                            let by = by - self.went(up);
+                            let by = self.went(up).inverse() * by;
                             Some(self.placement(Some(p), by))
                         }
                     },
@@ -524,13 +579,19 @@ impl Places<'_, '_> {
     }
 
     /// The placement of a copy, relative to that of what it is copied with, if it was so before.
-    fn place_copy(&mut self, p: u32, id: u64, by: DVec3, places: &FxHashMap<u32, (u64, DVec3)>) {
+    fn place_copy(
+        &mut self,
+        p: u32,
+        id: u64,
+        by: DAffine3,
+        places: &FxHashMap<u32, (u64, DAffine3)>,
+    ) {
         let up = self.reference(p, "PlacementRelTo");
         let (parent, way) = match up.and_then(|u| places.get(&u)) {
-            Some(&(new, same)) if same == by => (Value::Ref(new), DVec3::ZERO),
+            Some(&(new, same)) if same == by => (Value::Ref(new), DAffine3::IDENTITY),
             _ => {
                 let old = self.m.attr(p, "PlacementRelTo").unwrap_or(Value::Null);
-                (old, self.inside(Some(p), by - self.went(up)))
+                (old, self.inside(Some(p), self.went(up).inverse() * by))
             }
         };
         let axis = self.axis(Some(p), way);

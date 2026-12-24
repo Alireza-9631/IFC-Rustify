@@ -60,9 +60,14 @@ const TASKS: &[(&str, &str)] = &[
     ),
     (
         "Move or copy elements",
-        "Select them and click Move or copy… on the right. Type how far, or first use Measure \
+        "Select them and click Move, turn, copy… on the right. Type how far, or first use Measure \
          from a point of the element to where it should go and click As measured. Parts, \
          openings and the doors in them go along.",
+    ),
+    (
+        "Turn elements",
+        "Select them, click Move, turn, copy… on the right, and then Turn. Type the angle. They \
+         turn around their middle, or around the first point of your last measurement.",
     ),
     (
         "Give the file its lengths, areas, volumes and weights",
@@ -179,7 +184,7 @@ const KEYS: &[(&str, &str)] = &[
     ("T", "Fade everything but the selection"),
     ("Shift+H", "Show everything"),
     ("C", "Colour the selected elements"),
-    ("G", "Move or copy the selected elements"),
+    ("G", "Move, turn or copy the selected elements"),
     ("Del", "Delete the selected elements"),
     ("Esc", "Deselect, or cancel"),
     ("B", "Select with a box"),

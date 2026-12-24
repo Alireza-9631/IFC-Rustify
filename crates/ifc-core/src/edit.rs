@@ -48,6 +48,14 @@ pub enum Edit {
     },
     /// Move these elements (see [`crate::place`]), in the unit and along the axes of the file.
     Move { targets: Vec<u32>, by: [f64; 3] },
+    /// Turn these elements around a line through `at`, counter-clockwise seen against its
+    /// direction, in the unit and along the axes of the file.
+    Turn {
+        targets: Vec<u32>,
+        at: [f64; 3],
+        axis: [f64; 3],
+        degrees: f64,
+    },
     /// Copy these elements to a place this far from where they are.
     Copy { targets: Vec<u32>, by: [f64; 3] },
     /// Write these calculated sizes (see [`crate::takeoff`]).
@@ -72,6 +80,7 @@ impl Edit {
             | Edit::AddProp { targets, .. }
             | Edit::SetColor { targets, .. }
             | Edit::Move { targets, .. }
+            | Edit::Turn { targets, .. }
             | Edit::Copy { targets, .. } => there(targets, records),
             Edit::Quantities(all) => all.iter().all(|x| (x.0 as usize) < records),
             Edit::Schedules(all) => all.iter().all(|s| {

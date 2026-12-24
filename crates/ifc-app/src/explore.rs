@@ -298,7 +298,7 @@ pub fn act_menu(ui: &mut egui::Ui, any: bool, info: &MenuInfo) -> Option<Act> {
             None => {}
         }
         item(ui, "Colour…", "C", Act::Color);
-        item(ui, "Move or copy…", "G", Act::Place);
+        item(ui, "Move, turn or copy…", "G", Act::Place);
         item(ui, "Add property…", "", Act::AddProperty);
         ui.separator();
         let status = ui.menu_button("Status", |ui| status_menu(ui, &info.statuses));
@@ -1182,8 +1182,8 @@ impl App {
                 ("Show only", "Hide everything else (I)", Act::Only),
                 ("Colour…", "Written to the file on saving (C)", Act::Color),
                 (
-                    "Move or copy…",
-                    "By a distance, or as measured (G)",
+                    "Move, turn, copy…",
+                    "By a distance, as measured, or by an angle (G)",
                     Act::Place,
                 ),
             ] {

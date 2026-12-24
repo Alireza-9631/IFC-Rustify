@@ -1021,6 +1021,11 @@ impl<'a, 'p> Writer<'a, 'p> {
         self.plan.deleted[r as usize]
     }
 
+    /// Leaves a record out that nothing uses any more.
+    pub(crate) fn drop_record(&mut self, r: u32) {
+        self.plan.deleted[r as usize] = true;
+    }
+
     pub(crate) fn patch(&mut self, r: u32, params: Vec<Value>) {
         self.plan.patched.insert(r, params);
     }

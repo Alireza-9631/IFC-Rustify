@@ -430,6 +430,12 @@ mod tests {
                 targets: vec![3],
                 by: [1.5, -0.1, 1e-7],
             },
+            Edit::Turn {
+                targets: vec![3],
+                at: [1.0, 2.0, 3.0],
+                axis: [0.0, 0.0, 1.0],
+                degrees: -90.0,
+            },
             Edit::Copy {
                 targets: vec![3],
                 by: [0.0, 1000.0, 0.3],

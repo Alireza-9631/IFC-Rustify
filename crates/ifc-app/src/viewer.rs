@@ -7,7 +7,7 @@ use crate::post::{self, Post, COLOR_FORMAT, DEPTH_FORMAT, MSAA};
 use crate::smooth::smooth;
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
-use glam::{DMat3, DMat4, DVec3, Mat4, Vec3, Vec4};
+use glam::{DAffine3, DMat3, DMat4, DVec3, Mat4, Vec3, Vec4};
 use ifc_core::cloud::Cloud;
 use ifc_core::geometry::{Geometry, MeshF};
 use ifc_core::measure::{self, Body, Distance, Feature, Shape, Touch, Way};
@@ -386,8 +386,8 @@ impl GpuScene {
     pub fn placed(
         device: &wgpu::Device,
         (buffers, in_file): (Arc<Buffers>, Arc<Geometry>),
-        moved: &[(u32, [f64; 3])],
-        copies: &[(u32, [f64; 3])],
+        moved: &[(u32, DAffine3)],
+        copies: &[(u32, DAffine3)],
     ) -> GpuScene {
         let all: Vec<_> = moved.iter().chain(copies).copied().collect();
         let first = in_file.product_bounds.len() as u32;
@@ -399,12 +399,10 @@ impl GpuScene {
         };
         let extra = all.iter().map(|x| x.0).collect();
         let mut boxes: HashMap<u32, [f32; 6]> = HashMap::new();
-        for (p, by) in copies {
-            if let Some(b) = in_file.product_bounds.get(*p as usize) {
-                let b = std::array::from_fn(|k| b[k] + by[k % 3] as f32);
-                let all = boxes.entry(*p).or_insert(EMPTY);
-                *all = join(*all, b);
-            }
+        let at = in_file.some(copies, 0).boxes(copies.len());
+        for ((p, _), b) in copies.iter().zip(at) {
+            let all = boxes.entry(*p).or_insert(EMPTY);
+            *all = join(*all, b);
         }
         let moved = moved.iter().map(|x| x.0).collect();
         let mut scene = GpuScene::new(buffers, more, extra, moved, in_file, g);
@@ -874,6 +872,12 @@ impl Layer {
         self.place
     }
 
+    /// A point of the view in the coordinates that the file is written in.
+    pub fn in_file(&self, p: DVec3) -> DVec3 {
+        let p = self.place.inverse().transform_point3(p);
+        p + DVec3::from(self.scene.geometry.origin)
+    }
+
     fn planes(&self) -> impl Iterator<Item = Plane> + '_ {
         self.slots.iter().filter_map(|s| s.plane)
     }
@@ -1094,6 +1098,11 @@ impl Measure {
             Way::Angle => angle_text(self.distance.angle.unwrap_or_default()),
             _ => length,
         }
+    }
+
+    /// The first place, in the coordinates of the view.
+    pub fn start(&self) -> [f64; 3] {
+        self.distance.ends[0]
     }
 
     /// From the first place to the second, in metres, if it is about two places.
@@ -4413,6 +4422,55 @@ mod tests {
         assert!(v.scans().is_empty());
     }
 
+    fn along_x(x: f64) -> DAffine3 {
+        DAffine3::from_translation(DVec3::X * x)
+    }
+
+    /// In a file that has another position: a turn around a point of the view.
+    #[test]
+    fn turned_elements_stay_around_the_point() {
+        let Some(mut v) = view([300, 200]) else {
+            println!("skipped: nothing to draw with");
+            return;
+        };
+        let mut g = rooms(2);
+        g.origin = [1000.0, 2000.0, 30.0];
+        let tall = g.product_bounds.len() as u32 - 1;
+        v.add_layer(
+            1,
+            GpuScene::upload(&v.device, rooms(1)),
+            Position::default(),
+        );
+        let scene = GpuScene::upload(&v.device, g);
+        let source = scene.source();
+        let position = Position {
+            at: [50.0, -20.0, 5.0],
+            turn: [0.0, 0.0, 30.0],
+        };
+        v.add_layer(2, scene, position);
+        let was = v.bounds_of(2, tall).unwrap();
+        let middle = |b: [f32; 6]| [0, 1, 2].map(|k| (b[k] + b[k + 3]) as f64 * 0.5);
+        // (The boxes of these rooms are not exact in height.)
+        let near = |a: [f64; 3], b: [f64; 3]| (0..2).all(|k| (a[k] - b[k]).abs() < 1e-2);
+        // Two metres next to its middle.
+        let m = middle(was);
+        let at = [m[0] + 2.0, m[1], m[2]];
+        let l = v.layer(2).unwrap();
+        let axis = l.place().inverse().transform_vector3(DVec3::Z);
+        let turn = |degrees| {
+            let at = l.in_file(at.into()).to_array();
+            ifc_core::place::turning(at, axis.to_array(), degrees)
+        };
+        for (degrees, to) in [
+            (180.0, [m[0] + 4.0, m[1], m[2]]),
+            (90.0, [m[0] + 2.0, m[1] - 2.0, m[2]]),
+        ] {
+            let new = GpuScene::placed(&v.device, source.clone(), &[(tall, turn(degrees))], &[]);
+            let b = l.placed(new.product_bounds[tall as usize]);
+            assert!(near(middle(b), to), "{degrees}: {b:?} {to:?}");
+        }
+    }
+
     /// Moved elements are drawn at their new place only, copies there too.
     #[test]
     fn moved_elements_are_drawn_and_found() {
@@ -4449,7 +4507,7 @@ mod tests {
         assert_eq!(at(&mut v, far), None);
         let change = |v: &mut Viewer, moved: &[f32], copies: &[f32]| {
             let list =
-                |l: &[f32]| -> Vec<_> { l.iter().map(|&x| (tall, [x as f64, 0.0, 0.0])).collect() };
+                |l: &[f32]| -> Vec<_> { l.iter().map(|&x| (tall, along_x(x as f64))).collect() };
             let new = GpuScene::placed(&v.device, source.clone(), &list(moved), &list(copies));
             v.replace_scene(1, new);
             v.set_state(1, &state);

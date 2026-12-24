@@ -15,7 +15,7 @@ use crate::curved;
 use crate::model::{flags, Model};
 use crate::quantity::{self, Quantity};
 use crate::step::Value;
-use glam::{DMat4, DVec2, DVec3, DVec4, Vec3};
+use glam::{DAffine3, DMat3, DMat4, DVec2, DVec3, DVec4, Vec3};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::f64::consts::TAU;
@@ -71,14 +71,25 @@ pub struct Geometry {
 }
 
 impl Geometry {
-    /// The shapes of some elements (product, and how far it is moved), under their numbers in
-    /// the list from `first` on.
-    pub fn some(&self, items: &[(u32, [f64; 3])], first: u32) -> Geometry {
+    /// A way of points in the file, for the coordinates of these shapes.
+    pub fn local(&self, t: &DAffine3) -> DAffine3 {
+        let o = DVec3::from(self.origin);
+        let by = t.matrix3 * o + t.translation - o;
+        let by = match t.matrix3 == DMat3::IDENTITY {
+            true => t.translation,
+            false => by,
+        };
+        DAffine3::from_mat3_translation(t.matrix3, by)
+    }
+
+    /// The shapes of some elements (product, and where it goes), under their numbers in the list
+    /// from `first` on.
+    pub fn some(&self, items: &[(u32, DAffine3)], first: u32) -> Geometry {
         let mut at: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
         for (k, x) in items.iter().enumerate() {
             at.entry(x.0).or_default().push(k);
         }
-        let by = |k: usize| items[k].1.map(|x| x as f32);
+        let ways: Vec<DAffine3> = items.iter().map(|x| self.local(&x.1)).collect();
         let of = |p: &u32| at.get(p).into_iter().flatten().copied();
         let mut g = Geometry {
             origin: self.origin,
@@ -91,7 +102,8 @@ impl Geometry {
             for k in of(p) {
                 let mut mesh = MeshF::clone(mesh);
                 for v in &mut mesh.positions {
-                    *v = std::array::from_fn(|i| v[i] + by(k)[i]);
+                    let p = DVec3::from(v.map(f64::from));
+                    *v = ways[k].transform_point3(p).as_vec3().to_array();
                 }
                 g.triangles += mesh.triangles();
                 g.inline.push((first + k as u32, Arc::new(mesh)));
@@ -101,7 +113,7 @@ impl Geometry {
             for k in of(&i.product) {
                 let mut i = i.clone();
                 i.product = first + k as u32;
-                i.rows.iter_mut().zip(by(k)).for_each(|(r, d)| r[3] += d);
+                i.rows = turned(&i.rows, &ways[k]);
                 g.triangles += self.shared[i.shared as usize].triangles();
                 g.instances.push(i);
             }
@@ -110,13 +122,14 @@ impl Geometry {
     }
 
     /// With elements moved, and with copies, which have the number of their original.
-    pub fn placed(&self, moved: &[(u32, [f64; 3])], copies: &[(u32, [f64; 3])]) -> Geometry {
+    pub fn placed(&self, moved: &[(u32, DAffine3)], copies: &[(u32, DAffine3)]) -> Geometry {
         let mut g = self.clone();
         let gone: FxHashSet<u32> = moved.iter().map(|x| x.0).collect();
         g.inline.retain(|x| !gone.contains(&x.0));
         g.instances.retain(|x| !gone.contains(&x.product));
         let all: Vec<_> = moved.iter().chain(copies).copied().collect();
         let more = self.some(&all, 0);
+        let boxes = more.boxes(all.len());
         let number = |k: u32| all[k as usize].0;
         let inline = more.inline.into_iter();
         g.inline.extend(inline.map(|(k, m)| (number(k), m)));
@@ -129,18 +142,12 @@ impl Geometry {
             + (g.instances.iter())
                 .map(|i| g.shared[i.shared as usize].triangles())
                 .sum::<usize>();
-        let shifted = |(p, by): &(u32, [f64; 3])| {
-            let b = self.product_bounds.get(*p as usize).copied();
-            let b = b.unwrap_or([f32::NAN; 6]);
-            std::array::from_fn(|k| b[k] + by[k % 3] as f32)
-        };
-        for x in moved {
+        for (x, new) in moved.iter().zip(&boxes) {
             if let Some(b) = g.product_bounds.get_mut(x.0 as usize) {
-                *b = shifted(x);
+                *b = *new;
             }
         }
-        let copied: Vec<[f32; 6]> = copies.iter().map(shifted).collect();
-        let all = g.product_bounds.iter().chain(&copied);
+        let all = g.product_bounds.iter().chain(&boxes[moved.len()..]);
         if let Some(b) = all.filter(|b| !b[0].is_nan()).copied().reduce(|a, b| {
             std::array::from_fn(|k| {
                 if k < 3 {
@@ -154,6 +161,38 @@ impl Geometry {
         }
         g
     }
+
+    /// The box around each of the first `n` elements; not a number without a shape.
+    pub fn boxes(&self, n: usize) -> Vec<[f32; 6]> {
+        let mut out = vec![[f32::NAN; 6]; n];
+        let mut add = |p: u32, v: [f32; 3]| {
+            if let Some(b) = out.get_mut(p as usize) {
+                for k in 0..3 {
+                    // (min and max leave out what is not a number.)
+                    b[k] = b[k].min(v[k]);
+                    b[k + 3] = b[k + 3].max(v[k]);
+                }
+            }
+        };
+        for (p, mesh) in &self.inline {
+            mesh.positions.iter().for_each(|v| add(*p, *v));
+        }
+        for i in &self.instances {
+            for v in &self.shared[i.shared as usize].positions {
+                let at = |r: &[f32; 4]| r[0] * v[0] + r[1] * v[1] + r[2] * v[2] + r[3];
+                add(i.product, [0, 1, 2].map(|k| at(&i.rows[k])));
+            }
+        }
+        out
+    }
+}
+
+/// The rows of a placement after going another way.
+fn turned(rows: &[[f32; 4]; 3], by: &DAffine3) -> [[f32; 4]; 3] {
+    let column = |k: usize| DVec3::from(rows.map(|r| r[k] as f64));
+    let x = [0, 1, 2].map(|k| by.matrix3 * column(k));
+    let at = by.transform_point3(column(3));
+    std::array::from_fn(|r| [x[0][r] as f32, x[1][r] as f32, x[2][r] as f32, at[r] as f32])
 }
 
 /// No colour in the file.
