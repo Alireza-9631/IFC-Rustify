@@ -75,6 +75,12 @@ const TASKS: &[(&str, &str)] = &[
          conditions, for example Length > 6000.",
     ),
     (
+        "Select everything like this element",
+        "Click it, then Select similar on the right (or right-click). Choose what must match… lets \
+         you tick any of its data, for example Profile and Length. Your last choices stay in the \
+         menu.",
+    ),
+    (
         "Select whole assemblies",
         "Turn on Assemblies above the 3D view (A). A click then selects the assembly with all its \
          parts. Turn it off to select single elements. The list of parts is on the right.",

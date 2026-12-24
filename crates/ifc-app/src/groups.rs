@@ -37,6 +37,8 @@ pub struct MenuInfo {
     pub own_papers: Vec<usize>,
     /// More than the usual ones.
     pub statuses: Vec<String>,
+    /// What had to be the same the last times.
+    pub similar: Vec<Vec<ifc_core::query::Field>>,
 }
 
 /// Colour of a value of a field; `k`: its place in the list.
@@ -202,6 +204,7 @@ impl App {
             papers: Arc::new(self.doc.papers().iter().map(|d| d.name.clone()).collect()),
             own_papers: focus.map_or(Vec::new(), |f| self.doc.papers_of(f)),
             statuses: self.doc.own_statuses(),
+            similar: self.similar.clone(),
         }
     }
 

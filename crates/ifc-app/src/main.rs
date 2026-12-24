@@ -30,6 +30,7 @@ mod rescue;
 mod scans;
 mod sequence;
 mod session;
+mod similar;
 mod smooth;
 mod start;
 mod tools;
@@ -812,6 +813,9 @@ struct App {
     drawing: Option<drawing::Dialog>,
     color_dialog: Option<ColorDialog>,
     place_dialog: Option<place::Dialog>,
+    similar_dialog: Option<similar::Dialog>,
+    /// What had to be the same the last times.
+    similar: Vec<Vec<Field>>,
     /// The colour used last.
     last_color: ColorDialog,
     want_picture: bool,
@@ -899,6 +903,8 @@ impl App {
             drawing: None,
             color_dialog: None,
             place_dialog: None,
+            similar_dialog: None,
+            similar: similar::load(),
             last_color: ColorDialog {
                 rgb: [235, 90, 40],
                 clear: 0.0,
@@ -983,6 +989,7 @@ impl App {
         self.add_dialog = None;
         self.color_dialog = None;
         self.place_dialog = None;
+        self.similar_dialog = None;
         self.merging = None;
         self.position_of = None;
         self.closing = None;
@@ -4136,6 +4143,7 @@ impl App {
             | self.merging.take().is_some()
             | self.color_dialog.take().is_some()
             | self.place_dialog.take().is_some()
+            | self.similar_dialog.take().is_some()
             | self.picture.take().is_some()
             | self.drawing.take().is_some();
         let mut measure = || self.viewer.as_mut().is_some_and(|v| v.cancel_measure());
@@ -4317,6 +4325,7 @@ impl eframe::App for App {
         self.drawing_window(&ctx);
         self.color_window(&ctx);
         self.place_window(&ctx);
+        self.similar_window(&ctx);
         self.find_window(&ctx);
         self.help_window(&ctx);
         self.leave_window(&ctx);

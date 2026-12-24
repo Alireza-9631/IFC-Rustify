@@ -43,7 +43,7 @@ pub const ATTRIBUTES: &[&str] = &[
 /// Those of [`ATTRIBUTES`] that say what an element is made of and where it is.
 pub const DERIVED: &[&str] = &["Material", "Storey", "Container", "Group", "Document"];
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Field {
     Class,
     /// Every attribute and property.
@@ -527,6 +527,77 @@ pub fn values(m: &Model, field: &Field, edits: &[Edit]) -> Values {
         Field::Any => vec![None; m.products.len()],
     };
     sort_values(texts)
+}
+
+/// What is known about one product: its class, attributes and properties that have a value.
+pub fn data_of(m: &Model, product: u32, edits: &[Edit]) -> Vec<(Field, String)> {
+    let p = &m.products[product as usize];
+    let mut out: Vec<(Field, String)> = Vec::new();
+    let mut add = |f: Field, v: String| {
+        if !v.trim().is_empty() && out.iter().all(|(o, _)| *o != f) {
+            out.push((f, v.trim().to_string()));
+        }
+    };
+    let edited = edited_attrs(edits);
+    for a in ATTRIBUTES {
+        let field = Field::parse(a);
+        let text = match &field {
+            Field::Class => Some(m.class_name(p.class).to_string()),
+            Field::Attr(a) if DERIVED.contains(&&**a) => {
+                derived(m, a, edits).and_then(|mut v| v.get_mut(product as usize)?.take())
+            }
+            Field::Attr(a) => match edited.get(&(p.rec, a.to_ascii_lowercase())) {
+                Some(v) => Some(v.clone()),
+                None => m.attr(p.rec, a).map(|v| v.display()),
+            },
+            _ => None,
+        };
+        add(field, text.unwrap_or_default());
+    }
+    let mut sets = crate::props::pending_property_sets(m, p.rec, edits);
+    // Its own values win.
+    sets.sort_by_key(|s| s.from_type);
+    for s in sets {
+        for p in s.props {
+            let pset = Some(s.name.clone()).filter(|n| !n.is_empty());
+            add(Field::Prop { pset, name: p.name }, p.value);
+        }
+    }
+    out
+}
+
+/// The products that have the same values as this one in all `fields`, and these values. Numbers
+/// may differ by a millionth. An error: the field that this product does not have.
+pub fn similar<'a>(
+    m: &Model,
+    product: u32,
+    fields: &'a [Field],
+    edits: &[Edit],
+) -> Result<(Vec<bool>, Vec<String>), &'a Field> {
+    let mut hits = vec![true; m.products.len()];
+    let mut own = Vec::new();
+    for f in fields {
+        let v = values(m, f, edits);
+        let k = v.of[product as usize];
+        let text = v.texts.get(k as usize).ok_or(f)?;
+        // (Tags and names such as 007 are not numbers.)
+        let number = |t: &str| {
+            t.parse::<f64>()
+                .ok()
+                .filter(|_| matches!(f, Field::Prop { .. }))
+        };
+        let near = |t: &String| match (number(t), number(text)) {
+            (Some(a), Some(b)) if t.contains('.') || text.contains('.') => {
+                (a - b).abs() <= 1e-6 * a.abs().max(b.abs())
+            }
+            _ => t == text,
+        };
+        let same: Vec<bool> = v.texts.iter().map(near).collect();
+        let fits = |k: &u32| same.get(*k as usize).copied().unwrap_or(false);
+        hits.iter_mut().zip(&v.of).for_each(|(h, k)| *h &= fits(k));
+        own.push(text.clone());
+    }
+    Ok((hits, own))
 }
 
 /// The order people expect: numbers in the texts by size ("Level 2" before "Level 10"), and

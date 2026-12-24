@@ -43,7 +43,9 @@ The window has a simple order: **left** you find elements and choose what is sho
   - **Select them** selects everything that is found; **Show everything** takes all filters away.
 - **The line above the 3D view** tells what is filtered, hidden or faded. Click one to take it away.
 - **Right panel:** zoom to, hide, show only, colour, move, copy or delete the selected elements, or select
-  similar ones (same class, name, material, storey, tag or phase). Below are the attributes and
+  similar ones (same class, name, material, storey, tag or phase). **Select similar > Choose what must
+  match…** lists all data of the element: tick one or more, for example Profile and Length, to select
+  every element with the same values. The last five choices stay in the menu. Below are the attributes and
   property sets (including those from the type). Type a new name, tag or other text and **Apply** it
   to every selected element.
 - **Right-click an element** in 3D or in the table for the same actions.

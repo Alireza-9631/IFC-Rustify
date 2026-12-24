@@ -173,7 +173,9 @@ pub enum Act {
     Hide,
     Only,
     Fade,
-    Similar(String),
+    Similar(Vec<ifc_core::query::Field>),
+    /// Asks what must be the same.
+    ChooseSimilar,
     /// The whole assembly of the element.
     Whole,
     /// Only the clicked part of the assembly.
@@ -288,11 +290,8 @@ pub fn act_menu(ui: &mut egui::Ui, any: bool, info: &MenuInfo) -> Option<Act> {
         item(ui, "Show only this", "I", Act::Only);
         item(ui, "Fade everything else", "T", Act::Fade);
         ui.separator();
-        ui.menu_button("Select similar", |ui| {
-            for (text, field) in similar(info.phase.as_deref()) {
-                item(ui, &text, "", Act::Similar(field));
-            }
-        });
+        let r = ui.menu_button("Select similar", |ui| similar_menu(ui, info));
+        let like = r.inner.flatten();
         match info.whole.clone() {
             Some(Act::Part) => item(ui, "Select only this part", "", Act::Part),
             Some(a) => item(ui, "Select whole assembly", "", a),
@@ -305,7 +304,8 @@ pub fn act_menu(ui: &mut egui::Ui, any: bool, info: &MenuInfo) -> Option<Act> {
         let status = ui.menu_button("Status", |ui| status_menu(ui, &info.statuses));
         let group = ui.menu_button("Group", |ui| join_menu(ui, info));
         let paper = ui.menu_button("Document", |ui| documents::document_menu(ui, info));
-        chosen = status.inner.flatten().or(group.inner.flatten());
+        chosen = like.or(status.inner.flatten());
+        chosen = chosen.or(group.inner.flatten());
         chosen = chosen.or(paper.inner.flatten());
         ui.separator();
         item(ui, "Delete", "Del", Act::Delete);
@@ -313,6 +313,34 @@ pub fn act_menu(ui: &mut egui::Ui, any: bool, info: &MenuInfo) -> Option<Act> {
     }
     item(ui, "Show everything", "Shift+H", Act::Everything);
     act.or(chosen)
+}
+
+/// The ways to be similar, those that were chosen before, and one to choose others.
+fn similar_menu(ui: &mut egui::Ui, info: &MenuInfo) -> Option<Act> {
+    let mut act = None;
+    for (text, field) in similar(info.phase.as_deref()) {
+        if ui.button(text).clicked() {
+            act = Some(Act::Similar(vec![Field::parse(&field)]));
+        }
+    }
+    ui.separator();
+    for fields in &info.similar {
+        let text = format!("Same {}", similar::title(fields));
+        let all: Vec<String> = fields.iter().map(|f| f.text()).collect();
+        let r = ui.button(short(&text));
+        if r.on_hover_text(all.join("\n")).clicked() {
+            act = Some(Act::Similar(fields.clone()));
+        }
+    }
+    let hint = "Tick any data of the element: profile, length, your own properties…";
+    let r = ui.button("Choose what must match…");
+    if r.on_hover_text(hint).clicked() {
+        act = Some(Act::ChooseSimilar);
+    }
+    if act.is_some() {
+        ui.close();
+    }
+    act
 }
 
 /// Text and field of the ways to be similar.
@@ -1117,7 +1145,8 @@ impl App {
                 self.fade_others = true;
                 self.touch_3d();
             }
-            Act::Similar(field) => self.select_similar(field),
+            Act::Similar(fields) => self.select_similar(fields),
+            Act::ChooseSimilar => self.choose_similar(),
             Act::Whole => self.select_whole(),
             Act::Part => self.select_part(),
             Act::Status(s) => self.set_status(s.as_deref()),
@@ -1142,48 +1171,6 @@ impl App {
         }
     }
 
-    /// Selects all elements with the same value as the one shown on the right.
-    fn select_similar(&mut self, field: String) {
-        let (Some(m), Some(p)) = (self.doc.model.clone(), self.doc.focus) else {
-            return;
-        };
-        if self.busy.is_some() {
-            return;
-        }
-        // Of what is shown now, if the element is.
-        self.find_in_shown =
-            self.doc.filtering(self.mode) && self.doc.filtered.binary_search(&p).is_ok();
-        self.busy = Some(("Searching".into(), 0.5));
-        let (tx, ctx, key) = (self.tx.clone(), self.ctx.clone(), self.doc.key);
-        let edits = self.doc.edits.clone();
-        let whole = self.whole;
-        std::thread::spawn(move || {
-            let v = ifc_core::query::values(&m, &Field::parse(&field), &edits);
-            let own = v.of[p as usize];
-            let msg = match v.texts.get(own as usize) {
-                Some(t) => {
-                    let mut hits: Vec<bool> = v.of.iter().map(|&k| k == own).collect();
-                    let mut text = format!("{field} = {t}");
-                    if whole {
-                        text += ", with their assemblies";
-                        let a = m.assemblies();
-                        let found = (0..hits.len() as u32).filter(|&p| hits[p as usize]);
-                        for p in found.collect::<Vec<_>>() {
-                            // (The first one found takes all.)
-                            for &q in a.with(p) {
-                                hits[q as usize] = true;
-                            }
-                        }
-                    }
-                    Msg::Found(key, FindAction::Select, text, hits)
-                }
-                None => Msg::Note(format!("This element has no {field}.")),
-            };
-            tx.send(msg).ok();
-            ctx.request_repaint();
-        });
-    }
-
     /// The buttons at the top of the right panel.
     pub fn act_buttons(&mut self, ui: &mut egui::Ui) {
         let mut act = None;
@@ -1204,13 +1191,8 @@ impl App {
                     act = Some(a);
                 }
             }
-            ui.menu_button("Select similar", |ui| {
-                for (text, field) in similar(info.phase.as_deref()) {
-                    if ui.button(text).clicked() {
-                        act = Some(Act::Similar(field));
-                    }
-                }
-            });
+            let r = ui.menu_button("Select similar", |ui| similar_menu(ui, &info));
+            act = act.take().or(r.inner.flatten());
             let r = ui.menu_button("Status", |ui| status_menu(ui, &info.statuses));
             act = act.take().or(r.inner.flatten());
             let r = ui.menu_button("Group", |ui| join_menu(ui, &info));
