@@ -1,7 +1,7 @@
 //! Triangulated geometry for IFC products.
 //!
-//! Supported: local placements, extrusions of parametric and arbitrary profiles (with holes),
-//! revolved solids, swept disks (pipes), blocks and cylinders, triangulated and polygonal face
+//! Supported: placements (local, on a grid, along a line: [`crate::along`]), extrusions of parametric and arbitrary profiles (with holes),
+//! revolved solids, swept disks (pipes), blocks, cylinders, cones, pyramids and spheres, triangulated and polygonal face
 //! sets, faceted B-reps, shell/face based surface models, bounding boxes and mapped items
 //! (shared geometry, returned once and instanced). Boolean results (differences, including
 //! half-space clipping, intersections and unions) are computed with [`crate::csg`], and
@@ -20,7 +20,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::f64::consts::TAU;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// A triangle mesh in f32.
 #[derive(Default, Clone, Debug)]
@@ -327,7 +327,7 @@ pub fn build(m: &Model, progress: &(dyn Fn(f32) + Sync)) -> Geometry {
             let world = cx
                 .attr(rec, "ObjectPlacement")
                 .and_then(|v| cx.r(&v))
-                .map(|pl| cx.placement(pl, 0))
+                .map(|pl| cx.place(pl, &mut uns, 0))
                 .unwrap_or(DMat4::IDENTITY);
             let holes = openings.get(&rec);
             if let Some(pds) = cx.attr(rec, "Representation").and_then(|v| cx.r(&v)) {
@@ -349,7 +349,7 @@ pub fn build(m: &Model, progress: &(dyn Fn(f32) + Sync)) -> Geometry {
                     let o_world = cx
                         .attr(o, "ObjectPlacement")
                         .and_then(|v| cx.r(&v))
-                        .map(|pl| cx.placement(pl, 0))
+                        .map(|pl| cx.place(pl, &mut uns, 0))
                         .unwrap_or(DMat4::IDENTITY);
                     if let Some(rep) = cx
                         .attr(o, "Representation")
@@ -838,11 +838,7 @@ impl Colors {
 
 /// The shape of an element, and the representation of it that is shown. None if it has no items.
 pub(crate) fn shape_of(m: &Model, product: u32) -> Option<[u32; 2]> {
-    let cx = Ctx {
-        m,
-        angle_scale: 1.0,
-        unit: 1.0,
-    };
+    let cx = Ctx::new_plain(m);
     let shape = cx.attr(product, "Representation").and_then(|v| cx.r(&v))?;
     let rep = cx.best_representation(shape)?;
     (!items_of(m, rep).is_empty()).then_some([shape, rep])
@@ -856,10 +852,14 @@ pub(crate) fn items_of(m: &Model, rep: u32) -> Vec<u32> {
 }
 
 pub(crate) struct Ctx<'a> {
-    m: &'a Model,
+    pub(crate) m: &'a Model,
     pub(crate) angle_scale: f64,
     /// Metres per model length unit.
     pub(crate) unit: f64,
+    /// Sides of every full circle; 0: as many as it needs to look round.
+    pub(crate) sides: usize,
+    /// Lines that things are placed along, and what is not known of them.
+    pub(crate) lines: Mutex<FxHashMap<u32, (Arc<crate::along::Line>, Vec<u16>)>>,
 }
 
 impl<'a> Ctx<'a> {
@@ -869,15 +869,22 @@ impl<'a> Ctx<'a> {
             m,
             angle_scale: 1.0,
             unit: 1.0,
+            sides: 0,
+            lines: Mutex::default(),
+        }
+    }
+
+    /// The same, with this many sides for a full circle.
+    pub(crate) fn finer(&self, sides: usize) -> Self {
+        Ctx {
+            sides,
+            lines: Mutex::default(),
+            ..*self
         }
     }
 
     pub(crate) fn new(m: &'a Model) -> Self {
-        let mut cx = Ctx {
-            m,
-            angle_scale: 1.0,
-            unit: 1.0,
-        };
+        let mut cx = Self::new_plain(m);
         // Plane angle unit: the one in the project's unit assignment. Files often define
         // a DEGREE unit they don't use, so only fall back to any conversion based plane
         // angle unit when the project doesn't say.
@@ -1018,7 +1025,10 @@ impl<'a> Ctx<'a> {
 
     /// Sides for a full circle of radius `r` in model units.
     fn segs(&self, r: f64) -> usize {
-        circle_segments(r, self.unit)
+        match self.sides {
+            0 => circle_segments(r, self.unit),
+            n => n,
+        }
     }
 
     fn params(&self, idx: u32) -> Option<Vec<Value>> {
@@ -1032,12 +1042,12 @@ impl<'a> Ctx<'a> {
             .filter(|v| !matches!(v, Value::Null | Value::Derived))
     }
 
-    fn attr(&self, idx: u32, name: &str) -> Option<Value> {
+    pub(crate) fn attr(&self, idx: u32, name: &str) -> Option<Value> {
         let p = self.params(idx)?;
         self.a(idx, &p, name).cloned()
     }
 
-    fn r(&self, v: &Value) -> Option<u32> {
+    pub(crate) fn r(&self, v: &Value) -> Option<u32> {
         v.as_ref_id().and_then(|id| self.m.idx_of(id))
     }
 
@@ -1045,7 +1055,7 @@ impl<'a> Ctx<'a> {
         self.a(idx, p, name).and_then(|v| v.as_f64())
     }
 
-    fn refs(&self, v: Option<&Value>) -> Vec<u32> {
+    pub(crate) fn refs(&self, v: Option<&Value>) -> Vec<u32> {
         match v {
             Some(Value::List(l)) => l.iter().filter_map(|x| self.r(x)).collect(),
             Some(x) => self.r(x).into_iter().collect(),
@@ -1053,7 +1063,7 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn tn(&self, idx: u32) -> &str {
+    pub(crate) fn tn(&self, idx: u32) -> &str {
         self.m.type_name(idx)
     }
 
@@ -1066,12 +1076,12 @@ impl<'a> Ctx<'a> {
         Some(DVec3::new(g(0), g(1), g(2)))
     }
 
-    fn dir(&self, idx: u32) -> Option<DVec3> {
+    pub(crate) fn dir(&self, idx: u32) -> Option<DVec3> {
         let d = self.point(idx)?;
         (d.length_squared() > 0.0).then(|| d.normalize())
     }
 
-    fn opt_dir(&self, v: Option<&Value>) -> Option<DVec3> {
+    pub(crate) fn opt_dir(&self, v: Option<&Value>) -> Option<DVec3> {
         v.and_then(|v| self.r(v)).and_then(|i| self.dir(i))
     }
 
@@ -1108,19 +1118,44 @@ impl<'a> Ctx<'a> {
 
     /// World matrix of an IfcObjectPlacement.
     pub(crate) fn placement(&self, idx: u32, depth: u32) -> DMat4 {
-        if depth > 32 || self.tn(idx) != "IFCLOCALPLACEMENT" {
+        self.place(idx, &mut Vec::new(), depth)
+    }
+
+    /// The same; what is not known goes into `uns`.
+    pub(crate) fn place(&self, idx: u32, uns: &mut Vec<u16>, depth: u32) -> DMat4 {
+        if depth > 32 {
             return DMat4::IDENTITY;
         }
         let Some(p) = self.params(idx) else {
             return DMat4::IDENTITY;
         };
-        let rel = self
-            .a(idx, &p, "RelativePlacement")
-            .and_then(|v| self.r(v))
-            .map(|i| self.axis2(i))
-            .unwrap_or(DMat4::IDENTITY);
+        let rel = match self.tn(idx) {
+            "IFCLOCALPLACEMENT" => self
+                .a(idx, &p, "RelativePlacement")
+                .and_then(|v| self.r(v))
+                .map(|i| self.axis2(i)),
+            "IFCGRIDPLACEMENT" => {
+                if let Some(at) = self.grid_place(idx, uns, depth) {
+                    return at;
+                }
+                uns.push(self.m.recs[idx as usize].ty);
+                None
+            }
+            "IFCLINEARPLACEMENT" => {
+                let at = self.linear_place(idx, uns);
+                if at.is_none() {
+                    uns.push(self.m.recs[idx as usize].ty);
+                }
+                at
+            }
+            _ => {
+                uns.push(self.m.recs[idx as usize].ty);
+                None
+            }
+        };
+        let rel = rel.unwrap_or(DMat4::IDENTITY);
         match self.a(idx, &p, "PlacementRelTo").and_then(|v| self.r(v)) {
-            Some(parent) => self.placement(parent, depth + 1) * rel,
+            Some(parent) => self.place(parent, uns, depth + 1) * rel,
             None => rel,
         }
     }
@@ -1139,13 +1174,25 @@ impl<'a> Ctx<'a> {
         let s2 = self.f(idx, &p, "Scale2").unwrap_or(s);
         let s3 = self.f(idx, &p, "Scale3").unwrap_or(s);
         let z = self.opt_dir(self.a(idx, &p, "Axis3")).unwrap_or(DVec3::Z);
-        let x0 = self.opt_dir(self.a(idx, &p, "Axis1")).unwrap_or(DVec3::X);
+        let second = self.opt_dir(self.a(idx, &p, "Axis2"));
+        let flat = self
+            .tn(idx)
+            .starts_with("IFCCARTESIANTRANSFORMATIONOPERATOR2D");
+        let x0 = self.opt_dir(self.a(idx, &p, "Axis1"));
+        let x0 = x0.or(second.filter(|_| flat).map(|y| y.cross(z)));
+        let x0 = x0.unwrap_or(DVec3::X);
         let mut x = x0 - z * x0.dot(z);
         if x.length_squared() < 1e-12 {
             x = z.any_orthonormal_vector();
         }
         let x = x.normalize();
+        // The second axis says whether it is mirrored.
         let y = z.cross(x);
+        let y = if second.is_some_and(|d| d.dot(y) < 0.0) {
+            -y
+        } else {
+            y
+        };
         DMat4::from_cols(
             (x * s).extend(0.0),
             (y * s2).extend(0.0),
@@ -1272,11 +1319,10 @@ impl<'a> Ctx<'a> {
                     .unwrap_or(DVec3::Z);
                 let depth_v = self.f(idx, &p, "Depth").unwrap_or(0.0);
                 if let Some(prof) = self.a(idx, &p, "SweptArea").and_then(|v| self.r(v)) {
-                    let polys = self.profile(prof, uns, 0);
                     let full = *xf * pos;
-                    for poly in &polys {
+                    for (poly, end) in &self.with_ends(idx, self.profile(prof, uns, 0), uns) {
                         let mut one = Mesh::default();
-                        extrude(poly, dir * depth_v, &full, &mut one);
+                        loft(poly, end.as_ref(), dir * depth_v, &full, &mut one);
                         one.orient_outward();
                         mesh.append(&one);
                     }
@@ -1304,10 +1350,11 @@ impl<'a> Ctx<'a> {
                 };
                 if let Some(prof) = self.a(idx, &p, "SweptArea").and_then(|v| self.r(v)) {
                     let full = *xf * pos;
-                    for poly in self.profile(prof, uns, 0) {
+                    for (poly, end) in &self.with_ends(idx, self.profile(prof, uns, 0), uns) {
                         // Built in its own mesh so it can be turned outward on its own.
                         let mut one = Mesh::default();
-                        revolve(&poly, aloc, adir, angle, self.unit, &full, &mut one);
+                        let axis = (aloc, adir);
+                        revolve(poly, end.as_ref(), axis, angle, self.unit, &full, &mut one);
                         one.orient_outward();
                         mesh.append(&one);
                     }
@@ -1316,8 +1363,10 @@ impl<'a> Ctx<'a> {
             "IFCSWEPTDISKSOLID" | "IFCSWEPTDISKSOLIDPOLYGONAL" => {
                 let r = self.f(idx, &p, "Radius").unwrap_or(0.0);
                 if let Some(c) = self.a(idx, &p, "Directrix").and_then(|v| self.r(v)) {
-                    let pts = self.curve(c, uns, 0);
-                    pipe(&pts, r, self.segs(r), xf, mesh);
+                    let pts = self.swept_line(idx, c, uns);
+                    let hollow = self.f(idx, &p, "InnerRadius").unwrap_or(0.0);
+                    let hollow = if hollow < r { hollow } else { 0.0 };
+                    pipe(&pts, r, hollow, self.segs(r), xf, mesh);
                 }
             }
             "IFCBLOCK" => {
@@ -1355,6 +1404,28 @@ impl<'a> Ctx<'a> {
                     holes: vec![],
                 };
                 extrude(&poly, DVec3::new(0.0, 0.0, h), &(*xf * pos), mesh);
+            }
+            "IFCRIGHTCIRCULARCONE" => {
+                let pos = self.attr(idx, "Position").and_then(|v| self.r(&v));
+                let pos = pos.map_or(DMat4::IDENTITY, |i| self.axis2(i));
+                let r = self.f(idx, &p, "BottomRadius").unwrap_or(0.0);
+                let top = DVec3::Z * self.f(idx, &p, "Height").unwrap_or(0.0);
+                pointed(&circle(r, r, r, self.segs(r)), top, &(*xf * pos), mesh);
+            }
+            "IFCRECTANGULARPYRAMID" => {
+                let pos = self.attr(idx, "Position").and_then(|v| self.r(&v));
+                let pos = pos.map_or(DMat4::IDENTITY, |i| self.axis2(i));
+                let f = |n: &str| self.f(idx, &p, n).unwrap_or(0.0);
+                let half = DVec2::new(f("XLength"), f("YLength")) / 2.0;
+                let base = rect(half.x * 2.0, half.y * 2.0);
+                let base: Vec<DVec2> = base.into_iter().map(|q| q + half).collect();
+                pointed(&base, half.extend(f("Height")), &(*xf * pos), mesh);
+            }
+            "IFCSPHERE" => {
+                let pos = self.attr(idx, "Position").and_then(|v| self.r(&v));
+                let pos = pos.map_or(DMat4::IDENTITY, |i| self.axis2(i));
+                let r = self.f(idx, &p, "Radius").unwrap_or(0.0);
+                ball(r, self.segs(r), &(*xf * pos), mesh);
             }
             "IFCBOUNDINGBOX" => {
                 let corner = self
@@ -1505,7 +1576,7 @@ impl<'a> Ctx<'a> {
                     mesh.add_face(&loops);
                 }
             }
-            "IFCFACETEDBREP" | "IFCFACETEDBREPWITHVOIDS" => {
+            "IFCFACETEDBREP" => {
                 if let Some(s) = self.a(idx, &p, "Outer").and_then(|v| self.r(v)) {
                     self.shell(s, xf, mesh, uns);
                 }
@@ -1523,14 +1594,22 @@ impl<'a> Ctx<'a> {
             "IFCCLOSEDSHELL" | "IFCOPENSHELL" | "IFCCONNECTEDFACESET" => {
                 self.shell(idx, xf, mesh, uns)
             }
-            "IFCADVANCEDBREP" | "IFCADVANCEDBREPWITHVOIDS" => {
+            "IFCADVANCEDBREP" | "IFCADVANCEDBREPWITHVOIDS" | "IFCFACETEDBREPWITHVOIDS" => {
                 let mut own = Mesh::default();
                 if let Some(s) = self.a(idx, &p, "Outer").and_then(|v| self.r(v)) {
                     self.shell(s, xf, &mut own, uns);
                 }
                 own.orient_outward();
                 for s in self.refs(self.a(idx, &p, "Voids")) {
-                    self.shell(s, xf, &mut own, uns);
+                    // The surface of a hollow space faces inwards.
+                    let mut hollow = Mesh::default();
+                    self.shell(s, xf, &mut hollow, uns);
+                    hollow.orient_outward();
+                    hollow
+                        .indices
+                        .chunks_exact_mut(3)
+                        .for_each(|t| t.swap(1, 2));
+                    own.append(&hollow);
                 }
                 mesh.append(&own);
             }
@@ -1571,10 +1650,15 @@ impl<'a> Ctx<'a> {
         let Some(surf) = self.a(idx, &p, "BaseSurface").and_then(|v| self.r(v)) else {
             return;
         };
-        if self.tn(surf) != "IFCPLANE" {
-            uns.push(self.m.recs[surf as usize].ty);
-            return;
-        }
+        let round = self.attr(surf, "Radius").and_then(|v| v.as_f64());
+        let round = match self.tn(surf) {
+            "IFCPLANE" => None,
+            "IFCCYLINDRICALSURFACE" | "IFCSPHERICALSURFACE" if round.is_some() => round,
+            _ => {
+                uns.push(self.m.recs[surf as usize].ty);
+                return;
+            }
+        };
         let plane = self
             .attr(surf, "Position")
             .and_then(|v| self.r(&v))
@@ -1590,7 +1674,11 @@ impl<'a> Ctx<'a> {
             r = r.max(inv.transform_point3(c).abs().max_element());
         }
         let l = r * 2.0 + 1.0;
-        let (z0, z1) = if agree { (-l, 0.0) } else { (0.0, l) };
+        let (z0, z1) = match (round, agree) {
+            (Some(_), _) => (-l, l),
+            (None, true) => (-l, 0.0),
+            (None, false) => (0.0, l),
+        };
         let square = Polygon {
             outer: vec![
                 DVec2::new(-l, -l),
@@ -1607,6 +1695,24 @@ impl<'a> Ctx<'a> {
             &(world_plane * DMat4::from_translation(DVec3::new(0.0, 0.0, z0))),
             &mut box_mesh,
         );
+        if let Some(r) = round {
+            // What is inside of the surface, or all around it.
+            let mut inside = Mesh::default();
+            if self.tn(surf) == "IFCSPHERICALSURFACE" {
+                ball(r, self.segs(r), &world_plane, &mut inside);
+            } else {
+                let bar = Polygon {
+                    outer: circle(r, r, r, self.segs(r)),
+                    holes: vec![],
+                };
+                let low = world_plane * DMat4::from_translation(DVec3::Z * -2.0 * l);
+                extrude(&bar, DVec3::Z * 4.0 * l, &low, &mut inside);
+            }
+            box_mesh = match agree {
+                true => inside,
+                false => combine(box_mesh, inside, csg::Op::Difference),
+            };
+        }
         if self.tn(idx) != "IFCPOLYGONALBOUNDEDHALFSPACE" {
             out.append(&box_mesh);
             return;
@@ -1776,7 +1882,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// The points of a curve; one that is closed ends with its first point.
-    fn chain(&self, c: u32, uns: &mut Vec<u16>) -> Vec<DVec3> {
+    pub(crate) fn chain(&self, c: u32, uns: &mut Vec<u16>) -> Vec<DVec3> {
         let mut pts = self.curve(c, uns, 0);
         let mut c = c;
         while let Some(x) = self.attr(c, "Curve3D").and_then(|v| self.r(&v)) {
@@ -1788,7 +1894,7 @@ impl<'a> Ctx<'a> {
         pts
     }
 
-    fn numbers(v: Option<&Value>) -> Vec<f64> {
+    pub(crate) fn numbers(v: Option<&Value>) -> Vec<f64> {
         let l = v.and_then(|v| v.as_list()).unwrap_or(&[]);
         l.iter().filter_map(|x| x.as_f64()).collect()
     }
@@ -1933,7 +2039,7 @@ impl<'a> Ctx<'a> {
     // ----- curves ----------------------------------------------------------------------------
 
     /// Points along a curve (2D curves have z = 0).
-    fn curve(&self, idx: u32, uns: &mut Vec<u16>, depth: u32) -> Vec<DVec3> {
+    pub(crate) fn curve(&self, idx: u32, uns: &mut Vec<u16>, depth: u32) -> Vec<DVec3> {
         if depth > 8 {
             return Vec::new();
         }
@@ -1965,7 +2071,7 @@ impl<'a> Ctx<'a> {
                                 .filter_map(get)
                                 .collect();
                             let seg = if kind == "IFCARCINDEX" && ids.len() == 3 {
-                                arc3(ids[0], ids[1], ids[2], self.unit)
+                                arc3(ids[0], ids[1], ids[2], |r| self.segs(r))
                             } else {
                                 ids
                             };
@@ -1980,12 +2086,21 @@ impl<'a> Ctx<'a> {
                     _ => pts,
                 }
             }
-            "IFCCOMPOSITECURVE"
-            | "IFCCOMPOSITECURVEONSURFACE"
-            | "IFCGRADIENTCURVE"
-            | "IFCSEGMENTEDREFERENCECURVE" => {
+            "IFCGRADIENTCURVE" => {
+                let line = self.gradient(idx, uns, depth);
+                line.into_iter().map(|p| p.1).collect()
+            }
+            "IFCCOMPOSITECURVE" | "IFCCOMPOSITECURVEONSURFACE" => {
                 let mut out: Vec<DVec3> = Vec::new();
                 for s in self.refs(self.a(idx, &p, "Segments")) {
+                    if self.tn(s) == "IFCCURVESEGMENT" {
+                        for q in self.curve_segment(s, uns) {
+                            if out.last().is_none_or(|l| l.distance_squared(q) > 1e-18) {
+                                out.push(q);
+                            }
+                        }
+                        continue;
+                    }
                     let Some(sp) = self.params(s) else { continue };
                     let Some(parent) = self.a(s, &sp, "ParentCurve").and_then(|v| self.r(v)) else {
                         continue;
@@ -2154,6 +2269,131 @@ impl<'a> Ctx<'a> {
         Some(d * self.f(idx, &p, "Magnitude").unwrap_or(1.0))
     }
 
+    /// Shapes that are swept, with what they are at the other end if that is something else.
+    fn with_ends(
+        &self,
+        idx: u32,
+        from: Vec<Polygon>,
+        uns: &mut Vec<u16>,
+    ) -> Vec<(Polygon, Option<Polygon>)> {
+        let end = self.attr(idx, "EndSweptArea").and_then(|v| self.r(&v));
+        let Some(end) = end else {
+            return from.into_iter().map(|p| (p, None)).collect();
+        };
+        let to = self.profile(end, uns, 0);
+        let same = from.len() == to.len();
+        let pairs: Option<Vec<_>> = from.iter().zip(&to).map(|(a, b)| matched(a, b)).collect();
+        match pairs.filter(|_| same) {
+            Some(p) => p.into_iter().map(|(a, b)| (a, Some(b))).collect(),
+            None => {
+                uns.push(self.m.recs[idx as usize].ty);
+                from.into_iter().map(|p| (p, None)).collect()
+            }
+        }
+    }
+
+    /// The line of a swept disk: all of its directrix, or the part from StartParam to EndParam.
+    fn swept_line(&self, idx: u32, directrix: u32, uns: &mut Vec<u16>) -> Vec<DVec3> {
+        let number = |n: &str| self.attr(idx, n).and_then(|v| v.as_f64());
+        let (start, end) = (number("StartParam"), number("EndParam"));
+        // IFC2X3 asks for both: programs write 0 and 1 for all of it.
+        let old = self.m.schema_id.to_uppercase().starts_with("IFC2X");
+        let filler = old && start == Some(0.0) && end == Some(1.0);
+        if (start, end) == (None, None) || filler {
+            return self.chain(directrix, uns);
+        }
+        let Some(pieces) = self.pieces(directrix, uns, 0) else {
+            if !old {
+                uns.push(self.m.recs[idx as usize].ty);
+            }
+            return self.chain(directrix, uns);
+        };
+        let total: f64 = pieces.iter().map(|p| p.0).sum();
+        let start = start.unwrap_or(0.0).max(0.0);
+        let end = end.unwrap_or(total).min(total);
+        let near = 1e-6 * total;
+        if end <= start + near || (start <= near && end >= total - near) {
+            return self.chain(directrix, uns);
+        }
+        let mut out: Vec<DVec3> = Vec::new();
+        let mut from = 0.0;
+        for (length, points) in pieces {
+            let (a, b) = ((start - from) / length, (end - from) / length);
+            from += length;
+            if b <= 0.0 || a >= 1.0 || points.len() < 2 {
+                continue;
+            }
+            // The points of a piece are evenly spread.
+            let n = (points.len() - 1) as f64;
+            let (a, b) = (a.max(0.0) * n, b.min(1.0) * n);
+            let point = |x: f64| {
+                let i = (x as usize).min(points.len() - 2);
+                points[i].lerp(points[i + 1], x - i as f64)
+            };
+            out.push(point(a));
+            let inner = (a.floor() as usize + 1)..(b.ceil() as usize);
+            out.extend(inner.map(|i| points[i]));
+            out.push(point(b));
+        }
+        out.dedup_by(|a, b| a.distance_squared(*b) < 1e-18);
+        out
+    }
+
+    /// A curve in pieces: how much its parameter grows, and points evenly spread over that.
+    /// None if that is not known.
+    fn pieces(&self, idx: u32, uns: &mut Vec<u16>, depth: u32) -> Option<Vec<(f64, Vec<DVec3>)>> {
+        if depth > 8 {
+            return None;
+        }
+        let steps = |p: Vec<DVec3>| p.windows(2).map(|w| (1.0, w.to_vec())).collect();
+        match self.tn(idx) {
+            "IFCPOLYLINE" => {
+                let points = self.refs(self.attr(idx, "Points").as_ref());
+                let points = points.into_iter().filter_map(|i| self.point(i));
+                Some(steps(points.collect()))
+            }
+            "IFCINDEXEDPOLYCURVE" if self.attr(idx, "Segments").is_none() => {
+                Some(steps(self.curve(idx, uns, 0)))
+            }
+            "IFCCIRCLE" => Some(vec![(TAU / self.angle_scale, self.chain(idx, uns))]),
+            "IFCTRIMMEDCURVE" => {
+                let points = self.curve(idx, uns, 0);
+                let basis = self.attr(idx, "BasisCurve").and_then(|v| self.r(&v))?;
+                let long = |r: f64| {
+                    let turn =
+                        |w: &[DVec3]| (w[0].distance(w[1]) / (2.0 * r)).min(1.0).asin() * 2.0;
+                    points.windows(2).map(turn).sum::<f64>() / self.angle_scale
+                };
+                let length = match self.tn(basis) {
+                    "IFCLINE" => {
+                        let way = self.attr(basis, "Dir").and_then(|v| self.r(&v))?;
+                        points.first()?.distance(*points.last()?) / self.vector(way)?.length()
+                    }
+                    "IFCCIRCLE" => long(self.attr(basis, "Radius")?.as_f64()?),
+                    _ => return None,
+                };
+                (length.is_finite() && length > 0.0).then(|| vec![(length, points)])
+            }
+            "IFCCOMPOSITECURVE" => {
+                let mut out = Vec::new();
+                for s in self.refs(self.attr(idx, "Segments").as_ref()) {
+                    if self.tn(s) != "IFCCOMPOSITECURVESEGMENT" {
+                        return None;
+                    }
+                    let parent = self.attr(s, "ParentCurve").and_then(|v| self.r(&v))?;
+                    let mut pieces = self.pieces(parent, uns, depth + 1)?;
+                    if self.attr(s, "SameSense") == Some(Value::Enum("F".into())) {
+                        pieces.reverse();
+                        pieces.iter_mut().for_each(|p| p.1.reverse());
+                    }
+                    out.extend(pieces);
+                }
+                Some(out)
+            }
+            _ => None,
+        }
+    }
+
     // ----- profiles --------------------------------------------------------------------------
 
     fn profile(&self, idx: u32, uns: &mut Vec<u16>, depth: u32) -> Vec<Polygon> {
@@ -2164,9 +2404,35 @@ impl<'a> Ctx<'a> {
             return Vec::new();
         };
         let f = |n: &str| self.f(idx, &p, n).unwrap_or(0.0);
+        // How steep the inner side of a flange is. The thickness given is that in its middle; one
+        // that would leave nothing at the end can't be right.
+        let slope = |n: &str, length: f64, thickness: f64| {
+            let k = (f(n) * self.angle_scale).tan();
+            let fits = k.is_finite() && k.abs() * length / 2.0 <= thickness;
+            if fits {
+                k
+            } else {
+                0.0
+            }
+        };
         let tn = self.tn(idx).to_string();
         let mut polys = match tn.as_str() {
-            "IFCRECTANGLEPROFILEDEF" | "IFCROUNDEDRECTANGLEPROFILEDEF" => {
+            "IFCROUNDEDRECTANGLEPROFILEDEF" => {
+                let half = DVec2::new(f("XDim"), f("YDim")) / 2.0;
+                let r = f("RoundingRadius").clamp(0.0, half.min_element().max(0.0));
+                let n = self.segs(r).div_ceil(4);
+                let corner = |k: usize| {
+                    let a = k as f64 * TAU / 4.0;
+                    let to = DVec2::from_angle(a + TAU / 8.0).signum() * (half - r);
+                    let turn = move |i| a + TAU / 4.0 * i as f64 / n as f64;
+                    (0..=n).map(move |i| to + DVec2::from_angle(turn(i)) * r)
+                };
+                vec![Polygon {
+                    outer: (0..4).flat_map(corner).collect(),
+                    holes: vec![],
+                }]
+            }
+            "IFCRECTANGLEPROFILEDEF" => {
                 vec![Polygon {
                     outer: rect(f("XDim"), f("YDim")),
                     holes: vec![],
@@ -2218,19 +2484,29 @@ impl<'a> Ctx<'a> {
                     .unwrap_or(0.0);
                 let tt = self.f(idx, &p, "TopFlangeThickness").unwrap_or(bt);
                 let (h, bx, tx, w) = (d / 2.0, bw / 2.0, tw_ / 2.0, web / 2.0);
+                let one = slope("FlangeSlope", 0.0, 0.0);
+                let of = |n: &str, x: f64, t: f64| match one {
+                    0.0 => slope(n, x - w, t) * (x - w) / 2.0,
+                    _ => slope("FlangeSlope", x - w, t) * (x - w) / 2.0,
+                };
+                // How much thicker at the web, and thinner at the end.
+                let (bs, ts) = (
+                    of("BottomFlangeSlope", bx, bt),
+                    of("TopFlangeSlope", tx, tt),
+                );
                 let o = [
                     (-bx, -h),
                     (bx, -h),
-                    (bx, -h + bt),
-                    (w, -h + bt),
-                    (w, h - tt),
-                    (tx, h - tt),
+                    (bx, -h + bt - bs),
+                    (w, -h + bt + bs),
+                    (w, h - tt - ts),
+                    (tx, h - tt + ts),
                     (tx, h),
                     (-tx, h),
-                    (-tx, h - tt),
-                    (-w, h - tt),
-                    (-w, -h + bt),
-                    (-bx, -h + bt),
+                    (-tx, h - tt + ts),
+                    (-w, h - tt - ts),
+                    (-w, -h + bt + bs),
+                    (-bx, -h + bt - bs),
                 ];
                 vec![Polygon {
                     outer: o.iter().map(|&(x, y)| DVec2::new(x, y)).collect(),
@@ -2242,12 +2518,16 @@ impl<'a> Ctx<'a> {
                 let w = self.f(idx, &p, "Width").unwrap_or(d);
                 let t = f("Thickness");
                 let (x0, y0) = (-w / 2.0, -d / 2.0);
+                // Each leg has its thickness halfway; the inner faces meet in the corner.
+                let k = slope("LegSlope", w.max(d) - t, t);
+                let (mx, my) = ((w + t) / 2.0, (d + t) / 2.0);
+                let corner = |a: f64, b: f64| (t + k * (b - t) - k * k * a) / (1.0 - k * k);
                 let o = [
                     (x0, y0),
                     (x0 + w, y0),
-                    (x0 + w, y0 + t),
-                    (x0 + t, y0 + t),
-                    (x0 + t, y0 + d),
+                    (x0 + w, y0 + t - k * (w - mx)),
+                    (x0 + corner(mx, my), y0 + corner(my, mx)),
+                    (x0 + t - k * (d - my), y0 + d),
                     (x0, y0 + d),
                 ];
                 vec![Polygon {
@@ -2263,13 +2543,14 @@ impl<'a> Ctx<'a> {
                     f("FlangeThickness"),
                 );
                 let (x0, h) = (-w / 2.0, d / 2.0);
+                let s = slope("FlangeSlope", w - tw, tf) * (w - tw) / 2.0;
                 let o = [
                     (x0, -h),
                     (x0 + w, -h),
-                    (x0 + w, -h + tf),
-                    (x0 + tw, -h + tf),
-                    (x0 + tw, h - tf),
-                    (x0 + w, h - tf),
+                    (x0 + w, -h + tf - s),
+                    (x0 + tw, -h + tf + s),
+                    (x0 + tw, h - tf - s),
+                    (x0 + w, h - tf + s),
                     (x0 + w, h),
                     (x0, h),
                 ];
@@ -2286,15 +2567,24 @@ impl<'a> Ctx<'a> {
                     f("FlangeThickness"),
                 );
                 let (h, x, t) = (d / 2.0, w / 2.0, tw / 2.0);
+                let (kf, kw) = (
+                    slope("FlangeSlope", x - t, tf),
+                    slope("WebSlope", d - tf, t),
+                );
+                // Half the web at the end and at the flange, and the flange at both ends.
+                let (mx, my) = ((x + t) / 2.0, -tf / 2.0);
+                let end = t + kw * (-h - my);
+                let cx = (t + kw * (h - tf - kf * mx - my)) / (1.0 - kw * kf);
+                let (cy, tip) = (h - tf - kf * (mx - cx), h - tf + kf * (x - mx));
                 let o = [
-                    (-t, -h),
-                    (t, -h),
-                    (t, h - tf),
-                    (x, h - tf),
+                    (-end, -h),
+                    (end, -h),
+                    (cx, cy),
+                    (x, tip),
                     (x, h),
                     (-x, h),
-                    (-x, h - tf),
-                    (-t, h - tf),
+                    (-x, tip),
+                    (-cx, cy),
                 ];
                 vec![Polygon {
                     outer: o.iter().map(|&(x, y)| DVec2::new(x, y)).collect(),
@@ -2370,12 +2660,16 @@ impl<'a> Ctx<'a> {
                     holes,
                 }]
             }
-            "IFCDERIVEDPROFILEDEF" => {
+            "IFCDERIVEDPROFILEDEF" | "IFCMIRROREDPROFILEDEF" => {
+                let mirrored = DMat4::from_scale(DVec3::new(-1.0, 1.0, 1.0));
                 let op = self
                     .a(idx, &p, "Operator")
                     .and_then(|v| self.r(v))
                     .map(|o| self.cto(o))
-                    .unwrap_or(DMat4::IDENTITY);
+                    .unwrap_or(match tn.as_str() {
+                        "IFCMIRROREDPROFILEDEF" => mirrored,
+                        _ => DMat4::IDENTITY,
+                    });
                 let parent = self
                     .a(idx, &p, "ParentProfile")
                     .and_then(|v| self.r(v))
@@ -2426,7 +2720,7 @@ impl<'a> Ctx<'a> {
 }
 
 /// Circular arc through three points.
-fn arc3(a: DVec3, b: DVec3, c: DVec3, unit: f64) -> Vec<DVec3> {
+fn arc3(a: DVec3, b: DVec3, c: DVec3, segs: impl Fn(f64) -> usize) -> Vec<DVec3> {
     let ab = b - a;
     let ac = c - a;
     let n = ab.cross(ac);
@@ -2449,9 +2743,7 @@ fn arc3(a: DVec3, b: DVec3, c: DVec3, unit: f64) -> Vec<DVec3> {
         t
     };
     let total = angle_of(c);
-    let segs = ((total / TAU) * circle_segments(r, unit) as f64)
-        .ceil()
-        .max(2.0) as usize;
+    let segs = ((total / TAU) * segs(r) as f64).ceil().max(2.0) as usize;
     (0..=segs)
         .map(|i| {
             let t = total * i as f64 / segs as f64;
@@ -2504,21 +2796,121 @@ fn wound(poly: &Polygon) -> Polygon {
     p
 }
 
+/// Two shapes with as many points in each ring, that belong to each other. None if they have not
+/// as many holes.
+fn matched(a: &Polygon, b: &Polygon) -> Option<(Polygon, Polygon)> {
+    if a.holes.len() != b.holes.len() {
+        return None;
+    }
+    let (mut a, mut b) = (wound(a), wound(b));
+    let both = std::iter::once((&mut a.outer, &mut b.outer));
+    for (p, q) in both.chain(a.holes.iter_mut().zip(&mut b.holes)) {
+        if p.len() == q.len() {
+            continue;
+        }
+        // Each gets points where the other one has them, by the way around.
+        let (s, t) = (shares(p), shares(q));
+        let mut all: Vec<f64> = s.iter().chain(&t).copied().collect();
+        all.sort_by(f64::total_cmp);
+        all.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        let at = |ring: &[DVec2], shares: &[f64], x: f64| {
+            let i = shares.partition_point(|&s| s <= x).max(1) - 1;
+            let next = shares.get(i + 1).copied().unwrap_or(1.0);
+            let part = (x - shares[i]) / (next - shares[i]).max(1e-12);
+            ring[i].lerp(ring[(i + 1) % ring.len()], part)
+        };
+        (*p, *q) = (
+            all.iter().map(|&x| at(p, &s, x)).collect(),
+            all.iter().map(|&x| at(q, &t, x)).collect(),
+        );
+    }
+    Some((a, b))
+}
+
+/// Which part of the way around a ring each of its points is at.
+fn shares(ring: &[DVec2]) -> Vec<f64> {
+    let next = |i: usize| ring[(i + 1) % ring.len()];
+    let sides: Vec<f64> = (0..ring.len()).map(|i| ring[i].distance(next(i))).collect();
+    let total = sides.iter().sum::<f64>().max(1e-300);
+    let mut at = 0.0;
+    let share = |s: &f64| {
+        let now = at / total;
+        at += s;
+        now
+    };
+    sides.iter().map(share).collect()
+}
+
+/// A flat shape with a point above it.
+fn pointed(base: &[DVec2], top: DVec3, xf: &DMat4, mesh: &mut Mesh) {
+    let (b, n) = (mesh.base(), base.len() as u32);
+    let ring = base.iter().map(|q| xf.transform_point3(q.extend(0.0)));
+    mesh.positions.extend(ring);
+    mesh.positions.push(xf.transform_point3(top));
+    for i in 0..n {
+        mesh.indices.extend([b + i, b + (i + 1) % n, b + n]);
+    }
+    for i in 1..n - 1 {
+        mesh.indices.extend([b, b + i + 1, b + i]);
+    }
+}
+
+fn ball(r: f64, sides: usize, xf: &DMat4, mesh: &mut Mesh) {
+    // (Not too many: it may be used to cut.)
+    let n = sides.clamp(16, 96) as u32;
+    let rows = n / 2;
+    let b = mesh.base();
+    let mut add = |p: DVec3| mesh.positions.push(xf.transform_point3(p * r));
+    add(DVec3::NEG_Z);
+    add(DVec3::Z);
+    for i in 1..rows {
+        let up = (i as f64 / rows as f64 - 0.5) * TAU / 2.0;
+        for k in 0..n {
+            let around = DVec2::from_angle(TAU * k as f64 / n as f64);
+            add((around * up.cos()).extend(up.sin()));
+        }
+    }
+    let at = |i: u32, k: u32| b + 2 + (i - 1) * n + k % n;
+    for k in 0..n {
+        mesh.indices.extend([b, at(1, k + 1), at(1, k)]);
+        mesh.indices
+            .extend([b + 1, at(rows - 1, k), at(rows - 1, k + 1)]);
+        for i in 1..rows - 1 {
+            let (p, q) = (at(i, k), at(i, k + 1));
+            mesh.indices.extend([p, q, q + n, p, q + n, p + n]);
+        }
+    }
+}
+
 fn extrude(poly: &Polygon, v: DVec3, xf: &DMat4, mesh: &mut Mesh) {
+    loft(poly, None, v, xf, mesh)
+}
+
+/// From a flat shape to the same or another one (see [`matched`]) at `v`.
+fn loft(poly: &Polygon, end: Option<&Polygon>, v: DVec3, xf: &DMat4, mesh: &mut Mesh) {
     let poly = &wound(poly);
     let tris = triangulate(poly);
-    let all: Vec<DVec2> = rings(poly).into_iter().flatten().copied().collect();
+    let points = |p| -> Vec<DVec2> { rings(p).into_iter().flatten().copied().collect() };
+    let all = points(poly);
     let n = all.len() as u32;
     let b = mesh.base();
     for q in &all {
         mesh.positions.push(xf.transform_point3(q.extend(0.0)));
     }
-    for q in &all {
+    for q in end.map(points).as_ref().unwrap_or(&all) {
         mesh.positions.push(xf.transform_point3(q.extend(0.0) + v));
     }
     for t in tris.chunks_exact(3) {
         let (i, j, k) = (t[0] as u32, t[1] as u32, t[2] as u32);
         mesh.indices.extend_from_slice(&[b + i, b + k, b + j]);
+    }
+    for t in end
+        .map(triangulate)
+        .as_ref()
+        .unwrap_or(&tris)
+        .chunks_exact(3)
+    {
+        let (i, j, k) = (t[0] as u32, t[1] as u32, t[2] as u32);
         mesh.indices
             .extend_from_slice(&[b + n + i, b + n + j, b + n + k]);
     }
@@ -2537,8 +2929,8 @@ fn extrude(poly: &Polygon, v: DVec3, xf: &DMat4, mesh: &mut Mesh) {
 
 fn revolve(
     poly: &Polygon,
-    aloc: DVec3,
-    adir: DVec3,
+    end: Option<&Polygon>,
+    (aloc, adir): (DVec3, DVec3),
     angle: f64,
     unit: f64,
     xf: &DMat4,
@@ -2550,6 +2942,7 @@ fn revolve(
     let axis_n = adir.normalize_or(DVec3::Z);
     let reach = rings(poly)
         .into_iter()
+        .chain(end.map(rings).unwrap_or_default())
         .flatten()
         .map(|q| {
             let d = q.extend(0.0) - aloc;
@@ -2560,6 +2953,7 @@ fn revolve(
         .ceil()
         .max(2.0) as usize;
     let all: Vec<DVec2> = rings(poly).into_iter().flatten().copied().collect();
+    let last: Option<Vec<DVec2>> = end.map(|e| rings(e).into_iter().flatten().copied().collect());
     let n = all.len() as u32;
     let b = mesh.base();
     let axis = adir.normalize_or(DVec3::Z);
@@ -2567,7 +2961,11 @@ fn revolve(
         let rot = DMat4::from_translation(aloc)
             * DMat4::from_axis_angle(axis, angle * s as f64 / steps as f64)
             * DMat4::from_translation(-aloc);
-        for q in &all {
+        for (i, q) in all.iter().enumerate() {
+            let q = match &last {
+                Some(l) => q.lerp(l[i], s as f64 / steps as f64),
+                None => *q,
+            };
             mesh.positions
                 .push(xf.transform_point3(rot.transform_point3(q.extend(0.0))));
         }
@@ -2586,23 +2984,35 @@ fn revolve(
         }
         start += len;
     }
-    if angle.abs() < TAU - 1e-9 {
+    if angle.abs() < TAU - 1e-9 || end.is_some() {
         let tris = triangulate(poly);
         let last = b + steps as u32 * n;
         for t in tris.chunks_exact(3) {
             let (i, j, k) = (t[0] as u32, t[1] as u32, t[2] as u32);
+            mesh.indices.extend_from_slice(&[b + i, b + k, b + j]);
+        }
+        for t in end
+            .map(triangulate)
+            .as_ref()
+            .unwrap_or(&tris)
+            .chunks_exact(3)
+        {
+            let (i, j, k) = (t[0] as u32, t[1] as u32, t[2] as u32);
             mesh.indices
-                .extend_from_slice(&[b + i, b + k, b + j, last + i, last + j, last + k]);
+                .extend_from_slice(&[last + i, last + j, last + k]);
         }
     }
 }
 
-fn pipe(pts: &[DVec3], r: f64, segs: usize, xf: &DMat4, mesh: &mut Mesh) {
+/// A round bar along a line; hollow if the inner radius is not 0.
+fn pipe(pts: &[DVec3], r: f64, inner: f64, segs: usize, xf: &DMat4, mesh: &mut Mesh) {
     let pts: Vec<DVec3> = pts.iter().map(|q| xf.transform_point3(*q)).collect();
     if pts.len() < 2 || r <= 0.0 {
         return;
     }
-    let r = r * xf.x_axis.truncate().length();
+    let scale = xf.x_axis.truncate().length();
+    let (r, inner) = (r * scale, inner.max(0.0) * scale);
+    let mut inside: Vec<DVec3> = Vec::new();
     let seg = segs.max(3);
     let b = mesh.base();
     let mut normal: Option<DVec3> = None;
@@ -2633,9 +3043,12 @@ fn pipe(pts: &[DVec3], r: f64, segs: usize, xf: &DMat4, mesh: &mut Mesh) {
         };
         for k in 0..seg {
             let a = TAU * k as f64 / seg as f64;
-            let w = (nrm * a.cos() + bin * a.sin()) * r;
-            mesh.positions
-                .push(pts[i] + w + bend * (w.dot(bend) * (stretch - 1.0)));
+            let w = nrm * a.cos() + bin * a.sin();
+            let w = w + bend * (w.dot(bend) * (stretch - 1.0));
+            mesh.positions.push(pts[i] + w * r);
+            if inner > 0.0 {
+                inside.push(pts[i] + w * inner);
+            }
         }
     }
     let seg = seg as u32;
@@ -2649,6 +3062,25 @@ fn pipe(pts: &[DVec3], r: f64, segs: usize, xf: &DMat4, mesh: &mut Mesh) {
     }
     // End caps.
     let last = b + (pts.len() as u32 - 1) * seg;
+    if inner > 0.0 {
+        let to = mesh.base() - b;
+        mesh.positions.extend(inside);
+        for i in 0..pts.len() as u32 - 1 {
+            for k in 0..seg {
+                let a = b + to + i * seg + k;
+                let c = b + to + i * seg + (k + 1) % seg;
+                mesh.indices.extend([a, c + seg, c, a, a + seg, c + seg]);
+            }
+        }
+        for k in 0..seg {
+            let next = (k + 1) % seg;
+            let (a, c) = (b + k, b + next);
+            mesh.indices.extend([a, c + to, c, a, a + to, c + to]);
+            let (a, c) = (last + k, last + next);
+            mesh.indices.extend([a, c, c + to, a, c + to, a + to]);
+        }
+        return;
+    }
     for k in 1..seg - 1 {
         mesh.indices
             .extend_from_slice(&[b, b + k + 1, b + k, last, last + k, last + k + 1]);

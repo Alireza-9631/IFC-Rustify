@@ -180,6 +180,7 @@ struct Places<'a, 'p> {
     w: Writer<'a, 'p>,
     m: &'a Model,
     moved: &'a FxHashMap<u32, DAffine3>,
+    cx: crate::geometry::Ctx<'a>,
     all: FxHashMap<u32, All>,
     /// Placements that change.
     changed: FxHashSet<u32>,
@@ -208,6 +209,7 @@ impl<'a, 'p> Places<'a, 'p> {
             w: Writer::new(m, plan),
             m,
             moved,
+            cx: crate::geometry::Ctx::new(m),
             all: FxHashMap::default(),
             changed: FxHashSet::default(),
         }
@@ -252,9 +254,8 @@ impl<'a, 'p> Places<'a, 'p> {
     /// A way in the world, in the coordinates that a placement is given in.
     fn inside(&self, placement: Option<u32>, by: DAffine3) -> DAffine3 {
         let parent = placement.and_then(|p| self.reference(p, "PlacementRelTo"));
-        let cx = crate::geometry::Ctx::new_plain(self.m);
         parent.map_or(by, |p| {
-            let p = DAffine3::from_mat4(cx.placement(p, 0));
+            let p = DAffine3::from_mat4(self.cx.placement(p, 0));
             if by.matrix3 == DMat3::IDENTITY {
                 return DAffine3::from_translation(p.matrix3.transpose() * by.translation);
             }
@@ -281,8 +282,7 @@ impl<'a, 'p> Places<'a, 'p> {
     fn axis(&mut self, placement: Option<u32>, by: DAffine3) -> u64 {
         let m = self.m;
         let old = placement.and_then(|p| self.reference(p, "RelativePlacement"));
-        let cx = crate::geometry::Ctx::new_plain(m);
-        let at = old.map(|a| DAffine3::from_mat4(cx.axis2(a)));
+        let at = old.map(|a| DAffine3::from_mat4(self.cx.axis2(a)));
         let new = by * at.unwrap_or_default();
         let point = vec![("Coordinates", Self::coordinates(new.translation))];
         let point = self.w.put(None, "IfcCartesianPoint", point);
@@ -330,8 +330,7 @@ impl<'a, 'p> Places<'a, 'p> {
         if m.type_name(axis) != "IFCAXIS2PLACEMENT3D" || m.type_name(point) != "IFCCARTESIANPOINT" {
             return Ok(false);
         }
-        let cx = crate::geometry::Ctx::new_plain(m);
-        let new = by * DAffine3::from_mat4(cx.axis2(axis));
+        let new = by * DAffine3::from_mat4(self.cx.axis2(axis));
         let at = Self::coordinates(new.translation);
         self.w.set(point, "Coordinates", at)?;
         if by.matrix3 != DMat3::IDENTITY {

@@ -407,8 +407,19 @@ afterwards, so a plate with a hole stays a few dozen triangles. A cut is about 0
 with more than 20,000 triangles is shown uncut. Circles get more sides the larger they are (at most
 0.3 mm from the true circle), so large pipes look round and small bolts stay light.
 
-Not supported yet: solids swept along a changing section (`IfcSectionedSolid`) are skipped.
-`ifc-rustify-cli geom` lists any shape types in your file that aren't supported yet.
+Mirrored and tapered shapes, hollow pipes, hollow spaces in B-reps and sloping flanges are drawn as
+they are. Elements can be placed on the axes of a grid (`IfcGridPlacement`) or along a line, such as
+the axis of a road with its transition curves and slopes (`IfcLinearPlacement`).
+
+Not drawn yet:
+- Solids: profiles swept along a curve (`IfcFixedReferenceSweptAreaSolid`,
+  `IfcSurfaceCurveSweptAreaSolid`) and changing sections (`IfcSectionedSolid`, `IfcSectionedSpine`).
+- Profiles: trapezium, centre line with thickness, crane rails, and outlines with an offset curve.
+- Loose surfaces that are no part of a solid.
+- Lines and text: grids, annotations, road axes, structural analysis lines; and spatial zones.
+
+Rounded inner corners of rolled steel profiles are drawn sharp. `ifc-rustify-cli geom` lists the
+shape types in your file that aren't supported yet (not the lines, text and zones).
 
 ## Building from source
 
@@ -436,7 +447,8 @@ cargo test --release
 **Phase 3: more geometry and polish**
 - [x] Boolean cuts: openings, differences, half-space clipping, intersections, unions
 - [x] Advanced B-reps: faces on cylinders, spheres, tori, swept and NURBS surfaces, with NURBS edges
-- [ ] IfcSectionedSolid, more curve types
+- [x] Mirrored and tapered shapes, hollow pipes, places on a grid and along a road axis
+- [ ] IfcSectionedSolid, swept profiles, loose surfaces, more curve types
 - [x] Box select, find and filter by class, attributes and property values
 - [x] Bulk property editing, adding properties (own and standard ones)
 - [x] Transparency
