@@ -160,9 +160,15 @@ const TASKS: &[(&str, &str)] = &[
         "Export, then Export table…. Change it in Excel, then click Import changes… next to it.",
     ),
     (
-        "Measure or cut the model",
-        "Use Measure (M) and Section (X) in the Home tab. Their choices appear above the 3D view; \
-         the cross there, or the button again, stops.",
+        "Cut the model open",
+        "Home, then Section (X). Click a face: the model is cut there. Drag the scissors to move the \
+         cut; right-click them to flip or remove it. Add a cut makes one more, and Other cuts has a \
+         cut at a height (like a floor plan) and a box. The file does not change.",
+    ),
+    (
+        "Measure the model",
+        "Home, then Measure (M). Its choices appear above the 3D view; the cross there, or the \
+         button again, stops.",
     ),
     (
         "Compare the model with a laser scan",
@@ -202,7 +208,7 @@ const KEYS: &[(&str, &str)] = &[
     ("B", "Select with a box"),
     ("A", "Select whole assemblies on/off"),
     ("M", "Measure"),
-    ("X", "Section"),
+    ("X", "Section: click a face, then drag the scissors"),
     ("L", "Labels"),
     ("V", "Saved views"),
     ("N", "Notes"),

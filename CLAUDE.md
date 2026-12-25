@@ -40,6 +40,7 @@ Each source file starts with a line that says what it is for. How things work to
   place in `run`, `can` and (for a switch) `is_on`. Then the search for commands finds it too. Icons are
   lines on a grid of 24 x 24 in `icons.rs`; colours, letters and distances are in `look.rs`, for the
   dark and the light window.
+- Section: `cuts.rs` has the cuts, their scissors in the 3D view and the box. Cuts change only the view.
 - Background work: `App::work(what, run, done)`. The result comes back as
   `Msg::Do(Box::new(move |app| …))`, which must set `app.busy = None`.
 - The 3D view uses the unit of the first file, relative to `space.origin`. Metres in the world are

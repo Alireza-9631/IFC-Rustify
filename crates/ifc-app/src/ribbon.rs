@@ -149,8 +149,8 @@ const TABS: &[(&str, &[Group])] = &[
                         icons::SECTION,
                         "Section",
                         "X",
-                        "Cut the model open with section planes",
-                        "cut clip plane box",
+                        "Cut the model open: click a face, then drag the scissors",
+                        "cut clip plane box scissors",
                     ),
                     item(
                         Cmd::Measure,
@@ -722,7 +722,13 @@ impl App {
             Cmd::LightWindow => true,
             Cmd::Undo => !self.doc.edits.is_empty(),
             Cmd::Redo => !self.doc.redo.is_empty(),
-            Cmd::Section => model && !self.sections.planes.is_empty(),
+            Cmd::Section => {
+                model
+                    && self
+                        .viewer
+                        .as_ref()
+                        .is_some_and(|v| v.bounds()[0].is_finite())
+            }
             Cmd::AddFile | Cmd::Save | Cmd::ExportTable | Cmd::ImportTable => model && idle,
             Cmd::Merge => model && idle && !self.others.is_empty(),
             Cmd::Hide | Cmd::Only | Cmd::Colour | Cmd::Place | Cmd::AddProperty | Cmd::Delete => {
@@ -753,9 +759,8 @@ impl App {
             Cmd::MoreSelect => self.ribbon.tab = 0,
             Cmd::Fit => self.fit_3d(),
             Cmd::Section => {
-                self.sections.on = !self.sections.on;
-                self.sections.pick_face = false;
-                self.section_start();
+                self.sections.switch();
+                self.sections.on &= self.viewer.is_some();
             }
             Cmd::Views => self.views.open = !self.views.open,
             Cmd::Notes => self.notes.open = !self.notes.open,

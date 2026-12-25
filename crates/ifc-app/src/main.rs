@@ -16,6 +16,7 @@ mod assembly;
 mod checks;
 mod clouds;
 mod cull;
+mod cuts;
 mod documents;
 mod drawing;
 mod explore;
@@ -40,6 +41,7 @@ mod start;
 mod tools;
 mod viewer;
 mod views;
+use cuts::Sections;
 use explore::{Act, Mode};
 use icons::Icon;
 use ribbon::Cmd;
@@ -364,136 +366,6 @@ const KINDS: &[(&str, &str)] = &[
     ("Angle", "IfcPlaneAngleMeasure"),
 ];
 
-/// Section planes of the 3D view and their controls.
-#[derive(Default)]
-struct Sections {
-    on: bool,
-    planes: Vec<SectionPlane>,
-    clip: ClipBox,
-    /// The next click in the 3D view chooses the face for the last plane.
-    pick_face: bool,
-}
-
-struct SectionPlane {
-    label: &'static str,
-    on: bool,
-    normal: [f64; 3],
-    pos: f64,
-    /// Cut away what is below instead of above.
-    flip: bool,
-    /// Extent of the model along the normal.
-    range: [f64; 2],
-    /// The user has chosen the position.
-    placed: bool,
-}
-
-impl SectionPlane {
-    fn new(label: &'static str, normal: [f64; 3], b: [f32; 6]) -> Self {
-        let (mut lo, mut hi) = (0.0, 0.0);
-        for k in 0..3 {
-            let (x, y) = (normal[k] * b[k] as f64, normal[k] * b[k + 3] as f64);
-            lo += x.min(y);
-            hi += x.max(y);
-        }
-        SectionPlane {
-            label,
-            on: false,
-            normal,
-            pos: (lo + hi) / 2.0,
-            flip: false,
-            range: [lo, hi],
-            placed: false,
-        }
-    }
-
-    /// Moves the plane through the middle of a box.
-    fn centre_on(&mut self, b: [f32; 6]) {
-        self.pos = (0..3)
-            .map(|k| self.normal[k] * (b[k] as f64 + b[k + 3] as f64) / 2.0)
-            .sum();
-    }
-
-    fn plane(&self) -> viewer::Plane {
-        let s = if self.flip { -1.0 } else { 1.0 };
-        viewer::Plane {
-            normal: self.normal.map(|x| x * s),
-            pos: self.pos * s,
-        }
-    }
-}
-
-impl Sections {
-    fn new(b: [f32; 6]) -> Self {
-        if !b.iter().all(|x| x.is_finite()) {
-            return Sections::default();
-        }
-        let mut height = SectionPlane::new("Height", [0.0, 0.0, 1.0], b);
-        height.on = true;
-        Sections {
-            on: false,
-            planes: vec![
-                height,
-                SectionPlane::new("X", [1.0, 0.0, 0.0], b),
-                SectionPlane::new("Y", [0.0, 1.0, 0.0], b),
-                SectionPlane::new("Face", [0.0, 0.0, 1.0], b),
-            ],
-            clip: ClipBox::default(),
-            pick_face: false,
-        }
-    }
-
-    /// Cuts like these planes of a note, as far as there are planes for them.
-    fn cut_like(&mut self, planes: &[viewer::Plane], b: [f32; 6]) {
-        *self = Sections::new(b);
-        if self.planes.is_empty() || planes.is_empty() {
-            return;
-        }
-        self.on = true;
-        self.planes[0].on = false;
-        let axis = |p: &viewer::Plane| (0..3).find(|k| p.normal[*k].abs() > 0.99999);
-        let along = |k: usize| planes.iter().filter(|p| axis(p) == Some(k)).count();
-        // Two on one axis are sides of a box.
-        let boxed = (0..3).any(|k| along(k) > 1);
-        if boxed {
-            self.clip.around(b);
-            self.clip.on = true;
-        }
-        for p in planes {
-            let slot = match axis(p) {
-                Some(k) if boxed => {
-                    let [lo, hi] = &mut self.clip.sides[k];
-                    match p.normal[k] > 0.0 {
-                        true => *hi = hi.min(p.pos),
-                        false => *lo = lo.max(-p.pos),
-                    }
-                    continue;
-                }
-                Some(k) => [1, 2, 0][k],
-                None => 3,
-            };
-            let old = &self.planes[slot];
-            let down = slot != 3 && p.normal.iter().sum::<f64>() < 0.0;
-            let s = if down { -1.0 } else { 1.0 };
-            let mut new = SectionPlane::new(old.label, p.normal.map(|x| x * s), b);
-            (new.on, new.placed, new.flip, new.pos) = (true, true, down, p.pos * s);
-            new.range = [new.range[0].min(new.pos), new.range[1].max(new.pos)];
-            self.planes[slot] = new;
-        }
-    }
-
-    /// Makes room for a file that was added.
-    fn extend(&mut self, b: [f32; 6]) {
-        if self.planes.is_empty() {
-            *self = Sections::new(b);
-        } else if b.iter().all(|x| x.is_finite()) {
-            for s in &mut self.planes {
-                s.range = SectionPlane::new("", s.normal, b).range;
-                s.range = [s.range[0].min(s.pos), s.range[1].max(s.pos)];
-            }
-        }
-    }
-}
-
 /// The window that saves the 3D view as a picture.
 #[derive(Clone, Copy)]
 struct PictureDialog {
@@ -502,36 +374,6 @@ struct PictureDialog {
     white: bool,
     measures: bool,
     labels: bool,
-}
-
-/// The part of the model inside a box.
-#[derive(Default)]
-struct ClipBox {
-    on: bool,
-    /// Lowest and highest X, Y and Z.
-    sides: [[f64; 2]; 3],
-    placed: bool,
-}
-
-impl ClipBox {
-    fn around(&mut self, b: [f32; 6]) {
-        // A little room, so faces of the elements are not cut away.
-        let room = (0..3).fold(0.0, |a: f64, k| a.max((b[k + 3] - b[k]) as f64)) * 0.02;
-        self.sides = [0, 1, 2].map(|k| [b[k] as f64 - room, b[k + 3] as f64 + room]);
-        self.placed = true;
-    }
-
-    fn planes(&self) -> [viewer::Plane; 6] {
-        [0, 1, 2, 3, 4, 5].map(|i| {
-            let (k, s) = (i / 2, if i % 2 == 0 { -1.0 } else { 1.0 });
-            let mut normal = [0.0; 3];
-            normal[k] = s;
-            viewer::Plane {
-                normal,
-                pos: self.sides[k][i % 2] * s,
-            }
-        })
-    }
 }
 
 /// A different colour for each value, similar in brightness.
@@ -1336,149 +1178,11 @@ impl App {
         }
     }
 
-    /// When sections are switched on: planes the user has not moved go to the selection.
-    fn section_start(&mut self) {
-        if let (true, Some(b)) = (self.sections.on, self.selection_bounds()) {
-            let planes = self.sections.planes.iter_mut().filter(|s| !s.placed);
-            planes.for_each(|s| s.centre_on(b));
-        }
-    }
-
-    /// One control per section plane, under the 3D toolbar.
-    fn section_bar(&mut self, ui: &mut egui::Ui) {
-        let space = self.viewer.as_ref().map(|v| (v.space(), v.bounds()));
-        let Some((viewer::Space { origin, unit }, bounds)) = space else {
-            return;
-        };
-        let selection = self.selection_bounds();
-        // Planes the user has not moved yet start at the selected elements.
-        if let Some(b) = selection {
-            for s in self
-                .sections
-                .planes
-                .iter_mut()
-                .filter(|s| !s.on && !s.placed)
-            {
-                s.centre_on(b);
-            }
-        }
-        let mut look = None;
-        let last = self.sections.planes.len().saturating_sub(1);
-        let mut stop = false;
-        ui.horizontal_wrapped(|ui| {
-            stop = tool_title(ui, icons::SECTION, "Section");
-            for (k, s) in self.sections.planes.iter_mut().enumerate() {
-                if k > 0 {
-                    ui.separator();
-                }
-                ui.checkbox(&mut s.on, s.label);
-                if k == last {
-                    // No face chosen yet: ask for one.
-                    if s.on && !s.placed {
-                        s.on = false;
-                        self.sections.pick_face = true;
-                    }
-                    let r = ui.toggle_value(&mut self.sections.pick_face, "Pick face…");
-                    if r.on_hover_text("Click a face in the 3D view to cut parallel to it, for buildings that are not aligned with X and Y").changed() {
-                        s.on = false;
-                    }
-                }
-                if !s.on {
-                    continue;
-                }
-                // Shown in the coordinates of the file.
-                let offset: f64 = s.normal.iter().zip(origin).map(|(a, b)| a * b).sum();
-                let size = (s.range[1] - s.range[0]).max(1e-9);
-                let mut pos = s.pos + offset;
-                let range = s.range[0] + offset..=s.range[1] + offset;
-                ui.spacing_mut().slider_width = 150.0;
-                ui.add(egui::Slider::new(&mut pos, range.clone()).show_value(false));
-                ui.add(
-                    egui::DragValue::new(&mut pos)
-                        .range(range)
-                        .speed(size / 2000.0)
-                        .max_decimals(if size > 1000.0 { 0 } else { 3 }),
-                )
-                .on_hover_text("Drag for fine steps, or click and type");
-                if pos - offset != s.pos {
-                    s.pos = pos - offset;
-                    s.placed = true;
-                }
-                ui.toggle_value(&mut s.flip, "Flip")
-                    .on_hover_text("Show the other side");
-                if ui
-                    .button("Look")
-                    .on_hover_text("Turn the view straight at the cut")
-                    .clicked()
-                {
-                    look = Some(s.plane().normal);
-                }
-            }
-            ui.separator();
-            if ui
-                .add_enabled(selection.is_some(), egui::Button::new("To selection"))
-                .on_hover_text("Move the planes through the middle of the selected elements")
-                .clicked()
-            {
-                let planes = self.sections.planes.iter_mut().filter(|s| s.on);
-                planes.for_each(|s| s.centre_on(selection.unwrap()));
-            }
-        });
-        if let (Some(n), Some(v)) = (look, self.viewer.as_mut()) {
-            v.look_from(n);
-        }
-        let clip = &mut self.sections.clip;
-        ui.horizontal_wrapped(|ui| {
-            let box_hint = "Show only what is inside a box";
-            let switched = ui.checkbox(&mut clip.on, "Box").on_hover_text(box_hint);
-            if switched.changed() && clip.on && !clip.placed {
-                clip.around(selection.unwrap_or(bounds));
-                // The height plane is only a suggestion until it is moved.
-                let planes = self.sections.planes.iter_mut().filter(|s| !s.placed);
-                planes.for_each(|s| s.on = false);
-            }
-            if !clip.on {
-                return;
-            }
-            for (k, name) in ["X", "Y", "Height"].into_iter().enumerate() {
-                ui.label(name);
-                for side in 0..2 {
-                    let mut x = clip.sides[k][side] + origin[k];
-                    let speed = ((bounds[k + 3] - bounds[k]) as f64 / 1000.0).max(0.001 / unit);
-                    let decimals = if unit < 0.01 { 0 } else { 3 };
-                    let drag = egui::DragValue::new(&mut x)
-                        .speed(speed)
-                        .max_decimals(decimals);
-                    let hint = ["From (drag, or click and type)", "To"][side];
-                    if ui.add(drag).on_hover_text(hint).changed() {
-                        clip.sides[k][side] = x - origin[k];
-                    }
-                }
-                let [a, b] = clip.sides[k];
-                clip.sides[k] = [a.min(b), b.max(a)];
-                ui.separator();
-            }
-            if ui
-                .add_enabled(selection.is_some(), egui::Button::new("Around selection"))
-                .clicked()
-            {
-                clip.around(selection.unwrap());
-            }
-            if ui.button("Around everything").clicked() {
-                clip.around(bounds);
-            }
-        });
-        if stop {
-            self.sections.on = false;
-            self.sections.pick_face = false;
-        }
-    }
-
     fn view_3d(&mut self, ui: &mut egui::Ui) {
         let hint = {
             let measuring = self.viewer.as_ref().filter(|v| v.measuring);
             if self.sections.pick_face {
-                "Click a face to cut along it"
+                "Click a face to cut the model there · Esc: cancel"
             } else if let Some(v) = measuring {
                 if v.find == viewer::Find::Place {
                     "Click a point to see its coordinates"
@@ -1513,21 +1217,15 @@ impl App {
         let Some(v) = self.viewer.as_mut() else {
             return;
         };
-        let mut planes = [None; viewer::MAX_PLANES];
-        if self.sections.on {
-            for (p, s) in planes.iter_mut().zip(&self.sections.planes) {
-                *p = s.on.then(|| s.plane());
-            }
-            if self.sections.clip.on {
-                let sides = self.sections.clip.planes().map(Some);
-                planes[viewer::MAX_PLANES - 6..].copy_from_slice(&sides);
-            }
-        }
-        v.set_planes(planes);
+        v.set_planes(self.sections.planes());
+        v.choosing = self.sections.pick_face;
         let event = v.ui(ui);
         let area = v.area.take();
         if let Some(r) = &area {
             view_hint(ui, r.rect, hint);
+        }
+        if let Some(r) = &area {
+            self.scissors(ui, r.rect);
         }
         self.draw_on_view(ui, area.as_ref());
         self.update_labels();
@@ -1537,18 +1235,8 @@ impl App {
         if let (true, Some(ViewEvent::Picked { product, at, .. })) =
             (self.sections.pick_face, &event)
         {
-            let hit = product.and_then(|p| v.surface_at(p, *at));
-            if let Some(h) = hit {
-                let b = v.bounds();
-                let mut s = SectionPlane::new("Face", h.normal, b);
-                s.pos = h.normal.iter().zip(h.point).map(|(a, b)| a * b).sum();
-                s.on = true;
-                s.placed = true;
-                *self.sections.planes.last_mut().unwrap() = s;
-                self.sections.pick_face = false;
-                self.status = "Drag the Face slider to cut into the element.".into();
-                ui.ctx().request_repaint();
-            }
+            self.cut_at(*product, *at);
+            ui.ctx().request_repaint();
             return;
         }
         if let (true, Some(ViewEvent::Picked { product, at, .. })) =
@@ -1862,7 +1550,6 @@ impl App {
                         if let Some(v) = &mut self.viewer {
                             let first = v.layers.is_empty();
                             v.add_layer(gen, *scene, position);
-                            self.sections.extend(v.bounds());
                             if !first && v.far_away(gen) {
                                 self.status += " This file lies far away from the others: use \
                                                 Position… in the list of files to move it.";
@@ -3243,7 +2930,6 @@ impl App {
             }
             if let Some(v) = self.viewer.as_mut() {
                 v.set_position(key, p);
-                self.sections.extend(v.bounds());
             }
         }
         if !open {

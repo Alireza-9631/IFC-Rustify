@@ -60,15 +60,25 @@ pub struct Dialog {
 }
 
 impl App {
+    /// A cut was taken away: the drawing stays with its own.
+    pub fn cut_removed(&mut self, k: usize) {
+        if let Some(d) = &mut self.drawing {
+            d.from = match d.from {
+                From::Section(j) if j == k => From::Side(0),
+                From::Section(j) if j > k => From::Section(j - 1),
+                same => same,
+            };
+        }
+    }
+
     pub fn open_drawing(&mut self) {
         if self.drawing.is_some() || self.viewer.as_ref().is_none_or(|v| v.layers.is_empty()) {
             return;
         }
-        let first = self.sections.planes.iter().position(|p| p.on);
         self.drawing = Some(Dialog {
-            from: match first.filter(|_| self.sections.on) {
-                Some(k) => From::Section(k),
-                None => From::Side(0),
+            from: match self.sections.on && !self.sections.cuts.is_empty() {
+                true => From::Section(0),
+                false => From::Side(0),
             },
             behind: true,
             depth: None,
@@ -96,7 +106,7 @@ impl App {
         };
         let (normal, pos) = match d.from {
             From::Section(k) => {
-                let p = self.sections.planes.get(k)?.plane();
+                let p = self.sections.cuts.get(k)?.plane();
                 (p.normal, p.pos)
             }
             From::Side(k) => outside(SIDES[k].1),
@@ -104,8 +114,8 @@ impl App {
         };
         let mut others = Vec::new();
         if self.sections.on {
-            let planes = self.sections.planes.iter().enumerate();
-            let on = planes.filter(|(k, p)| p.on && d.from != From::Section(*k));
+            let cuts = self.sections.cuts.iter().enumerate();
+            let on = cuts.filter(|(k, _)| d.from != From::Section(*k));
             others.extend(on.map(|(_, p)| p.plane()));
             if self.sections.clip.on {
                 others.extend(self.sections.clip.planes());
@@ -244,7 +254,7 @@ impl App {
         let asked = self.asked(&d);
         if let From::Section(k) = d.from {
             // Its plane was switched off.
-            if !self.sections.on || !self.sections.planes.get(k).is_some_and(|p| p.on) {
+            if !self.sections.on || k >= self.sections.cuts.len() {
                 d.from = From::Side(0);
             }
         }
@@ -310,10 +320,11 @@ impl App {
 
     fn drawing_choices(&mut self, ui: &mut egui::Ui, d: &mut Dialog) {
         ui.strong("What");
-        let sections = self.sections.planes.iter().enumerate();
+        let on = self.sections.on;
+        let sections = self.sections.cuts.iter().enumerate();
         let sections: Vec<(From, String)> = sections
-            .filter(|(_, p)| self.sections.on && p.on)
-            .map(|(k, p)| (From::Section(k), format!("Section: {}", p.label)))
+            .filter(|_| on)
+            .map(|(k, c)| (From::Section(k), format!("Cut {}: {}", k + 1, c.name())))
             .collect();
         let sides = SIDES
             .iter()
@@ -335,7 +346,7 @@ impl App {
                 }
             });
         if sections.is_empty() {
-            ui.weak("For a section: switch Section on in the Home tab.");
+            ui.weak("For a section: click Section in the Home tab, then a face.");
         }
         let cut = matches!(d.from, From::Section(_));
         if cut {
@@ -427,7 +438,7 @@ impl App {
             false => ("DXF drawing", "dxf"),
         };
         let what = match d.from {
-            From::Section(k) => format!("section {}", self.sections.planes[k].label),
+            From::Section(k) => format!("section {} {}", k + 1, self.sections.cuts[k].name()),
             From::Side(k) => SIDES[k].0.to_lowercase(),
             From::View => "view".into(),
         };

@@ -43,6 +43,9 @@ pub const ZOOM: Icon =
     "O 10.5 10.5 7 M 15.7 15.7 L 21 21 | M 10.5 7.5 L 10.5 13.5 M 7.5 10.5 L 13.5 10.5";
 pub const SECTION: Icon =
     "M 12 3 L 20 7 20 17 12 21 4 17 4 7 Z | M 1.5 14.5 L 7.5 9.5 22.5 9.5 16.5 14.5 Z";
+pub const SCISSORS: Icon = "O 5.5 6.5 3 O 5.5 17.5 3 M 8.1 8 L 21 16.5 M 8.1 16 L 21 7.5";
+pub const FLIP: Icon =
+    "M 9 5 L 9 19 2.5 19 Z | M 15 5 L 15 19 21.5 19 Z M 12 3 L 12 6 M 12 10 L 12 14 M 12 18 L 12 21";
 pub const MEASURE: Icon =
     "M 2.5 16 L 16 2.5 21.5 8 8 21.5 Z | M 6 12.5 L 8.2 14.7 M 9 9.5 L 12.2 12.7 M 12 6.5 L 14.2 8.7";
 pub const WALK: Icon =

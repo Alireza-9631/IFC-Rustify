@@ -44,7 +44,8 @@ pub fn transparency(t: u32) -> u32 {
 pub const REACH: f32 = 12.0;
 
 /// Section planes that can be on at the same time.
-pub const MAX_PLANES: usize = 10;
+/// (The shaders here and in `clouds.rs` have this number too.)
+pub const MAX_PLANES: usize = 12;
 const MAX_CUT_VERTICES: usize = 2 << 20;
 
 #[repr(C)]
@@ -98,7 +99,7 @@ struct CutVertex {
 
 const SHADER: &str = r#"
 struct Globals { view_proj: mat4x4<f32>, eye: vec4<f32>, sel: vec4<f32>,
-                 sun: vec4<f32>, up: vec4<f32>, base: vec4<u32>, planes: array<vec4<f32>, 10> };
+                 sun: vec4<f32>, up: vec4<f32>, base: vec4<u32>, planes: array<vec4<f32>, 12> };
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var<storage, read> state: array<u32>;
 
@@ -260,7 +261,7 @@ fn shade(i: VOut) -> vec4<f32> {
 
 // Is the point cut away by a section plane other than `own`?
 fn cut_away(w: vec3<f32>, own: u32) -> bool {
-    for (var k = 0u; k < 10u; k++) {
+    for (var k = 0u; k < 12u; k++) {
         if (k != own && dot(g.planes[k].xyz, w) > g.planes[k].w) {
             return true;
         }
@@ -1399,6 +1400,8 @@ pub struct Viewer {
     /// The second of three points.
     pub measure_via: Option<Target>,
     pub measuring: bool,
+    /// A face is asked for: the one under the cursor lights up.
+    pub choosing: bool,
     pub find: Find,
     pub along: Along,
     /// Texts on elements.
@@ -1629,6 +1632,7 @@ impl Viewer {
             measure_via: None,
             points: 1.0,
             measuring: false,
+            choosing: false,
             find: Find::Any,
             along: Along::Straight,
             labels: Vec::new(),
@@ -2049,6 +2053,46 @@ impl Viewer {
         self.surface(layer, element.1, at)
     }
 
+    /// The same with the normal towards the eye, and a distance that is safe from rounding.
+    pub fn face_at(&self, element: Elem, at: [f32; 2]) -> Option<(Hit, f64)> {
+        let mut h = self.surface_at(element, at)?;
+        let (_, dir) = self.ray(at)?;
+        if DVec3::from(h.normal).dot(dir) > 0.0 {
+            h.normal = h.normal.map(|x| -x);
+        }
+        Some((h, slack(self.bounds()) * 2.0))
+    }
+
+    /// Where a point is on the screen; None behind the eye.
+    pub fn on_screen(&self, view: egui::Rect, p: [f64; 3]) -> Option<egui::Pos2> {
+        let vp = self.camera.view_proj(view.width() / view.height());
+        let q = vp.as_dmat4() * DVec3::from(p).extend(1.0);
+        let at = |x: f64, y: f64| {
+            view.min + egui::vec2(x as f32 + 1.0, 1.0 - y as f32) * 0.5 * view.size()
+        };
+        (q.w > self.camera.near() as f64).then(|| at(q.x / q.w, q.y / q.w))
+    }
+
+    /// How a point moves on the screen when it goes 1 along a direction, and how far that would be
+    /// seen from the side.
+    pub fn way_on_screen(
+        &self,
+        view: egui::Rect,
+        p: [f64; 3],
+        along: [f64; 3],
+    ) -> (egui::Vec2, f32) {
+        let depth = self.camera.depth(DVec3::from(p).as_vec3());
+        let full = view.height() / self.camera.height_at(depth).max(1e-9);
+        // About 10 points on the screen.
+        let step = 10.0 / full as f64;
+        let q = (DVec3::from(p) + DVec3::from(along) * step).to_array();
+        let ends = (self.on_screen(view, p), self.on_screen(view, q));
+        match ends {
+            (Some(a), Some(b)) => ((b - a) / step as f32, full),
+            _ => (egui::Vec2::ZERO, full),
+        }
+    }
+
     /// The element with this number among those of all files.
     fn element(&self, id: u32) -> Option<(usize, u32)> {
         let k = self
@@ -2252,11 +2296,15 @@ impl Viewer {
 
     /// Looks what is under the cursor, if the cursor or the picture changed.
     fn update_hover(&mut self, at: Option<[f32; 2]>, reach: f32) {
-        let seen = at.map(|at| (at, self.camera, self.find));
+        let find = match self.choosing {
+            true => Find::Surface,
+            false => self.find,
+        };
+        let seen = at.map(|at| (at, self.camera, find));
         if seen == self.hovered && (seen.is_some() || self.hover.is_none()) {
             return;
         }
-        let hover = at.and_then(|at| self.target_at(at, reach, self.find));
+        let hover = at.and_then(|at| self.target_at(at, reach, find));
         self.hovered = seen;
         if hover != self.hover {
             self.hover = hover;
@@ -2514,6 +2562,12 @@ impl Viewer {
         };
         let pink = egui::Color32::from_rgb(255, 70, 160);
         let blue = egui::Color32::from_rgb(0, 190, 255);
+        if self.choosing && live {
+            if let Some(t) = &self.hover {
+                show(&t.feature, blue);
+            }
+            return;
+        }
         let stretch = |a: [f64; 3], b: [f64; 3], color: egui::Color32| {
             if let Some(e) = ends([a, b]) {
                 painter.line_segment(e, egui::Stroke::new(4.0, white));
@@ -3905,7 +3959,7 @@ impl Viewer {
         if !self.lines.is_empty() || !self.ink.is_empty() {
             self.draw_ink(&ui.painter().with_clip_rect(rect), rect);
         }
-        if self.measuring {
+        if self.measuring || self.choosing {
             // Corners and lines within 12 points of the cursor attract it.
             let turned = self.camera != before;
             let at = resp.hover_pos().filter(|_| !turned && !self.coarse);

@@ -65,7 +65,7 @@ struct Globals {
 
 const SHADER: &str = r#"
 struct Globals { view_proj: mat4x4<f32>, size: vec4<f32>, height: vec4<f32>,
-                 planes: array<vec4<f32>, 10> };
+                 planes: array<vec4<f32>, 12> };
 @group(0) @binding(0) var<uniform> g: Globals;
 
 struct VOut {
@@ -76,7 +76,7 @@ struct VOut {
 @vertex fn vs(@builtin(vertex_index) k: u32, @location(0) p: vec3<f32>,
               @location(1) c: vec4<f32>) -> VOut {
     var o: VOut;
-    for (var i = 0u; i < 10u; i++) {
+    for (var i = 0u; i < 12u; i++) {
         if (dot(g.planes[i].xyz, p) > g.planes[i].w) {
             o.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
             return o;

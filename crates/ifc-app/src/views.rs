@@ -28,6 +28,8 @@ struct CutPlane {
     at: f64,
     flip: bool,
     placed: bool,
+    /// Where the scissors are.
+    scissors: Option<[f64; 3]>,
 }
 
 /// Lengths are in metres, from the zero point of the first file.
@@ -207,14 +209,15 @@ impl App {
             parallel: c.parallel,
             section: s.on,
             planes: s
-                .planes
+                .cuts
                 .iter()
                 .map(|p| CutPlane {
-                    on: p.on,
+                    on: true,
                     normal: p.normal,
                     at: (p.pos + along(p.normal)) * space.unit,
                     flip: p.flip,
-                    placed: p.placed,
+                    placed: true,
+                    scissors: Some(metres(p.at)),
                 })
                 .collect(),
             clip: s.clip.on,
@@ -240,23 +243,27 @@ impl App {
         c.fov = viewer::Camera::default().fov;
         (c.yaw, c.pitch, c.parallel) = (view.yaw, view.pitch, view.parallel);
         v.set_camera(c);
-        let bounds = v.bounds();
+        let b = v.bounds();
+        let middle = [0, 1, 2].map(|k| (b[k] as f64 + b[k + 3] as f64) / 2.0);
 
-        self.sections.on = view.section && !self.sections.planes.is_empty();
+        self.sections.on = view.section;
         self.sections.pick_face = false;
-        for (s, p) in self.sections.planes.iter_mut().zip(&view.planes) {
-            let label = s.label;
-            *s = SectionPlane::new(label, p.normal, bounds);
+        // (Older files also have the planes that were not used.)
+        let used = |p: &&CutPlane| p.on && (view.section || p.placed);
+        let cuts = view.planes.iter().filter(used).map(|p| {
             let along: f64 = (0..3).map(|k| p.normal[k] * space.origin[k]).sum();
-            s.pos = p.at / space.unit - along;
-            (s.on, s.flip, s.placed) = (p.on, p.flip, p.placed);
-            s.range = [s.range[0].min(s.pos), s.range[1].max(s.pos)];
-        }
+            let s = if p.flip { -1.0 } else { 1.0 };
+            let plane = viewer::Plane {
+                normal: p.normal.map(|x| x * s),
+                pos: (p.at / space.unit - along) * s,
+            };
+            cuts::Cut::new(plane, p.scissors.map_or(middle, back))
+        });
+        self.sections.cuts = cuts.take(cuts::MAX_CUTS).collect();
         let clip = &mut self.sections.clip;
         clip.on = view.clip;
         if view.clip {
             clip.sides = [0, 1, 2].map(|k| view.sides[k].map(|x| x / space.unit - space.origin[k]));
-            clip.placed = true;
         }
         self.use_file_colors = view.file_colors;
         self.fade_others = view.fade;

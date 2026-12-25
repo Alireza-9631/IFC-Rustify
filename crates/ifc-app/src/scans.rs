@@ -116,7 +116,6 @@ impl App {
         } else if fresh {
             v.fit(v.bounds());
         }
-        self.sections.extend(v.bounds());
     }
 
     pub fn has_clouds(&self) -> bool {
@@ -194,7 +193,6 @@ impl App {
             if old.is_some_and(|l| *l != look) {
                 v.set_look(key, look.clone());
                 remember(&look);
-                self.sections.extend(v.bounds());
             }
         }
         if used {

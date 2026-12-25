@@ -117,13 +117,18 @@ are files and undo, always in the same place, and everything else in four tabs:
   - Sites, buildings and storeys with the same GlobalId, or the same name and height, become one.
     They keep the properties of the first file. Switch this off to keep them apart.
   - Elements whose GlobalId another file uses already get a new one.
-- **Section (X):** cuts the model open. **Height** cuts at a level like a floor plan, **X** and **Y**
-  cut vertically, and **Face** cuts parallel to a face you click (for buildings that are not
-  aligned with X and Y). They can be combined. Move a plane with its slider, or type a position in
-  the coordinates of the file; **Flip** shows the other side, **Look** turns the view straight
-  at the cut and **To selection** moves the planes through the selected elements. Cut surfaces are filled in the element's colour, with an outline, and can be clicked
-  to select it. **Box** shows only what is inside a box, first around the selected elements, with a
-  field for each side. Sections change only the view, never the file.
+- **Section (X):** cuts the model open. **Click a face** of an element (it lights up) and everything in
+  front of it is cut away. Then **drag the scissors** to move the cut; the distance is shown next to
+  them. When you look straight at a cut, drag up to go deeper. Right-click the scissors to **Flip** (show
+  the other side), **Look** (turn the view straight at the cut) or **Remove** it.
+  - **Add a cut** makes another one, up to six together. If the scissors go out of sight, they come back
+    to the middle of the view.
+  - **Other cuts…** has a cut **At a height**, like a floor plan, **Across X** or **Across Y**, and a
+    **Box** that shows only what is inside, with a field for each side. They start at the selected elements,
+    else in the middle of the model.
+  - The field above the 3D view is for an exact place, in the coordinates of the file.
+  - Cut surfaces are filled in the element's colour, with an outline, and can be clicked to select it.
+    Sections change only the view, never the file.
 - **Columns and totals…** (above the table) chooses what the table shows: attributes, material,
   storey, any property, and the length, area, volume and weight calculated from the 3D shapes
   (holes are taken off). Group the table by one or more of them, for example material and then name:
@@ -270,7 +275,7 @@ kept in the settings folder while you work.
 | Shift+H | Show everything: no filters, nothing hidden |
 | B | Select box on/off |
 | A | Select whole assemblies on/off |
-| X | Section on/off |
+| X | Section on/off: click a face, then drag the scissors |
 | M | Measure on/off |
 | V | Saved views |
 | N | Notes |

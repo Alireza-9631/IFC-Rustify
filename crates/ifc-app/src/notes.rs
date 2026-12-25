@@ -325,11 +325,7 @@ impl App {
         let selected = selected.filter_map(|e| guid(&e)).collect();
         let mut planes = Vec::new();
         if self.sections.on {
-            let on = self.sections.planes.iter().filter(|p| p.on);
-            planes.extend(on.map(|p| p.plane()));
-            if self.sections.clip.on {
-                planes.extend(self.sections.clip.planes());
-            }
+            planes.extend(self.sections.planes().into_iter().flatten());
         }
         let middle = |p: &viewer::Plane| {
             // The point of the plane next to the middle of the view.

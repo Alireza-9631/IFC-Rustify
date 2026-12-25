@@ -236,7 +236,6 @@ impl App {
                 }
                 if let Some(v) = &mut self.viewer {
                     v.set_position(key, position);
-                    self.sections.extend(v.bounds());
                 }
             }
         }
