@@ -1,6 +1,16 @@
 # IFC-Rustify
 
-Fast tools for viewing and editing very large IFC files, written in Rust.
+**View and edit very large IFC files on Windows, without waiting.** Free and open source, written in
+pure Rust.
+
+[**Download for Windows**](https://github.com/Alireza-9631/IFC-Rustify/releases/latest) ·
+[What it can do](#desktop-app) · [Support the project on Ko-fi](https://ko-fi.com/alireza74353)
+
+![The window of IFC-Rustify with a small building, its grid lines and a road](docs/window.jpg)
+
+IFC is the open file format for building models. IFC-Rustify opens the exports of Tekla, Revit and
+other programs, also when they are too large for the usual viewers. Look at the model, find and select
+elements, change or delete them, check them, and save a new IFC file. Your original stays as it is.
 
 - Opens multi-gigabyte IFC files in seconds: a 2 GB, 30-million-entity file opens in about 4 s
   on a 4-core machine.
@@ -10,13 +20,19 @@ Fast tools for viewing and editing very large IFC files, written in Rust.
 - Saves to a new file. Everything you didn't change is copied byte for byte.
 - Supports IFC2X3, IFC4 and IFC4X3.
 
-Status: Phase 2 (3D view) done; openings and boolean cuts are shown. Next: more geometry types
-(see [Roadmap](#roadmap)).
+- Cuts sections, measures, compares versions, finds clashes, checks rules (IDS), keeps notes (BCF), and
+  makes PDF and DXF drawings, Excel tables and glTF files.
+- Is made to be used without a course: plain words, a name on every button, and help for the usual tasks.
+
+This is an early version (0.1). What is not drawn yet is listed under [3D geometry](#3d-geometry), and
+what comes next in the [roadmap](#roadmap). Please report what goes wrong under
+[Issues](https://github.com/Alireza-9631/IFC-Rustify/issues).
 
 ## Download (Windows)
 
-Every push builds Windows executables: open the repository's **Actions** tab, pick the latest
-green **build** run, and download **IFC-Rustify-windows** from its artifacts. It contains:
+Download the zip file from the [latest release](https://github.com/Alireza-9631/IFC-Rustify/releases/latest),
+unpack it, and start `IFC-Rustify.exe`. There is nothing to install. The program is not signed, so Windows
+may warn you at the first start: **More info**, then **Run anyway**. The zip file contains:
 
 - `IFC-Rustify.exe`, the desktop app
 - `ifc-rustify-cli.exe`, the command-line tool
@@ -492,3 +508,18 @@ python tools/make_test_model.py test.ifc      # create a test model
 ### Troubleshooting
 
 The app writes a log to `%TEMP%\IFC-Rustify.log` (on Linux `/tmp/IFC-Rustify.log`): each save, the file chosen, the result and any crash. Send it along with a bug report.
+
+## Support
+
+IFC-Rustify is free. If it saves you time, you can support its development with a donation:
+**[ko-fi.com/alireza74353](https://ko-fi.com/alireza74353)**. Thank you!
+
+## License
+
+Copyright (C) 2026 Alireza-9631. IFC-Rustify is free software under the
+[GNU Affero General Public License, version 3](LICENSE) (AGPL-3.0). You may use it for free, also at work,
+and change it. If you pass it on, changed or not, or let others use a changed version over a network, you
+must give them its source code under the same license. It comes without any warranty.
+
+The licenses of the libraries and fonts in the program are in
+`THIRD-PARTY-LICENSES.txt` in the zip file of each release.
