@@ -27,7 +27,23 @@ Open a file with **Open…**, by dropping it on the window, or by passing it on 
 **Recent** has the files opened before. **Help** (F1) explains the usual tasks and lists all keys.
 
 The window has a simple order: **left** you find elements and choose what is shown, in the
-**middle** is the model, and **right** is what you can do with the selected elements.
+**middle** is the model, and **right** is what you can do with the selected elements. **At the top**
+are files and undo, always in the same place, and everything else in four tabs:
+
+| Tab | What is there |
+| --- | --- |
+| **Home** | Select (Select box, Assemblies, By conditions…, More), Look closer (Zoom to fit, Section, Measure, Walk), Remember (Saved views, Notes) |
+| **View** | Labels, File colours, Fade others, Rooms; Best shading, Parallel, Light background; Table, Type objects, Light window |
+| **Check** | Check rules…, Clash check…, Compare versions…, Build sequence… |
+| **Export** | Excel tables; Picture…, Drawing…, 3D file…; Split into files…, Merge files…, Write quantities… |
+
+- **Find a command…** (top right): type what you want, for example `pdf`, `weight` or `cut`, and click
+  the command or press Enter. The list also says in which tab it is.
+- Every button has an icon and its name; rest the mouse on it to see what it does and its key. The
+  choices of a tool that is on (Section, Measure, Labels, Walk) are above the 3D view, with a cross to
+  close it.
+- **View > Light window** changes between a light and a dark window. Until you choose, it follows the
+  setting of Windows.
 
 - **Left panel:**
   - **Search** by name, tag, class or GlobalId. A pasted list of GlobalIds (from BIMvision or
@@ -55,7 +71,7 @@ The window has a simple order: **left** you find elements and choose what is sho
   Click a side, an edge or a corner of the **view cube** to look from there, or drag it.
   Transparent colours in the file (glass) are shown transparent. Only what can be seen is drawn. If
   a huge model still turns slowly, small elements are left out while the view moves, and come back
-  when it rests. The **View** menu has:
+  when it rests. The **View** tab has:
   - light or dark background, which is remembered;
   - best shading (Q): better light, soft shadows and edge lines, whatever the size of the model.
     Turn it off for slow graphics cards;
@@ -94,7 +110,7 @@ The window has a simple order: **left** you find elements and choose what is sho
     point of the scan to the same point of the model and click **Place… > Move as measured**. The
     place is remembered for each scan.
   - A scan is only for viewing: it is not saved in the IFC file and not in PDF or DXF drawings.
-- **Merge into one file…** (under the list of files) saves the open files as one IFC, each where you
+- **Merge into one file…** (under the list of files, or **Export > Merge files…**) saves the open files as one IFC, each where you
   placed it, with the changes you have not saved yet. The open files stay as they are.
   - The first file gives the project and the units; lengths, areas, angles and so on of the others
     are converted. All files must have the same IFC version.
@@ -117,16 +133,16 @@ The window has a simple order: **left** you find elements and choose what is sho
     volume × density: that of the file, else the usual one for steel, concrete, aluminium, timber or
     glass recognised by the name of the material; no weight is shown for other materials. Values
     the file has itself (such as `NetWeight`) can be added as columns next to them.
-- **Excel > Export the table…** saves it for Excel (`.xlsx`, with a second sheet for the totals of the groups)
+- **Export > Export table…** saves it for Excel (`.xlsx`, with a second sheet for the totals of the groups)
   or as CSV. **Import changes…** takes over what you changed there: Name, Tag, Description and other texts,
   and properties. Rows are matched by their `GlobalId` column, so they can be sorted or removed. A
   new column titled `Set.Property` adds that property. You see what changes before it is applied, and
   one Undo takes it all back.
-- **Tools > Split into files…** saves the selected elements as an IFC of their own, or a file for
+- **Export > Split into files…** saves the selected elements as an IFC of their own, or a file for
   each storey, class, material or value of any property. Every file has the project, building and
   storeys around its elements, their types, materials and properties, and your unsaved changes.
   The open file stays as it is, and files that are there already are not replaced.
-- **Tools > Build sequence…** plans the order of construction and shows the model on any date.
+- **Check > Build sequence…** plans the order of construction and shows the model on any date.
   Select a group of elements and click **New step** (phase 1), then the next group (phase 2), or
   make all steps at once from a property such as the Tekla phase. Each step has a start, a number
   of days, and the steps it comes after; those move along when dates change. The slider and the
@@ -135,23 +151,23 @@ The window has a simple order: **left** you find elements and choose what is sho
   Everything is saved in the standard IFC way: `IfcWorkSchedule`, `IfcTask` with its dates,
   `IfcRelSequence`, and `IfcRelAssignsToProcess` (for new elements in IFC4:
   `IfcRelAssignsToProduct`).
-- **Tools > Compare two versions…** shows what was added (green), removed (red) and changed (yellow)
+- **Check > Compare versions…** shows what was added (green), removed (red) and changed (yellow)
   between two open files, and faintly what stayed the same. Elements are recognised by their
   GlobalId, else by shape and place. Click one to see it, with its old and new values; **Export…**
   saves the list for Excel. Positions given with *Position…* and colours are not compared.
-- **Tools > Write quantities into the file…** adds the calculated length, surface, volume and weight to
+- **Export > Write quantities…** adds the calculated length, surface, volume and weight to
   the elements, for programs that only read them. They become standard IFC quantities
   (`Qto_BeamBaseQuantities`, or `BaseQuantities` in IFC2X3), and a set *Calculated quantities* for
   what has no standard name. Quantities that the file has already are never changed.
-- **Tools > Clash check…** finds elements that run into each other: all, or for example the selected
+- **Check > Clash check…** finds elements that run into each other: all, or for example the selected
   ones against a class or another open file. Elements that only touch are never a clash, and parts
   of the same assembly are left out unless you ask for them. Click a clash to see the two in red and
   green; **Export…** saves the list with depths and places.
-- **Tools > Check rules…** finds what is missing or wrong: choose which elements a rule is for and what
+- **Check > Check rules…** finds what is missing or wrong: choose which elements a rule is for and what
   they must have (a name, a material, a property with a certain value …). Those that fail turn red;
   **Select them** to correct them together, or save the list for Excel. Your rules stay for the next
   models. Rules of clients come as standard **IDS** files: **Open IDS…**; yours can be saved as one.
-- **Tools > 3D file for other programs…** writes what is shown, selected or everything as glTF
+- **Export > 3D file…** writes what is shown, selected or everything as glTF
   (`.glb`), for PowerPoint, Blender, web pages, game engines and VR headsets.
 - **Walk (W):** go through the model like a person. Click a floor or a step to stand on it, drag to look
   around, and walk with the arrow keys (or W, A, S, D; Shift is faster). Stairs and ramps are followed;
@@ -210,7 +226,7 @@ The window has a simple order: **left** you find elements and choose what is sho
   right, and open them there with a click. They are saved as standard IFC links
   (`IfcRelAssociatesDocument`). Files in the folder of the model (or below) are linked relative to it,
   so pass them on together. **Organise by > More… > Document** shows which elements have one.
-- **Select box (B):** turn it on above the 3D view, then drag a box. Dragging to the right selects
+- **Select box (B):** turn it on in the **Home** tab, then drag a box. Dragging to the right selects
   elements fully inside the box (hidden ones behind included); dragging to the left also selects
   visible elements the box touches. Hold Ctrl to add to the selection, Alt to remove.
 - **Advanced search… (Ctrl+Shift+F):** combine conditions on Class, Name, Tag, ObjectType, Description,
@@ -219,7 +235,7 @@ The window has a simple order: **left** you find elements and choose what is sho
   (`Pset_WallCommon.FireRating`), `*.Property` or just `Property` for any property set; the **…**
   button lists the properties in the model. Text comparisons ignore case; `>` and `<` compare
   numbers; a type's property values count for its instances. Searches see unsaved changes, and
-  **Select > What I changed** (or the field **Changed**) finds the elements you changed.
+  **Home > More > What I changed** (or the field **Changed**) finds the elements you changed.
 - **Right-click a value** in the Properties panel to select (or show only) every element with the
   same value, a different value, or that has the property at all, or to organise the left panel by it.
 - **Double-click a property** (or right-click, **Edit value…**) to change it on every

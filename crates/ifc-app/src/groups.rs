@@ -426,7 +426,10 @@ impl App {
     pub fn groups_bar(&mut self, ui: &mut egui::Ui) {
         let any = !self.doc.selected.is_empty();
         let b = ui
-            .add_enabled(any, egui::Button::new("New group…"))
+            .add_enabled(
+                any,
+                egui::Button::new((icons::icon(icons::ADD), "New group…")),
+            )
             .on_hover_text("A group of the selected elements, saved in the file")
             .on_disabled_hover_text("First select the elements for it");
         if b.clicked() {

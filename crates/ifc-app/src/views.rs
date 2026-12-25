@@ -350,7 +350,7 @@ impl App {
         egui::Window::new("Saved views")
             .open(&mut open)
             .default_width(260.0)
-            .default_pos([300.0, 120.0])
+            .default_pos([322.0, 160.0])
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     let hint = format!("View {}", views.list.len() + 1);

@@ -38,6 +38,17 @@ fn file_name(p: &std::path::Path) -> String {
 
 const TASKS: &[(&str, &str)] = &[
     (
+        "Find a button",
+        "The tabs at the top hold everything: Home to select and look closer, View for how the \
+         model looks, Check to find problems and plan, Export for Excel, pictures, drawings and \
+         files. Or type what you want in Find a command, for example pdf or weight. What you can \
+         do with the selected elements is on the right.",
+    ),
+    (
+        "Make the window light or dark",
+        "View, then Light window. Light background there is for the 3D view.",
+    ),
+    (
         "Delete a kind of element (for example furniture)",
         "On the left choose Organise by Class and “Selects it”. Click the class, then Delete on \
          the right. Save as… writes a new file; your original never changes.",
@@ -50,7 +61,7 @@ const TASKS: &[(&str, &str)] = &[
     ),
     (
         "Get everything back",
-        "Click Show everything (left, or above the 3D view). The line above the 3D view tells \
+        "Click Show everything (left, or in the line above the 3D view). The line above the 3D view tells \
          what is filtered or hidden.",
     ),
     (
@@ -71,7 +82,7 @@ const TASKS: &[(&str, &str)] = &[
     ),
     (
         "Give the file its lengths, areas, volumes and weights",
-        "Tools, Write quantities into the file…. They are calculated from the 3D shapes, and are \
+        "Export, then Write quantities…. They are calculated from the 3D shapes, and are \
          there for other programs after saving.",
     ),
     (
@@ -87,7 +98,7 @@ const TASKS: &[(&str, &str)] = &[
     ),
     (
         "Select whole assemblies",
-        "Turn on Assemblies above the 3D view (A). A click then selects the assembly with all its \
+        "Turn on Assemblies in the Home tab (A). A click then selects the assembly with all its \
          parts. Turn it off to select single elements. The list of parts is on the right.",
     ),
     (
@@ -102,7 +113,7 @@ const TASKS: &[(&str, &str)] = &[
     ),
     (
         "Walk through the model",
-        "Walk (W), then click a floor to stand on it. Drag to look around, walk with the arrow \
+        "Home, then Walk (W), and click a floor to stand on it. Drag to look around, walk with the arrow \
          keys. Stairs are followed; walls do not stop you. Esc ends it.",
     ),
     (
@@ -112,13 +123,13 @@ const TASKS: &[(&str, &str)] = &[
     ),
     (
         "Find what is missing or wrong",
-        "Tools, then Check rules…: choose which elements, and what they must have. Those that fail \
+        "Check, then Check rules…: choose which elements, and what they must have. Those that fail \
          turn red, and Select them lets you change them all at once. Rules of a client come as IDS \
          files: Open IDS….",
     ),
     (
         "Tell others about a problem",
-        "Notes (N), then New note: turn the view, draw arrows and texts on it, write what is wrong. \
+        "Home, then Notes (N) and New note: turn the view, draw arrows and texts on it, write what is wrong. \
          Notes are kept next to the model. Save as BCF… makes a file that Trimble Connect, \
          BIMcollab and others can open; Open BCF… shows theirs.",
     ),
@@ -130,13 +141,13 @@ const TASKS: &[(&str, &str)] = &[
     ),
     (
         "Make a drawing for paper or AutoCAD",
-        "Click Drawing… above the 3D view. With Section switched on you can choose a cut, else a \
+        "Export, then Drawing…. With Section switched on you can choose a cut, else a \
          side of the model. Save it as PDF (to scale) or DXF (full size in millimetres). What you \
          measured with Measure is drawn as dimensions.",
     ),
     (
         "Write the name, tag or status on the elements",
-        "Click Labels above the 3D view (L) and choose what they say. They also go into a \
+        "View, then Labels (L) and choose what they say. They also go into a \
          picture. Only elements that can be seen get one; zoom in for more.",
     ),
     (
@@ -146,11 +157,12 @@ const TASKS: &[(&str, &str)] = &[
     ),
     (
         "Change many values in Excel",
-        "Excel > Export the table… , change it in Excel, then Excel > Import changes….",
+        "Export, then Export table…. Change it in Excel, then click Import changes… next to it.",
     ),
     (
         "Measure or cut the model",
-        "Use Measure and Section above the 3D view. Click the button again to stop.",
+        "Use Measure (M) and Section (X) in the Home tab. Their choices appear above the 3D view; \
+         the cross there, or the button again, stops.",
     ),
     (
         "Compare the model with a laser scan",
@@ -159,7 +171,7 @@ const TASKS: &[(&str, &str)] = &[
     ),
     (
         "Plan the build order",
-        "Tools > Build sequence. Select elements, click New step, and move the time slider.",
+        "Check, then Build sequence…. Select elements, click New step, and move the time slider.",
     ),
     (
         "Undo a mistake",
@@ -316,8 +328,14 @@ impl App {
             .auto_shrink(false)
             .show(ui, |ui| {
                 ui.vertical_centered(|ui| {
-                    ui.add_space((ui.available_height() * 0.12).max(10.0));
-                    ui.label(egui::RichText::new("IFC-Rustify").size(30.0).strong());
+                    ui.add_space((ui.available_height() * 0.10).max(10.0));
+                    let size = egui::vec2(64.0, 64.0);
+                    let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                    let c = ui.visuals().strong_text_color();
+                    let blue = look::accent(ui.visuals().dark_mode);
+                    icons::draw(ui.painter(), r, icons::MODEL, c, blue);
+                    let title = egui::RichText::new("IFC-Rustify").font(look::bold(30.0));
+                    ui.label(title.strong());
                     ui.label("View and edit large IFC models");
                     ui.add_space(20.0);
                     if let Some((stage, f)) = &self.busy {
@@ -325,8 +343,10 @@ impl App {
                         ui.add(bar.text(format!("{stage}… {:.0}%", f * 100.0)));
                         return;
                     }
-                    let b = egui::RichText::new("Open an IFC file…").size(18.0);
-                    let b = egui::Button::new(b).min_size(egui::vec2(260.0, 46.0));
+                    let text = egui::RichText::new("Open an IFC file…").font(look::bold(18.0));
+                    let b = egui::Button::new(text.color(egui::Color32::WHITE))
+                        .fill(egui::Color32::from_rgb(0, 98, 190))
+                        .min_size(egui::vec2(260.0, 46.0));
                     if ui.add(b).clicked() {
                         self.pick_and_open();
                     }
@@ -351,8 +371,15 @@ impl App {
                     if !self.recent.is_empty() {
                         ui.add_space(20.0);
                         ui.strong("Opened before");
+                        ui.add_space(4.0);
                         for p in &self.recent {
-                            let r = ui.link(file_name(p));
+                            let dir = file_name(p.parent().unwrap_or(p));
+                            let dir = egui::RichText::new(dir).small().weak();
+                            let b = egui::Button::new((icons::icon(icons::FILE), file_name(p)))
+                                .shortcut_text(dir)
+                                .truncate()
+                                .frame_when_inactive(false);
+                            let r = ui.add_sized([520.0, 26.0], b);
                             if r.on_hover_text(p.display().to_string()).clicked() {
                                 open = Some(p.clone());
                             }
@@ -360,6 +387,7 @@ impl App {
                     }
                     ui.add_space(24.0);
                     for t in [
+                        "Top: everything you can do, in four tabs; or type it in Find a command",
                         "Left: find elements and choose what is shown",
                         "Middle: the model; right-click an element to see what you can do",
                         "Right: data of the selected elements, to change or delete them",
@@ -368,7 +396,8 @@ impl App {
                         ui.weak(t);
                     }
                     ui.add_space(10.0);
-                    if ui.button("How do I…?").clicked() {
+                    let b = egui::Button::new((icons::icon(icons::HELP), "How do I…?"));
+                    if ui.add(b).clicked() {
                         self.help = true;
                     }
                 });
@@ -379,9 +408,10 @@ impl App {
     }
 
     pub fn help_window(&mut self, ctx: &egui::Context) {
-        let height = ctx.content_rect().height() - 160.0;
+        let height = ctx.content_rect().height() - 230.0;
         egui::Window::new("Help")
             .open(&mut self.help)
+            .default_pos([322.0, 160.0])
             .default_size([560.0, height.min(620.0)])
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {

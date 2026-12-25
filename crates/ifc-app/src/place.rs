@@ -73,7 +73,7 @@ fn turn_part(ui: &mut egui::Ui, d: &mut Dialog, start: bool, ready: bool, n: usi
     ui.add_space(4.0);
     ui.label("Around:");
     ui.radio_value(&mut d.measured, false, "The middle of what is selected");
-    let hint = "First click Measure above the 3D view, and click the point to turn around";
+    let hint = "First click Measure in the Home tab, and click the point to turn around";
     let r = egui::RadioButton::new(
         d.measured && start,
         "The first point of the last measurement",
@@ -134,7 +134,7 @@ impl App {
                         ui.add(egui::DragValue::new(x).speed(0.01).max_decimals(4));
                     }
                 });
-                let hint = "First click Measure above the 3D view, and measure from a point of \
+                let hint = "First click Measure in the Home tab, and measure from a point of \
                             the element to the point where it should go";
                 let button = egui::Button::new("As measured");
                 let r = ui.add_enabled(measured.is_some(), button);

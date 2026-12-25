@@ -396,10 +396,7 @@ fn row_form(ui: &mut egui::Ui, row: &mut Row, names: &[String], needs: bool) -> 
             ui.add(edit.desired_width(150.0));
         }
     }
-    remove |= ui
-        .small_button("x")
-        .on_hover_text("Take this away")
-        .clicked();
+    remove |= icons::button(ui, icons::CLOSE, "Take this away").clicked();
     remove
 }
 

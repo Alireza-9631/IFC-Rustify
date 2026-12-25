@@ -21,13 +21,16 @@ mod drawing;
 mod explore;
 mod gltf;
 mod groups;
+mod icons;
 mod labels;
 mod lists;
+mod look;
 mod notes;
 mod place;
 mod post;
 mod regrow;
 mod rescue;
+mod ribbon;
 mod scans;
 mod sequence;
 mod session;
@@ -38,6 +41,8 @@ mod tools;
 mod viewer;
 mod views;
 use explore::{Act, Mode};
+use icons::Icon;
+use ribbon::Cmd;
 use viewer::{GpuScene, ViewEvent, Viewer};
 
 /// Diagnostic log in the temp folder (%TEMP%\\IFC-Rustify.log on Windows).
@@ -138,6 +143,7 @@ fn main() -> eframe::Result {
         "IFC-Rustify",
         options,
         Box::new(move |cc| {
+            look::set_up(&cc.egui_ctx);
             let mut app = App::new(cc.egui_ctx.clone());
             app.viewer = cc.wgpu_render_state.as_ref().map(Viewer::new);
             if let Some(v) = &mut app.viewer {
@@ -827,6 +833,7 @@ struct App {
     /// Path, size, notes and a title.
     saved: Option<(PathBuf, u64, Vec<String>, &'static str)>,
 
+    ribbon: ribbon::Ribbon,
     tools: tools::Tools,
     views: views::Views,
     notes: notes::Notes,
@@ -916,6 +923,7 @@ impl App {
             want_picture: false,
             error: None,
             saved: None,
+            ribbon: Default::default(),
             tools: Default::default(),
             views: Default::default(),
             notes: Default::default(),
@@ -1213,7 +1221,9 @@ impl App {
             return;
         };
         let unit = v.space().unit;
+        let mut stop = false;
         ui.horizontal_wrapped(|ui| {
+            stop = tool_title(ui, icons::MEASURE, "Measure");
             ui.label("Find:");
             let before = v.find;
             for (f, name, hint) in [
@@ -1320,6 +1330,10 @@ impl App {
                 v.measures.clear();
             }
         });
+        if stop {
+            v.measuring = false;
+            v.cancel_measure();
+        }
     }
 
     /// When sections are switched on: planes the user has not moved go to the selection.
@@ -1350,7 +1364,9 @@ impl App {
         }
         let mut look = None;
         let last = self.sections.planes.len().saturating_sub(1);
+        let mut stop = false;
         ui.horizontal_wrapped(|ui| {
+            stop = tool_title(ui, icons::SECTION, "Section");
             for (k, s) in self.sections.planes.iter_mut().enumerate() {
                 if k > 0 {
                     ui.separator();
@@ -1452,96 +1468,16 @@ impl App {
                 clip.around(bounds);
             }
         });
+        if stop {
+            self.sections.on = false;
+            self.sections.pick_face = false;
+        }
     }
 
     fn view_3d(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .button("Zoom to fit")
-                .on_hover_text("Zoom to the selection, or to everything (F)")
-                .clicked()
-            {
-                self.fit_3d();
-            }
-            self.view_menu(ui);
-            ui.toggle_value(&mut self.views.open, "Saved views")
-                .on_hover_text("Keep this view, or go back to one you kept (V)");
-            ui.toggle_value(&mut self.notes.open, "Notes")
-                .on_hover_text("Notes with drawings on the view, also to and from BCF files (N)");
-            if ui
-                .button("Picture…")
-                .on_hover_text("Save this 3D view as a picture in high resolution (Ctrl+P)")
-                .clicked()
-            {
-                self.open_picture();
-            }
-            if ui
-                .button("Drawing…")
-                .on_hover_text("A section or side view with lines, to scale, as PDF or DXF")
-                .clicked()
-            {
-                self.open_drawing();
-            }
-            if let Some(f) = self.doc.geom_progress {
-                ui.add(
-                    egui::ProgressBar::new(f)
-                        .desired_width(160.0)
-                        .text(format!("Building 3D… {:.0}%", f * 100.0)),
-                );
-            }
-            if let Some(v) = self.viewer.as_mut() {
-                ui.separator();
-                ui.toggle_value(&mut v.box_mode, "Select box")
-                    .on_hover_text(
-                        "Drag a box to select (B).\n\
-                         Left to right: elements fully inside.\n\
-                         Right to left: elements the box touches.\n\
-                         Ctrl: add to selection · Alt: remove from selection",
-                    );
-            }
-            let mut whole = self.whole;
-            if ui
-                .toggle_value(&mut whole, "Assemblies")
-                .on_hover_text(
-                    "On: a click selects the whole assembly (A).\n\
-                     Off: only the element.",
-                )
-                .changed()
-            {
-                self.set_whole(whole);
-            }
-            if !self.sections.planes.is_empty()
-                && ui
-                    .toggle_value(&mut self.sections.on, "Section")
-                    .on_hover_text("Cut the model open with section planes (X)")
-                    .changed()
-            {
-                self.sections.pick_face = false;
-                self.section_start();
-            }
-            if let Some(v) = self.viewer.as_mut() {
-                if ui
-                    .toggle_value(&mut v.measuring, "Measure")
-                    .on_hover_text("Measure between points, lines and surfaces (M)")
-                    .changed()
-                {
-                    v.cancel_measure();
-                }
-            }
-            ui.toggle_value(&mut self.labels.on, "Labels")
-                .on_hover_text("Write the name, tag, status or another property on elements (L)");
-            if let Some(v) = &mut self.viewer {
-                let mut on = v.walk.on;
-                if ui
-                    .toggle_value(&mut on, "Walk")
-                    .on_hover_text("Go through the model like a person (W)")
-                    .changed()
-                {
-                    v.set_walking(on);
-                }
-            }
+        let hint = {
             let measuring = self.viewer.as_ref().filter(|v| v.measuring);
-            let hint = if self.sections.pick_face {
+            if self.sections.pick_face {
                 "Click a face to cut along it"
             } else if let Some(v) = measuring {
                 if v.find == viewer::Find::Place {
@@ -1560,14 +1496,11 @@ impl App {
             } else if self.viewer.as_ref().is_some_and(|v| v.walk.on) {
                 "Drag: look around · Click a floor: go there"
             } else if self.viewer.as_ref().is_some_and(|v| v.box_mode) {
-                "Drag right: fully inside · Drag left: touching · Ctrl: add · Alt: remove · Right-drag: pan"
+                "Drag right: fully inside · Drag left: touching · Ctrl: add · Alt: remove · Right-drag: move · B: stop"
             } else {
                 "Drag: turn · Right-drag: move · Wheel: zoom · Click: select · Right-click: menu"
-            };
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(hint).weak()).truncate());
-            });
-        });
+            }
+        };
         if self.sections.on {
             self.section_bar(ui);
         }
@@ -1593,6 +1526,9 @@ impl App {
         v.set_planes(planes);
         let event = v.ui(ui);
         let area = v.area.take();
+        if let Some(r) = &area {
+            view_hint(ui, r.rect, hint);
+        }
         self.draw_on_view(ui, area.as_ref());
         self.update_labels();
         let Some(v) = self.viewer.as_mut() else {
@@ -1676,82 +1612,24 @@ impl App {
         }
     }
 
-    /// How the 3D view looks.
+    /// What to do while walking.
     fn walk_bar(&mut self, ui: &mut egui::Ui) {
         let Some(v) = self.viewer.as_mut().filter(|v| v.walk.on) else {
             return;
         };
         let mut stop = false;
         ui.horizontal_wrapped(|ui| {
+            stop = tool_title(ui, icons::WALK, "Walk");
             ui.label(
                 "Click a floor to stand on it · Arrow keys: walk, turn · A, D: sideways · Shift: \
                  faster · Page up, down: rise, sink",
             );
             ui.checkbox(&mut v.walk.on_floor, "Stay on the floor")
                 .on_hover_text("Go up and down stairs and ramps. Off: fly");
-            stop = ui.button("Stop (Esc)").clicked();
         });
         if stop {
             v.set_walking(false);
         }
-    }
-
-    fn view_menu(&mut self, ui: &mut egui::Ui) {
-        use egui::containers::menu::{MenuButton, MenuConfig};
-        let stay = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-        MenuButton::new("View").config(stay).ui(ui, |ui| {
-            ui.set_min_width(230.0);
-            let mut touch = false;
-            if let Some(v) = self.viewer.as_mut() {
-                let mut light = v.light_background();
-                if ui.checkbox(&mut light, "Light background").changed() {
-                    v.set_light_background(light);
-                    save_setting(LIGHT_BACKGROUND, light);
-                }
-                let mut best = v.quality();
-                if ui
-                    .checkbox(&mut best, "Best shading (Q)")
-                    .on_hover_text("Soft shadows and edge lines. Turn off for slow graphics cards")
-                    .changed()
-                {
-                    v.set_quality(best);
-                    save_setting(SIMPLE_SHADING, !best);
-                }
-                let mut parallel = v.parallel();
-                if ui
-                    .checkbox(&mut parallel, "Parallel, as in drawings (P)")
-                    .on_hover_text("Things don't get smaller further away")
-                    .changed()
-                {
-                    v.set_parallel(parallel);
-                }
-            }
-            ui.separator();
-            touch |= ui
-                .checkbox(&mut self.use_file_colors, "Colours from the file")
-                .on_hover_text("Off: a colour for each class")
-                .changed();
-            touch |= ui
-                .checkbox(&mut self.fade_others, "Fade all but the selection (T)")
-                .changed();
-            touch |= ui
-                .checkbox(&mut self.show_spaces, "Show rooms (spaces)")
-                .changed();
-            ui.separator();
-            if ui.checkbox(&mut self.show_table, "Table").changed() {
-                save_setting(NO_TABLE, !self.show_table);
-            }
-            if ui
-                .checkbox(&mut self.show_types, "Also list type objects")
-                .on_hover_text("IFC types, which have no place in the building themselves")
-                .changed()
-            {
-                self.doc.filter_dirty = true;
-            }
-            if touch {
-                self.touch_3d();
-            }
-        });
     }
 
     fn save(&mut self, frame: &eframe::Frame) {
@@ -2508,7 +2386,7 @@ impl App {
                                 });
                             }
                         });
-                        if ui.add_enabled(rows > 1, egui::Button::new("x")).on_hover_text("Remove this condition").clicked() {
+                        if ui.add_enabled_ui(rows > 1, |ui| icons::button(ui, icons::CLOSE, "Remove this condition")).inner.clicked() {
                             remove = Some(k);
                         }
                         ui.end_row();
@@ -3148,155 +3026,6 @@ impl App {
 
     // ----- UI --------------------------------------------------------------------------------
 
-    fn top_bar(&mut self, ui: &mut egui::Ui) {
-        let has_model = self.doc.model.is_some();
-        let idle = self.busy.is_none();
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(idle, egui::Button::new("Open…"))
-                .on_hover_text("Open an IFC file (Ctrl+O)")
-                .clicked()
-            {
-                self.pick_and_open();
-            }
-            let any = idle && !self.recent.is_empty();
-            ui.add_enabled_ui(any, |ui| {
-                ui.menu_button("Recent", |ui| self.recent_menu(ui));
-            });
-            if ui
-                .add_enabled(has_model && idle, egui::Button::new("Add file…"))
-                .on_hover_text(
-                    "Show another IFC file or a point cloud (LAS, LAZ, E57, PLY, XYZ, PTS) \
-                     together with this one",
-                )
-                .clicked()
-            {
-                self.want_open = true;
-                self.adding = true;
-            }
-            let mut text = egui::RichText::new("Save as…");
-            if self.doc.unsaved() {
-                text = text.strong();
-            }
-            if ui
-                .add_enabled(has_model && idle, egui::Button::new(text))
-                .on_hover_text(
-                    "Save your changes to a new file; the original stays as it is (Ctrl+S)",
-                )
-                .clicked()
-            {
-                self.want_save = true;
-            }
-            ui.separator();
-            let last = self.last_change();
-            let hint = last.map_or(String::new(), |t| format!("Undo {t} (Ctrl+Z)"));
-            if ui
-                .add_enabled(!self.doc.edits.is_empty(), egui::Button::new("Undo"))
-                .on_hover_text(hint)
-                .clicked()
-            {
-                self.undo();
-            }
-            let last = self.doc.redo.last().map(|(e, b)| change_text(e, b));
-            let hint = last.map_or(String::new(), |t| format!("Do {t} again (Ctrl+Y)"));
-            if ui
-                .add_enabled(!self.doc.redo.is_empty(), egui::Button::new("Redo"))
-                .on_hover_text(hint)
-                .clicked()
-            {
-                self.redo();
-            }
-            ui.separator();
-            ui.add_enabled_ui(has_model, |ui| {
-                ui.menu_button("Select", |ui| self.select_menu(ui));
-                self.excel_menu(ui);
-                self.tools_menu(ui);
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Help").clicked() {
-                    self.help = !self.help;
-                }
-            });
-        });
-    }
-
-    fn select_menu(&mut self, ui: &mut egui::Ui) {
-        ui.set_min_width(230.0);
-        let any = !self.doc.selected.is_empty();
-        let all = format!("All that is shown ({})", fmt_n(self.doc.filtered.len()));
-        if ui
-            .add(egui::Button::new(all).shortcut_text("Ctrl+A"))
-            .clicked()
-        {
-            self.select_all();
-        }
-        if ui
-            .add_enabled(any, egui::Button::new("The others instead"))
-            .on_hover_text("All shown elements that are not selected now")
-            .clicked()
-        {
-            let old = std::mem::take(&mut self.doc.selected);
-            let others = self.doc.filtered.iter().filter(|p| !old.contains(p));
-            self.doc.selected = others.copied().collect();
-            self.doc.focus = self.doc.selected.iter().min().copied();
-        }
-        if ui
-            .add_enabled(
-                !self.doc.edits.is_empty(),
-                egui::Button::new("What I changed"),
-            )
-            .on_hover_text("Elements with a changed attribute or property")
-            .clicked()
-        {
-            self.quick_find("Changed", Op::Exists, "", FindAction::Select);
-        }
-        if let Some(v) = self.viewer.as_mut() {
-            let b = egui::Button::new("With a box in 3D").shortcut_text("B");
-            if ui.add(b.selected(v.box_mode)).clicked() {
-                v.box_mode = !v.box_mode;
-            }
-        }
-        let b = egui::Button::new("By conditions…").shortcut_text("Ctrl+Shift+F");
-        if ui.add(b).clicked() {
-            self.find_open = true;
-        }
-        ui.separator();
-        let b = egui::Button::new("Nothing").shortcut_text("Esc");
-        if ui.add_enabled(any, b).clicked() {
-            self.act(Act::Clear);
-        }
-    }
-
-    fn excel_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("Excel", |ui| {
-            let idle = self.busy.is_none();
-            ui.add_enabled_ui(idle, |ui| {
-                if explore::big_item(
-                    ui,
-                    "Export the table…",
-                    "Save what the table shows as .xlsx or .csv",
-                ) {
-                    self.layout.want_export = true;
-                }
-                if explore::big_item(
-                    ui,
-                    "Import changes…",
-                    "Take over names, tags and properties that you changed in an exported table",
-                ) {
-                    self.layout.want_import = true;
-                }
-            });
-            if explore::big_item(
-                ui,
-                "Choose columns and totals…",
-                "Lengths, weights, any property; grouped with sums",
-            ) {
-                self.layout.open = true;
-                self.show_table = true;
-            }
-        });
-    }
-
     fn pick_and_open(&mut self) {
         self.want_open = true;
         self.adding = false;
@@ -3347,6 +3076,9 @@ impl App {
                             .text(format!("{stage}… {:.0}%", f * 100.0))
                             .animate(true),
                     );
+                } else if let Some(f) = self.doc.geom_progress {
+                    let bar = egui::ProgressBar::new(f).desired_width(260.0);
+                    ui.add(bar.text(format!("Building 3D… {:.0}%", f * 100.0)));
                 } else {
                     ui.add(egui::Label::new(&self.status).truncate())
                         .on_hover_text(&self.status);
@@ -3377,7 +3109,7 @@ impl App {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("x").on_hover_text("Close").clicked() {
+                    if icons::button(ui, icons::CLOSE, "Close").clicked() {
                         close = Some((key, edits > 0));
                     }
                     if ui
@@ -3408,16 +3140,12 @@ impl App {
         if ui
             .add_enabled(
                 self.busy.is_none(),
-                egui::Button::new("Merge into one file…"),
+                egui::Button::new((icons::icon(icons::MERGE), "Merge into one file…")),
             )
             .on_hover_text("Save the open files as one IFC, each where it is placed")
             .clicked()
         {
-            self.merging = Some(Merging {
-                without: HashSet::new(),
-                join: true,
-                save: false,
-            });
+            self.open_merge();
         }
         if let Some(key) = activate {
             self.activate(key);
@@ -3541,6 +3269,14 @@ impl App {
         docs.retain(|d| d.model.is_some());
         docs.sort_by_key(|d| d.key);
         docs
+    }
+
+    fn open_merge(&mut self) {
+        self.merging = Some(Merging {
+            without: HashSet::new(),
+            join: true,
+            save: false,
+        });
     }
 
     fn merge_window(&mut self, ctx: &egui::Context) {
@@ -3743,11 +3479,11 @@ impl App {
         let class = m.class_name(p.class);
         let n = self.doc.selected.len();
         if self.is_one_assembly() {
-            ui.heading("Whole assembly");
+            self.selection_title(ui, "Whole assembly".into());
         } else if n > 1 {
-            ui.heading(format!("{} elements selected", fmt_n(n)));
+            self.selection_title(ui, format!("{} elements selected", fmt_n(n)));
         } else {
-            ui.heading(explore::plain_class(class));
+            self.selection_title(ui, explore::plain_class(class));
         }
         self.act_buttons(ui);
         if self.doc.focus != Some(pi) || self.doc.edits.len() != edits {
@@ -3826,7 +3562,7 @@ impl App {
                     egui::TextEdit::singleline(&mut self.edit_value).desired_width(f32::INFINITY),
                 );
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("Apply").clicked() {
                     self.apply_attr(false);
                 }
@@ -3838,7 +3574,7 @@ impl App {
                     self.apply_attr(true);
                 }
                 add = ui
-                    .button("Add property…")
+                    .button((icons::icon(icons::ADD), "Add property…"))
                     .on_hover_text("A property of your own, or a standard IFC one")
                     .clicked();
             });
@@ -4058,14 +3794,12 @@ impl App {
             )
         });
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::X)) {
-            self.sections.on = !self.sections.on && !self.sections.planes.is_empty();
-            self.sections.pick_face = false;
-            self.section_start();
+            self.run(Cmd::Section);
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::C))
             && !self.doc.selected.is_empty()
         {
-            self.color_dialog = Some(self.last_color);
+            self.run(Cmd::Colour);
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::G))
             && !self.doc.selected.is_empty()
@@ -4074,19 +3808,16 @@ impl App {
             self.place_dialog = Some(Default::default());
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::T)) {
-            self.fade_others = !self.fade_others;
-            self.touch_3d();
+            self.run(Cmd::FadeOthers);
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::V)) {
-            self.views.open = !self.views.open && self.doc.model.is_some();
+            self.run(Cmd::Views);
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::W)) {
-            if let Some(v) = &mut self.viewer {
-                v.set_walking(!v.walk.on);
-            }
+            self.run(Cmd::Walk);
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::N)) {
-            self.notes.open = !self.notes.open && self.doc.model.is_some();
+            self.run(Cmd::Notes);
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::P)) {
             self.open_picture();
@@ -4097,31 +3828,25 @@ impl App {
                 i.consume_key(Modifiers::NONE, Key::P),
             )
         });
-        if let Some(v) = self.viewer.as_mut() {
-            if quality {
-                v.set_quality(!v.quality());
-                save_setting(SIMPLE_SHADING, !v.quality());
-            }
-            if parallel {
-                v.set_parallel(!v.parallel());
-            }
+        if quality {
+            self.run(Cmd::Shading);
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::L)) && self.doc.model.is_some() {
-            self.labels.on = !self.labels.on;
+        if parallel {
+            self.run(Cmd::Parallel);
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::L)) {
+            self.run(Cmd::Labels);
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::M)) {
-            if let Some(v) = self.viewer.as_mut() {
-                v.measuring = !v.measuring;
-                v.cancel_measure();
-            }
+            self.run(Cmd::Measure);
         }
         // (With Shift first: the other one takes both.)
         let more = Modifiers::COMMAND | Modifiers::SHIFT;
-        if ctx.input_mut(|i| i.consume_key(more, Key::F)) && self.doc.model.is_some() {
-            self.find_open = true;
+        if ctx.input_mut(|i| i.consume_key(more, Key::F)) {
+            self.run(Cmd::Conditions);
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::A)) && self.doc.model.is_some() {
-            self.set_whole(!self.whole);
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::A)) {
+            self.run(Cmd::Assemblies);
         }
         let (find, boxm, again, help) = ctx.input_mut(|i| {
             (
@@ -4137,9 +3862,7 @@ impl App {
             self.redo();
         }
         if boxm {
-            if let Some(v) = self.viewer.as_mut() {
-                v.box_mode = !v.box_mode;
-            }
+            self.run(Cmd::SelectBox);
         }
         if fit {
             self.fit_3d();
@@ -4172,11 +3895,11 @@ impl App {
         if all {
             self.select_all();
         }
-        if save && self.doc.model.is_some() {
-            self.want_save = true;
+        if save {
+            self.run(Cmd::Save);
         }
-        if open && self.busy.is_none() {
-            self.pick_and_open();
+        if open {
+            self.run(Cmd::Open);
         }
         if !esc {
             return;
@@ -4208,15 +3931,24 @@ impl App {
 impl App {
     /// The left and right panel, the 3D view and the table.
     fn panels(&mut self, ui: &mut egui::Ui) {
+        // In a small window the 3D view keeps some room.
+        const MIDDLE: f32 = 300.0;
+        // (While it is minimized it has no width; that must not change the panels.)
+        let full = ui.available_width();
+        let wide = if full < 500.0 { 1400.0 } else { full };
+        let most = (wide - 280.0 - MIDDLE).max(240.0);
         egui::Panel::left("left")
             .resizable(true)
-            .default_size(290.0)
-            .min_size(230.0)
+            .default_size(312.0)
+            .min_size(240.0)
+            .max_size(most)
             .show(ui, |ui| self.left_panel(ui));
+        let most = (wide - (full - ui.available_width()) - MIDDLE).max(280.0);
         egui::Panel::right("right")
             .resizable(true)
             .default_size(360.0)
             .min_size(280.0)
+            .max_size(most)
             .show(ui, |ui| self.properties(ui));
         egui::CentralPanel::default().show(ui, |ui| {
             if self.viewer.is_some() && self.doc.model.is_some() && self.show_3d {
@@ -4244,6 +3976,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        look::settle(&ctx);
         self.poll();
         self.shortcuts(&ctx);
         self.watch_close(&ctx);
@@ -4265,8 +3998,15 @@ impl eframe::App for App {
         egui::Panel::top("top").show(ui, |ui| {
             ui.add_space(4.0);
             self.top_bar(ui);
-            ui.add_space(2.0);
+            ui.add_space(1.0);
         });
+        if self.doc.model.is_some() {
+            let frame = egui::Frame::new()
+                .fill(look::raised(ui))
+                .inner_margin(egui::Margin::symmetric(6, 4));
+            let panel = egui::Panel::top("ribbon").frame(frame);
+            panel.show(ui, |ui| self.ribbon(ui));
+        }
         egui::Panel::bottom("bottom").show(ui, |ui| self.bottom_bar(ui));
         if self.doc.model.is_none() {
             egui::CentralPanel::default().show(ui, |ui| self.start_page(ui));
@@ -4391,7 +4131,34 @@ fn write_png(path: &std::path::Path, size: [u32; 2], rgb: &[u8]) -> Result<(), S
     w.finish().map_err(|e| e.to_string())
 }
 
-/// Names of properties: those of the focused element first.
+/// The icon and name of a tool that is on, before its choices. True: switch it off.
+fn tool_title(ui: &mut egui::Ui, icon: Icon, name: &str) -> bool {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+    let c = look::accent(ui.visuals().dark_mode);
+    icons::draw(ui.painter(), r, icon, c, c);
+    ui.label(egui::RichText::new(name).font(look::bold(14.0)));
+    let stop = icons::button(ui, icons::CLOSE, &format!("Close {name}")).clicked();
+    ui.separator();
+    stop
+}
+
+/// What the mouse does, at the lower edge of the 3D view.
+fn view_hint(ui: &egui::Ui, view: egui::Rect, text: &str) {
+    let p = ui.painter().with_clip_rect(view);
+    let font = egui::FontId::proportional(12.5);
+    let g = p.layout(
+        text.into(),
+        font,
+        egui::Color32::from_gray(235),
+        (view.width() - 30.0).max(50.0),
+    );
+    let size = g.size() + egui::vec2(20.0, 8.0);
+    let middle = view.center_bottom() - egui::vec2(0.0, 8.0 + size.y / 2.0);
+    let r = egui::Rect::from_center_size(middle, size);
+    p.rect_filled(r, 9.0, egui::Color32::from_black_alpha(150));
+    p.galley(r.min + egui::vec2(10.0, 4.0), g, egui::Color32::WHITE);
+}
+
 fn hidden(deleted: &HashSet<u32>, plan: Option<&SavePlan>, rec: u32) -> bool {
     // Once planned, the plan decides: it may keep some selected records (the project, and
     // storeys that still hold elements).

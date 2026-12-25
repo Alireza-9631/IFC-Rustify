@@ -244,6 +244,9 @@ impl App {
         let phase = self.phase_field();
         let l = &mut self.labels;
         ui.horizontal_wrapped(|ui| {
+            if tool_title(ui, icons::LABEL, "Labels") {
+                l.on = false;
+            }
             for (k, title) in ["Label:", "2nd line:"].into_iter().enumerate() {
                 ui.label(title);
                 let f = &mut l.fields[k];

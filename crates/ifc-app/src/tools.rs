@@ -160,7 +160,7 @@ pub fn list_dialog(
 pub fn over_table(ctx: &egui::Context) -> (egui::Pos2, f32) {
     let r = ctx.content_rect();
     let top = r.top() + r.height() * 0.59;
-    (egui::pos2(r.left() + 335.0, top), r.bottom() - top - 75.0)
+    (egui::pos2(r.left() + 357.0, top), r.bottom() - top - 75.0)
 }
 
 pub fn stem(m: &Model) -> String {
@@ -169,74 +169,35 @@ pub fn stem(m: &Model) -> String {
 }
 
 impl App {
-    pub fn tools_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("Tools", |ui| {
-            if explore::big_item(
-                ui,
-                "Split into files…",
-                "Save the selection, or each storey, phase, …, as its own file",
-            ) {
-                self.tools.split = Some(Split {
-                    by: "Storey".into(),
-                    parts: None,
-                });
-                self.load_find_names();
-            }
-            if explore::big_item(
-                ui,
-                "Build sequence…",
-                "Phases with dates; play them on a time slider",
-            ) {
-                self.open_sequence();
-                self.load_find_names();
-            }
-            if explore::big_item(
-                ui,
-                "Compare two versions…",
-                "See what was added, removed and changed",
-            ) {
-                self.open_versions();
-            }
-            if explore::big_item(
-                ui,
-                "Check rules…",
-                "Find elements without a name, material or property; also IDS files",
-            ) {
-                self.close_sequence();
-                self.open_checks();
-            }
-            if explore::big_item(
-                ui,
-                "3D file for other programs…",
-                "glTF: for PowerPoint, Blender, web pages, games and VR",
-            ) {
-                self.open_gltf();
-            }
-            if explore::big_item(
-                ui,
-                "Write quantities into the file…",
-                "Length, surface, volume and weight, for programs that only read them",
-            ) {
-                self.tools.takeoff = Some(Takeoff {
-                    wanted: [true; 4],
-                    selected: !self.doc.selected.is_empty(),
-                });
-            }
-            if explore::big_item(ui, "Clash check…", "Find elements that run into each other")
-                && self.tools.clashes.is_none()
-            {
-                self.close_sequence();
-                self.tools.clashes = Some(Clashes {
-                    a: Set::All,
-                    b: Set::All,
-                    tolerance: 1.0,
-                    assemblies: false,
-                    running: None,
-                    result: None,
-                    origin: [0.0; 3],
-                    picked: None,
-                });
-            }
+    pub fn open_split(&mut self) {
+        self.tools.split = Some(Split {
+            by: "Storey".into(),
+            parts: None,
+        });
+        self.load_find_names();
+    }
+
+    pub fn open_takeoff(&mut self) {
+        self.tools.takeoff = Some(Takeoff {
+            wanted: [true; 4],
+            selected: !self.doc.selected.is_empty(),
+        });
+    }
+
+    pub fn open_clashes(&mut self) {
+        if self.tools.clashes.is_some() {
+            return;
+        }
+        self.close_sequence();
+        self.tools.clashes = Some(Clashes {
+            a: Set::All,
+            b: Set::All,
+            tolerance: 1.0,
+            assemblies: false,
+            running: None,
+            result: None,
+            origin: [0.0; 3],
+            picked: None,
         });
     }
 
@@ -258,7 +219,7 @@ impl App {
         egui::Window::new("Write quantities into the file")
             .open(&mut open)
             .resizable(false)
-            .default_pos([320.0, 120.0])
+            .default_pos([322.0, 160.0])
             .show(ctx, |ui| {
                 ui.set_max_width(360.0);
                 ui.label("IFC-Rustify calculates these from the 3D shapes. Add them to the file:");
@@ -411,7 +372,7 @@ impl App {
             .open(&mut open)
             .collapsible(false)
             .default_width(420.0)
-            .default_pos([300.0, 120.0])
+            .default_pos([322.0, 160.0])
             .show(ctx, |ui| {
                 ui.strong("The selected elements as one file");
                 let n = self.doc.selected.len();
@@ -561,7 +522,7 @@ impl App {
 
     // ----- compare ---------------------------------------------------------------------------
 
-    fn open_versions(&mut self) {
+    pub fn open_versions(&mut self) {
         if self.tools.versions.is_some() {
             return;
         }

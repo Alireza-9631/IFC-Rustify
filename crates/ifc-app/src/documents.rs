@@ -180,10 +180,8 @@ impl App {
                 if r.on_hover_text(format!("Open {}", d.location)).clicked() {
                     open = Some(k);
                 }
-                let x = ui.small_button("x");
-                if x.on_hover_text("Take it off the selected elements")
-                    .clicked()
-                {
+                let hint = "Take it off the selected elements";
+                if icons::button(ui, icons::CLOSE, hint).clicked() {
                     off = Some(k);
                 }
             });

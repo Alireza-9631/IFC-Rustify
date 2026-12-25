@@ -151,7 +151,7 @@ impl App {
                         v.show_scan(key, on);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("x").on_hover_text("Close").clicked() {
+                        if icons::button(ui, icons::CLOSE, "Close").clicked() {
                             close = Some(key);
                         }
                         stay_menu(ui, "Place…", |ui| {

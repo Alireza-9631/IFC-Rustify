@@ -272,58 +272,59 @@ impl Doc {
     }
 }
 
-/// A button with a line that explains it, for menus.
-pub fn big_item(ui: &mut egui::Ui, title: &str, about: &str) -> bool {
-    let mut job = egui::text::LayoutJob::default();
-    let font = |s| egui::FontId::proportional(s);
-    let v = ui.visuals();
-    let (strong, weak) = (v.strong_text_color(), v.weak_text_color());
-    job.append(title, 0.0, egui::TextFormat::simple(font(14.0), strong));
-    let about = format!("\n{about}");
-    job.append(&about, 0.0, egui::TextFormat::simple(font(11.5), weak));
-    job.wrap.max_width = 330.0;
-    ui.add(egui::Button::new(job).min_size(egui::vec2(340.0, 0.0)))
-        .clicked()
-}
-
 /// The actions for selected elements, as a menu.
 pub fn act_menu(ui: &mut egui::Ui, any: bool, info: &MenuInfo) -> Option<Act> {
     let (mut act, mut chosen) = (None, None);
-    let mut item = |ui: &mut egui::Ui, text: &str, key: &str, a: Act| {
-        if ui.add(egui::Button::new(text).shortcut_text(key)).clicked() {
+    let mut item = |ui: &mut egui::Ui, i: Icon, text: &str, key: &str, a: Act| {
+        let b = egui::Button::new((icons::icon(i), text));
+        if ui.add(b.shortcut_text(key)).clicked() {
             act = Some(a);
             ui.close();
         }
     };
     ui.set_min_width(190.0);
     if any {
-        item(ui, "Zoom to", "F", Act::Zoom);
-        item(ui, "Hide", "H", Act::Hide);
-        item(ui, "Show only this", "I", Act::Only);
-        item(ui, "Fade everything else", "T", Act::Fade);
+        item(ui, icons::ZOOM, "Zoom to", "F", Act::Zoom);
+        item(ui, icons::HIDE, "Hide", "H", Act::Hide);
+        item(ui, icons::ONLY, "Show only this", "I", Act::Only);
+        item(ui, icons::FADE, "Fade everything else", "T", Act::Fade);
         ui.separator();
-        let r = ui.menu_button("Select similar", |ui| similar_menu(ui, info));
+        let r = ui.menu_button((icons::icon(icons::SIMILAR), "Select similar"), |ui| {
+            similar_menu(ui, info)
+        });
         let like = r.inner.flatten();
         match info.whole.clone() {
-            Some(Act::Part) => item(ui, "Select only this part", "", Act::Part),
-            Some(a) => item(ui, "Select whole assembly", "", a),
+            Some(Act::Part) => item(ui, icons::CURSOR, "Select only this part", "", Act::Part),
+            Some(a) => item(ui, icons::ASSEMBLY, "Select whole assembly", "", a),
             None => {}
         }
-        item(ui, "Colour…", "C", Act::Color);
-        item(ui, "Move, turn or copy…", "G", Act::Place);
-        item(ui, "Add property…", "", Act::AddProperty);
+        item(ui, icons::PAINT, "Colour…", "C", Act::Color);
+        item(ui, icons::MOVE, "Move, turn or copy…", "G", Act::Place);
+        item(ui, icons::ADD, "Add property…", "", Act::AddProperty);
         ui.separator();
-        let status = ui.menu_button("Status", |ui| status_menu(ui, &info.statuses));
-        let group = ui.menu_button("Group", |ui| join_menu(ui, info));
-        let paper = ui.menu_button("Document", |ui| documents::document_menu(ui, info));
+        let status = ui.menu_button((icons::icon(icons::STATUS), "Status"), |ui| {
+            status_menu(ui, &info.statuses)
+        });
+        let group = ui.menu_button((icons::icon(icons::GROUP), "Group"), |ui| {
+            join_menu(ui, info)
+        });
+        let paper = ui.menu_button((icons::icon(icons::DOCUMENT), "Document"), |ui| {
+            documents::document_menu(ui, info)
+        });
         chosen = like.or(status.inner.flatten());
         chosen = chosen.or(group.inner.flatten());
         chosen = chosen.or(paper.inner.flatten());
         ui.separator();
-        item(ui, "Delete", "Del", Act::Delete);
+        item(ui, icons::DELETE, "Delete", "Del", Act::Delete);
         ui.separator();
     }
-    item(ui, "Show everything", "Shift+H", Act::Everything);
+    item(
+        ui,
+        icons::EYE,
+        "Show everything",
+        "Shift+H",
+        Act::Everything,
+    );
     act.or(chosen)
 }
 
@@ -710,13 +711,13 @@ impl App {
             if r.changed() {
                 self.doc.filter_dirty = true;
             }
-            if clear && ui.button("x").on_hover_text("Clear").clicked() {
+            if clear && icons::button(ui, icons::CLOSE, "Clear").clicked() {
                 self.doc.search.clear();
                 self.doc.filter_dirty = true;
             }
         });
         if ui
-            .link("Advanced search…")
+            .button((icons::icon(icons::CONDITIONS), "Advanced search…"))
             .on_hover_text("Several conditions on any property (Ctrl+Shift+F)")
             .clicked()
         {
@@ -731,23 +732,23 @@ impl App {
         let now = self.doc.explore.field.clone();
         let mut to = None;
         ui.horizontal_wrapped(|ui| {
-            let mut chips: Vec<(&str, &str)> = vec![
-                (STRUCTURE, STRUCTURE),
-                ("Class", "Class"),
-                ("Material", "Material"),
-                ("Name", "Name"),
+            let mut chips: Vec<(Icon, &str, &str)> = vec![
+                (icons::STRUCTURE, STRUCTURE, STRUCTURE),
+                (icons::TYPES, "Class", "Class"),
+                (icons::MATERIAL, "Material", "Material"),
+                (icons::NAME, "Name", "Name"),
             ];
             if let Some(p) = &phase {
-                chips.push(("Phase", p));
+                chips.push((icons::SEQUENCE, "Phase", p));
             }
-            chips.push(("Groups", GROUP));
-            chips.push(("Status", STATUS_FIELD));
+            chips.push((icons::GROUP, "Groups", GROUP));
+            chips.push((icons::STATUS, "Status", STATUS_FIELD));
             let other = short(&now);
-            if !chips.iter().any(|c| c.1 == now) {
-                chips.push((&other, &now));
+            if !chips.iter().any(|c| c.2 == now) {
+                chips.push((icons::LABEL, &other, &now));
             }
-            for (text, field) in chips {
-                let r = ui.selectable_label(now == field, text);
+            for (icon, text, field) in chips {
+                let r = ui.selectable_label(now == field, (icons::icon(icon), text));
                 if r.on_hover_text(field).clicked() {
                     to = Some(field.to_string());
                 }
@@ -786,16 +787,20 @@ impl App {
                 } else {
                     ui.weak(format!("{} elements", fmt_n(n)));
                 }
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let them = egui::Button::new((icons::icon(icons::CURSOR), "Select them"));
                     if ui
-                        .add_enabled(filtering && n > 0, egui::Button::new("Select them"))
+                        .add_enabled(filtering && n > 0, them)
                         .on_hover_text("Then edit, colour, hide or delete them (Ctrl+A)")
                         .clicked()
                     {
                         self.select_all();
                     }
                     if ui
-                        .add_enabled(self.anything_off(), egui::Button::new("Show everything"))
+                        .add_enabled(
+                            self.anything_off(),
+                            egui::Button::new((icons::icon(icons::EYE), "Show everything")),
+                        )
                         .on_hover_text("Clear all filters, and show what was hidden (Shift+H)")
                         .clicked()
                     {
@@ -950,10 +955,12 @@ impl App {
         let mut element = None;
         let (doc, e) = (&self.doc, &self.doc.explore);
         let Some(l) = &e.list else { return };
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.spacing_mut().button_padding.y = 1.0;
         egui::ScrollArea::vertical()
             .id_salt("groups")
             .auto_shrink(false)
-            .show_rows(ui, 20.0, e.rows.len(), |ui, range| {
+            .show_rows(ui, 22.0, e.rows.len(), |ui, range| {
                 for i in range {
                     let k = match e.rows[i] {
                         Row::Group(k) => k,
@@ -967,7 +974,7 @@ impl App {
                                 _ => format!("{name}  ·  {tag}"),
                             };
                             ui.horizontal(|ui| {
-                                ui.set_height(20.0);
+                                ui.set_height(22.0);
                                 ui.add_space(42.0);
                                 let on = doc.selected.contains(&p);
                                 let r = ui.add(egui::Button::selectable(on, text).truncate());
@@ -982,7 +989,7 @@ impl App {
                         }
                     };
                     ui.horizontal(|ui| {
-                        ui.set_height(20.0);
+                        ui.set_height(22.0);
                         ui.spacing_mut().item_spacing.x = 5.0;
                         if arrow(ui, e.open.contains(&k)) {
                             todo = Some((k, GroupDo::Open));
@@ -1062,7 +1069,7 @@ impl App {
         if !self.anything_off() && self.doc.value_colors.is_none() {
             return;
         }
-        let blue = egui::Color32::from_rgb(110, 170, 250);
+        let blue = ui.visuals().hyperlink_color;
         let chip = |ui: &mut egui::Ui, text: String| {
             let text = egui::RichText::new(format!("{text}   x")).color(blue);
             let r = ui.add(egui::Button::new(text).small());
@@ -1136,7 +1143,7 @@ impl App {
                     self.show_everything();
                 }
                 if self.doc.filtered.is_empty() {
-                    ui.colored_label(egui::Color32::ORANGE, "No element fits all of these.");
+                    ui.colored_label(ui.visuals().warn_fg_color, "No element fits all of these.");
                 }
             }
         });
@@ -1183,44 +1190,117 @@ impl App {
         }
     }
 
-    /// The buttons at the top of the right panel.
-    pub fn act_buttons(&mut self, ui: &mut egui::Ui) {
-        let mut act = None;
-        let info = self.menu_info();
-        ui.horizontal_wrapped(|ui| {
-            for (text, hint, a) in [
-                ("Zoom to", "F", Act::Zoom),
-                ("Hide", "H", Act::Hide),
-                ("Show only", "Hide everything else (I)", Act::Only),
-                ("Colour…", "Written to the file on saving (C)", Act::Color),
-                (
-                    "Move, turn, copy…",
-                    "By a distance, as measured, or by an angle (G)",
-                    Act::Place,
-                ),
-            ] {
-                if ui.button(text).on_hover_text(hint).clicked() {
-                    act = Some(a);
-                }
+    /// What is selected, and the way out.
+    pub fn selection_title(&mut self, ui: &mut egui::Ui, text: String) {
+        let right = egui::Layout::right_to_left(egui::Align::Center);
+        let size = egui::vec2(ui.available_width(), 28.0);
+        ui.allocate_ui_with_layout(size, right, |ui| {
+            let b = egui::Button::new((icons::icon(icons::CLOSE), "Deselect"));
+            if ui.add(b).on_hover_text("Esc").clicked() {
+                self.act(Act::Clear);
             }
-            let r = ui.menu_button("Select similar", |ui| similar_menu(ui, &info));
-            act = act.take().or(r.inner.flatten());
-            let r = ui.menu_button("Status", |ui| status_menu(ui, &info.statuses));
-            act = act.take().or(r.inner.flatten());
-            let r = ui.menu_button("Group", |ui| join_menu(ui, &info));
-            act = act.take().or(r.inner.flatten());
-            let r = ui.menu_button("Document", |ui| documents::document_menu(ui, &info));
-            act = act.take().or(r.inner.flatten());
-            let red = egui::RichText::new("Delete").color(egui::Color32::from_rgb(235, 95, 85));
-            let hint = "Nothing is lost: you can undo it, and your original file stays as it is \
-                        (Del)";
-            if ui.button(red).on_hover_text(hint).clicked() {
-                act = Some(Act::Delete);
-            }
-            if ui.button("Deselect").on_hover_text("Esc").clicked() {
-                act = Some(Act::Clear);
-            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(text).heading()).truncate());
+            });
         });
+    }
+
+    /// The buttons at the top of the right panel: first those that only look, then those that
+    /// change the file.
+    pub fn act_buttons(&mut self, ui: &mut egui::Ui) {
+        let info = self.menu_info();
+        let mut act = None;
+        let looking = [
+            ("Zoom to", icons::ZOOM, "F", Some(Act::Zoom)),
+            ("Hide", icons::HIDE, "H", Some(Act::Hide)),
+            (
+                "Show only",
+                icons::ONLY,
+                "Hide everything else (I)",
+                Some(Act::Only),
+            ),
+            (
+                "Select similar",
+                icons::SIMILAR,
+                "Everything that has the same data as this one",
+                None,
+            ),
+        ];
+        let changing = [
+            (
+                "Colour…",
+                icons::PAINT,
+                "Written to the file on saving (C)",
+                Some(Act::Color),
+            ),
+            (
+                "Move, turn, copy…",
+                icons::MOVE,
+                "By a distance, as measured, or by an angle (G)",
+                Some(Act::Place),
+            ),
+            (
+                "Status",
+                icons::STATUS,
+                "Fabricated, delivered, erected…",
+                None,
+            ),
+            (
+                "Group",
+                icons::GROUP,
+                "Put them into a group with a name, or take them out",
+                None,
+            ),
+            (
+                "Document",
+                icons::DOCUMENT,
+                "Attach drawings, photos or web pages",
+                None,
+            ),
+            (
+                "Delete",
+                icons::DELETE,
+                "Nothing is lost: you can undo it, and your original file stays as it is (Del)",
+                Some(Act::Delete),
+            ),
+        ];
+        for row in [&looking[..], &changing[..3], &changing[3..]] {
+            let width = ui.available_width() / row.len() as f32;
+            // (In a narrow panel some names need two lines.)
+            let long = row.iter().any(|t| {
+                let mark = if t.3.is_none() { 16.0 } else { 6.0 };
+                ribbon::text_width(ui, t.0, 12.0) + mark > width
+            });
+            let high = if long { 62.0 } else { 46.0 };
+            let size = egui::vec2(ui.available_width(), high);
+            let (all, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            for (k, (text, icon, hint, a)) in row.iter().enumerate() {
+                let at = all.min + egui::vec2(k as f32 * width, 0.0);
+                let r = egui::Rect::from_min_size(at, egui::vec2(width, size.y));
+                let tile = ribbon::Tile {
+                    icon,
+                    text,
+                    on: None,
+                    menu: a.is_none(),
+                    red: *a == Some(Act::Delete),
+                    size: [20.0, 12.0],
+                };
+                let r = tile.show(ui, r.shrink(1.0), true).on_hover_text(*hint);
+                if let Some(a) = a {
+                    if r.clicked() {
+                        act = Some(a.clone());
+                    }
+                    continue;
+                }
+                let menu = egui::Popup::menu(&r).show(|ui| match *text {
+                    "Status" => status_menu(ui, &info.statuses),
+                    "Group" => join_menu(ui, &info),
+                    "Document" => documents::document_menu(ui, &info),
+                    _ => similar_menu(ui, &info),
+                });
+                act = act.or(menu.and_then(|m| m.inner));
+            }
+        }
         if let Some(a) = act {
             self.act(a);
         }
@@ -1234,7 +1314,7 @@ impl App {
             ("Select an element", "click it in 3D or in the table"),
             (
                 "Select several",
-                "Ctrl+click, or Select box above the 3D view",
+                "Ctrl+click, or Select box in the Home tab",
             ),
             (
                 "Select a whole group",

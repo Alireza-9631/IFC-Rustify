@@ -335,7 +335,7 @@ impl App {
                 }
             });
         if sections.is_empty() {
-            ui.weak("For a section: switch Section on above the 3D view.");
+            ui.weak("For a section: switch Section on in the Home tab.");
         }
         let cut = matches!(d.from, From::Section(_));
         if cut {
@@ -368,7 +368,7 @@ impl App {
         });
         let measured = self.viewer.as_ref().map_or(0, |v| v.measures.len());
         if measured == 0 {
-            ui.weak("For dimensions: click Measure above the 3D view and measure them.");
+            ui.weak("For dimensions: click Measure in the Home tab and measure them.");
         } else {
             ui.checkbox(&mut d.measures, format!("My measurements ({measured})"))
                 .on_hover_text("As dimensions, in millimetres");
@@ -520,7 +520,7 @@ fn window() -> egui::Window<'static> {
     egui::Window::new("Drawing")
         .collapsible(false)
         .default_size([760.0, 450.0])
-        .default_pos([310.0, 90.0])
+        .default_pos([322.0, 150.0])
 }
 
 /// The smallest preview that is still of use.

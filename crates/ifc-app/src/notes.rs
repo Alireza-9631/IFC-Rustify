@@ -699,7 +699,7 @@ impl App {
         egui::Window::new("Notes")
             .open(&mut open)
             .default_width(330.0)
-            .default_pos([ctx.content_rect().max.x - 365.0, 60.0])
+            .default_pos([ctx.content_rect().max.x - 365.0, 160.0])
             .show(ctx, |ui| {
                 if self.notes.draft.is_some() {
                     self.draft_form(ui);

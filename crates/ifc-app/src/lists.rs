@@ -368,7 +368,7 @@ impl App {
         let ready = self.regroup();
         ui.horizontal_wrapped(|ui| {
             if ui
-                .button("Columns and totals…")
+                .button((icons::icon(icons::COLUMNS), "Columns and totals…"))
                 .on_hover_text(
                     "Choose what the table shows, group it by properties, and see totals",
                 )
@@ -474,7 +474,7 @@ impl App {
                 }
             })
             .body(|body| {
-                body.rows(20.0, list.len(), |mut row| {
+                body.rows(22.0, list.len(), |mut row| {
                     let ri = row.index();
                     let pi = list[ri];
                     let label = |ui: &mut egui::Ui, text: egui::RichText| {
@@ -669,11 +669,8 @@ impl App {
                             {
                                 up = Some(k);
                             }
-                            if ui
-                                .add_enabled(more, egui::Button::new("x").small())
-                                .on_hover_text("Remove")
-                                .clicked()
-                            {
+                            let x = |ui: &mut egui::Ui| icons::button(ui, icons::CLOSE, "Remove");
+                            if ui.add_enabled_ui(more, x).inner.clicked() {
                                 out = Some(k);
                             }
                             ui.add(egui::Label::new(c).truncate());
@@ -691,7 +688,7 @@ impl App {
         egui::Window::new("Columns and groups")
             .open(&mut open)
             .default_width(380.0)
-            .default_pos([300.0, 120.0])
+            .default_pos([322.0, 160.0])
             .show(ctx, |ui| {
                 let l = &mut self.layout;
                 ui.strong("Columns");
@@ -913,7 +910,7 @@ impl App {
             .open(&mut open)
             .collapsible(false)
             .default_width(620.0)
-            .default_pos([300.0, 120.0])
+            .default_pos([322.0, 160.0])
             .show(ctx, |ui| {
                 ui.monospace(d.path.display().to_string());
                 ui.checkbox(&mut d.clear, "Empty cells remove the value")

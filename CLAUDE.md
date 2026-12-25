@@ -8,8 +8,9 @@ export (IFC2X3), select or delete elements, change their data, save, without wai
 
 - **Easy without a guide.** People who never had a course must manage. Use plain words, few buttons,
   hints that say what to do next. Finding and organising is on the left, acting on the selection on the
-  right, view tools above the 3D view, everything rare in the Tools menu. Put a new feature where people
-  would look for it, not in a new corner.
+  right. At the top are files and undo, and all other commands in four tabs (Home, View, Check, Export)
+  with named groups. Put a new feature where people would look for it, not in a new corner. Every button
+  has an icon and its name; never an icon alone, but for a cross or in a very small window.
 - **Stay on the IFC standard.** Save data as standard IFC entities and property sets, so that other
   programs understand it. Use open formats next to it (BCF, IDS, glTF).
 - **Fast on huge models.** Long work runs in the background with a progress bar; the window never freezes.
@@ -35,6 +36,10 @@ Each source file starts with a line that says what it is for. How things work to
   records and products of the copies after it (`grow.rs`). Numbers stay valid when it grows. `doc.model` has
   them, `doc.file` does not; `App::regrow` changes the model, the lists per element and the 3D view together.
   `ifc_core::plan` needs the model with the copies.
+- The buttons at the top are the list `TABS` in `ribbon.rs`: a new command is a `Cmd`, a line there, and its
+  place in `run`, `can` and (for a switch) `is_on`. Then the search for commands finds it too. Icons are
+  lines on a grid of 24 x 24 in `icons.rs`; colours, letters and distances are in `look.rs`, for the
+  dark and the light window.
 - Background work: `App::work(what, run, done)`. The result comes back as
   `Msg::Do(Box::new(move |app| …))`, which must set `app.busy = None`.
 - The 3D view uses the unit of the first file, relative to `space.origin`. Metres in the world are
