@@ -343,6 +343,7 @@ impl App {
         let lines = lines.collect();
         let size = v.picture_size(Some(1600));
         let with = viewer::With {
+            axes: v.axes_shown() && v.has_axes(),
             measures: v.measuring && !v.measures.is_empty(),
             labels: self.labels.on && !v.labels.is_empty(),
             ink: !ink.is_empty(),

@@ -60,6 +60,8 @@ pub const COLOURS: Icon =
 pub const FADE: Icon = "O 12 12 9 | M 12 3 L 12 21 M 15 5 L 15 19 M 18 7 L 18 17";
 pub const ROOMS: Icon =
     "M 13 21 L 21 21 21 3 3 3 3 21 8 21 M 3 11 L 9 11 | M 13 21 L 13 15.5 A 13 21 5.5 -90 -180";
+pub const GRIDS: Icon =
+    "M 8 8 L 8 21 M 17 8 L 17 21 M 3 12.5 L 21 12.5 M 3 18 L 21 18 | O 8 5 2.7 O 17 5 2.7";
 pub const SHADING: Icon = "O 12 10.5 7.5 | A 12 10.5 4.2 180 270 M 6 21 L 18 21";
 pub const PARALLEL: Icon =
     "M 3 8 L 14 8 14 21 3 21 Z | M 3 8 L 10 3 21 3 14 8 M 21 3 L 21 16 14 21";

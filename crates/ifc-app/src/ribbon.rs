@@ -28,6 +28,7 @@ pub enum Cmd {
     FileColours,
     FadeOthers,
     Rooms,
+    Grids,
     Shading,
     Parallel,
     LightView,
@@ -230,6 +231,15 @@ const TABS: &[(&str, &[Group])] = &[
                         "",
                         "Show rooms (spaces)",
                         "space ifcspace",
+                    ),
+                    item(
+                        Cmd::Grids,
+                        icons::GRIDS,
+                        "Grids and axes",
+                        "",
+                        "Show the grid lines and road axes of the file with their names. Grey: the \
+                         file has none",
+                        "grid lines axis alignment road railway gridline ifcgrid",
                     ),
                 ],
             ),
@@ -703,6 +713,7 @@ impl App {
             Cmd::FileColours => self.use_file_colors,
             Cmd::FadeOthers => self.fade_others,
             Cmd::Rooms => self.show_spaces,
+            Cmd::Grids => v.is_some_and(|v| v.axes_shown() && v.has_axes()),
             Cmd::Shading => v.is_some_and(|v| v.quality()),
             Cmd::Parallel => v.is_some_and(|v| v.parallel()),
             Cmd::LightView => v.is_some_and(|v| v.light_background()),
@@ -735,6 +746,7 @@ impl App {
                 !self.doc.selected.is_empty()
             }
             Cmd::Everything => self.anything_off(),
+            Cmd::Grids => self.viewer.as_ref().is_some_and(|v| v.has_axes()),
             _ => model,
         }
     }
@@ -823,6 +835,7 @@ impl App {
             | Cmd::Walk
             | Cmd::Shading
             | Cmd::Parallel
+            | Cmd::Grids
             | Cmd::LightView => {
                 let Some(v) = self.viewer.as_mut() else {
                     return;
@@ -839,6 +852,10 @@ impl App {
                         save_setting(SIMPLE_SHADING, !v.quality());
                     }
                     Cmd::Parallel => v.set_parallel(!v.parallel()),
+                    Cmd::Grids => {
+                        v.set_axes_shown(!v.axes_shown());
+                        save_setting(GRIDS, v.axes_shown());
+                    }
                     _ => {
                         v.set_light_background(!v.light_background());
                         save_setting(LIGHT_BACKGROUND, v.light_background());

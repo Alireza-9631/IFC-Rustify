@@ -53,6 +53,9 @@ pub struct View {
     file_colors: bool,
     fade: bool,
     spaces: bool,
+    /// Grid lines and road axes. (Not in older files: then they stay as they are.)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grids: Option<bool>,
     /// Selected elements: number of the file in `files`, GlobalIds.
     selected: Option<(usize, Vec<String>)>,
 }
@@ -227,6 +230,7 @@ impl App {
             file_colors: self.use_file_colors,
             fade: self.fade_others,
             spaces: self.show_spaces,
+            grids: Some(v.axes_shown()),
             selected,
         })
     }
@@ -243,6 +247,9 @@ impl App {
         c.fov = viewer::Camera::default().fov;
         (c.yaw, c.pitch, c.parallel) = (view.yaw, view.pitch, view.parallel);
         v.set_camera(c);
+        if let Some(on) = view.grids {
+            v.set_axes_shown(on);
+        }
         let b = v.bounds();
         let middle = [0, 1, 2].map(|k| (b[k] as f64 + b[k + 3] as f64) / 2.0);
 

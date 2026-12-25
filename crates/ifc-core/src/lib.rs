@@ -2,6 +2,7 @@
 
 mod along;
 pub mod assembly;
+pub mod axes;
 pub mod bcf;
 pub mod clash;
 pub mod cloud;

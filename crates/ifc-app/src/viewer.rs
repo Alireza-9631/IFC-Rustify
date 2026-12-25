@@ -1,6 +1,7 @@
 //! 3D viewer: uploads IFC geometry to the GPU, renders it into a texture shown by egui, and
 //! picks elements by rendering element ids.
 
+use crate::axes;
 use crate::clouds::{self, Scan};
 use crate::cull::{self, Draw, Eye, Groups, Pace, EMPTY, INLINE};
 use crate::post::{self, Post, COLOR_FORMAT, DEPTH_FORMAT, MSAA};
@@ -44,7 +45,7 @@ pub fn transparency(t: u32) -> u32 {
 pub const REACH: f32 = 12.0;
 
 /// Section planes that can be on at the same time.
-/// (The shaders here and in `clouds.rs` have this number too.)
+/// (The shaders here, in `clouds.rs` and in `axes.rs` have this number too.)
 pub const MAX_PLANES: usize = 12;
 const MAX_CUT_VERTICES: usize = 2 << 20;
 
@@ -827,6 +828,8 @@ pub struct Layer {
     /// Which elements are not shown.
     hidden: Vec<bool>,
     slots: [Slot; MAX_PLANES],
+    /// Grid lines and road axes.
+    axes: Option<axes::Lines>,
 }
 
 impl Layer {
@@ -860,6 +863,24 @@ impl Layer {
             normal: (turned / scale).to_array(),
             pos: (p.pos - n.dot(self.place.w_axis.truncate())) / scale,
         }
+    }
+
+    /// The section planes for the graphics card.
+    fn cuts(&self) -> [[f32; 4]; MAX_PLANES] {
+        // A plane that cuts nothing: 0 > 1 is never true.
+        let mut planes = [[0.0, 0.0, 0.0, 1.0]; MAX_PLANES];
+        let slack = match slack(self.scene.bounds) {
+            s if s.is_finite() => s,
+            _ => 0.0,
+        };
+        for (g, s) in planes.iter_mut().zip(&self.slots) {
+            if let Some(p) = s.plane {
+                let n = p.normal.map(|x| x as f32);
+                // Faces exactly in the plane stay.
+                *g = [n[0], n[1], n[2], (p.pos + slack) as f32];
+            }
+        }
+        planes
     }
 
     pub fn place(&self) -> DMat4 {
@@ -1372,6 +1393,8 @@ const INK: egui::Color32 = egui::Color32::from_rgb(235, 40, 40);
 /// What to draw on a picture besides the model.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct With {
+    /// The names of grid lines and road axes. (The lines are there if they are switched on.)
+    pub axes: bool,
     pub measures: bool,
     pub labels: bool,
     pub ink: bool,
@@ -1460,6 +1483,8 @@ pub struct Viewer {
     pub walk: Walk,
     scans: Vec<Scan>,
     scan_pipe: clouds::Pipe,
+    axes_pipe: axes::Pipe,
+    show_axes: bool,
     /// How much of the point clouds is drawn while the view moves.
     share: f32,
     /// The mouse draws, and does not turn the view.
@@ -1626,6 +1651,7 @@ impl Viewer {
         );
         let (cut_tx, cut_rx) = mpsc::channel();
         let scan_pipe = clouds::Pipe::new(&device, COLOR_FORMAT, DEPTH_FORMAT, MSAA);
+        let axes_pipe = axes::Pipe::new(&device, COLOR_FORMAT, DEPTH_FORMAT, MSAA);
         Viewer {
             measures: Vec::new(),
             measure_from: None,
@@ -1675,6 +1701,8 @@ impl Viewer {
             walk: Default::default(),
             scans: Vec::new(),
             scan_pipe,
+            axes_pipe,
+            show_axes: false,
             share: 1.0,
             frozen: false,
             ink: Vec::new(),
@@ -1720,6 +1748,7 @@ impl Viewer {
             version: 0,
             hidden: Vec::new(),
             slots: Default::default(),
+            axes: None,
         });
         self.place_layers();
         if first {
@@ -1798,7 +1827,72 @@ impl Viewer {
     /// Bounds of the files that are shown.
     pub fn bounds(&self) -> [f32; 6] {
         let scans = self.scans.iter().filter(|s| s.visible);
-        scans.fold(self.model_bounds(), |b, s| join(b, s.bounds()))
+        let all = scans.fold(self.model_bounds(), |b, s| join(b, s.bounds()));
+        if all[0].is_finite() {
+            return all;
+        }
+        // A file with nothing but lines.
+        let lines = self.shown_axes().map(|(l, a)| l.placed(a.bounds()));
+        lines.fold(all, join)
+    }
+
+    /// The lines that are drawn, with their files.
+    fn shown_axes(&self) -> impl Iterator<Item = (&Layer, &axes::Lines)> {
+        let shown = self.layers.iter().filter(|l| l.visible && self.show_axes);
+        shown.filter_map(|l| Some((l, l.axes.as_ref()?)))
+    }
+
+    /// Does any file have grid lines or road axes?
+    pub fn has_axes(&self) -> bool {
+        self.layers.iter().any(|l| l.axes.is_some())
+    }
+
+    pub fn axes_shown(&self) -> bool {
+        self.show_axes
+    }
+
+    pub fn set_axes_shown(&mut self, on: bool) {
+        self.dirty |= self.show_axes != on;
+        self.show_axes = on;
+    }
+
+    /// The grid lines and road axes of a file.
+    pub fn set_axes(&mut self, key: u64, list: Vec<axes::Line>) {
+        let Some(l) = self.layers.iter_mut().find(|l| l.key == key) else {
+            return;
+        };
+        let old = l.axes.as_ref().map_or(&[][..], |a| &a.list);
+        if old == list {
+            return;
+        }
+        let some = !list.is_empty();
+        l.axes = some.then(|| axes::Lines::new(&self.device, &self.axes_pipe, list));
+        self.dirty = true;
+        if some && self.space.is_none() {
+            // There is nothing else to see.
+            let g = &l.scene.geometry;
+            self.space = Some(Space {
+                unit: g.unit,
+                origin: g.origin,
+            });
+            self.show_axes = true;
+            self.place_layers();
+            self.fit(self.bounds());
+        }
+    }
+
+    /// Writes the names of grid lines and road axes.
+    fn draw_axis_names(&self, painter: &egui::Painter, rect: egui::Rect) {
+        let view = self.camera.view_proj(rect.width() / rect.height());
+        let near = match self.camera.parallel {
+            true => 0.0,
+            false => self.camera.near(),
+        };
+        let files = self.shown_axes().map(|(l, a)| {
+            let planes = l.slots.iter().map(|s| s.plane).collect();
+            (a, view * l.place.as_mat4(), planes)
+        });
+        axes::draw_names(painter, rect, near, files);
     }
 
     /// Without the point clouds.
@@ -3180,16 +3274,7 @@ impl Viewer {
             0.0
         };
         for l in &self.layers {
-            // A plane that cuts nothing: 0 > 1 is never true.
-            let mut planes = [[0.0, 0.0, 0.0, 1.0]; MAX_PLANES];
-            let slack = slack(l.scene.bounds);
-            for (g, s) in planes.iter_mut().zip(&l.slots) {
-                if let Some(p) = s.plane {
-                    let n = p.normal.map(|x| x as f32);
-                    // Faces exactly in the plane stay.
-                    *g = [n[0], n[1], n[2], (p.pos + slack) as f32];
-                }
-            }
+            let planes = l.cuts();
             // Light and eye in the coordinates of the file.
             let turned = |v: Vec3| l.back.transform_vector3(v.as_dvec3()).normalize().as_vec3();
             let eye = if self.camera.parallel {
@@ -3397,6 +3482,22 @@ impl Viewer {
         for s in scans() {
             s.prepare(&self.queue, view, t.size, scale, &self.planes);
         }
+        let c = &self.camera;
+        // A thousandth of the distance.
+        let (near, shift) = match c.parallel {
+            true => (0.0, 1e-3 * c.dist / (c.range().1 - c.range().0)),
+            false => (c.near(), 1e-3),
+        };
+        for (l, a) in self.shown_axes() {
+            let eye = axes::Eye {
+                view: view * l.place.as_mat4(),
+                size: t.size,
+                scale,
+                near,
+                shift,
+            };
+            a.prepare(&self.queue, &eye, l.cuts());
+        }
         let mut enc = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -3446,6 +3547,9 @@ impl Viewer {
             }
             self.draw_all(&mut pass, &self.clear_depth, &eyes, cull::CLEAR);
             self.draw_all(&mut pass, &self.clear_color, &eyes, cull::CLEAR);
+            for (_, a) in self.shown_axes() {
+                a.draw(&mut pass, &self.axes_pipe);
+            }
         }
         let c = &self.camera;
         let half = c.height_at(1.0) * 0.5 / if c.parallel { c.dist } else { 1.0 };
@@ -3540,6 +3644,9 @@ impl Viewer {
         let out = over.ctx.run_ui(input, |ui| {
             let layer = egui::LayerId::background();
             let painter = egui::Painter::new(ui.ctx().clone(), layer, rect);
+            if with.axes {
+                self.draw_axis_names(&painter, view);
+            }
             if with.labels {
                 self.draw_labels(&painter, view);
             }
@@ -3953,6 +4060,9 @@ impl Viewer {
             ring(6.0, 1.5, egui::Color32::BLACK);
         }
         self.points = ppp;
+        if self.shown_axes().next().is_some() {
+            self.draw_axis_names(&ui.painter().with_clip_rect(rect), rect);
+        }
         if !self.labels.is_empty() {
             self.draw_labels(&ui.painter().with_clip_rect(rect), rect);
         }
@@ -4401,6 +4511,108 @@ mod tests {
             has_light: true,
             bounds: [-2.0, 0.0, -2.0, 2.0, 0.0, 2.0],
         }
+    }
+
+    #[test]
+    fn axes_are_drawn_and_cut() {
+        let size = [300, 200];
+        let Some(mut v) = view(size) else {
+            println!("skipped: nothing to draw with");
+            return;
+        };
+        let scene = GpuScene::upload(&v.device, rooms(2));
+        let state = vec![0x808080; scene.product_bounds.len()];
+        v.add_layer(1, scene, Position::default());
+        v.set_state(1, &state);
+        let b = v.bounds();
+        let middle = [0, 1, 2].map(|k| (b[k] + b[k + 3]) * 0.5);
+        let line = |z: f32| axes::Line {
+            road: true,
+            name: "R".into(),
+            points: vec![
+                Vec3::new(b[0] - 500.0, middle[1], z),
+                Vec3::new(b[3] + 500.0, middle[1], z),
+            ],
+        };
+        let pink = |v: &mut Viewer| {
+            v.render(false);
+            let f = &v.target.as_ref().unwrap().0;
+            let all = v.read(&f.result, [0, 0], size).unwrap();
+            let pink = all.chunks_exact(4);
+            pink.filter(|c| c[0] > 180 && c[1] < 90 && c[2] > 110)
+                .count()
+        };
+        // (In the parallel view, the ends of the line are outside of the depth of the picture.)
+        for parallel in [false, true] {
+            v.set_parallel(parallel);
+            v.camera.target = Vec3::from(middle);
+            (v.camera.yaw, v.camera.pitch) = (0.6, 1.4);
+            // Above the model, in the middle of the picture.
+            v.set_axes(1, vec![line(b[5] + 0.5)]);
+            assert!(v.has_axes());
+            v.set_axes_shown(false);
+            assert_eq!(pink(&mut v), 0);
+            v.set_axes_shown(true);
+            // It goes on past both sides of the picture, also behind the eye.
+            let all = pink(&mut v);
+            assert!(all > 400, "{all}");
+            // A saved picture has the line, and the names if asked for.
+            let mut with = With::default();
+            let plain = v.picture([600, 400], true, with).unwrap();
+            with.axes = true;
+            let named = v.picture([600, 400], true, with).unwrap();
+            let pinks = plain.chunks_exact(3);
+            let pinks = pinks.filter(|c| c[0] > 180 && c[1] < 90 && c[2] > 110);
+            assert!(pinks.count() > 400);
+            let other = plain.chunks_exact(3).zip(named.chunks_exact(3));
+            let other = other.filter(|(a, b)| a != b).count();
+            assert!((50..5000).contains(&other), "{other}");
+            // Half of it cut away.
+            let mut planes = [None; MAX_PLANES];
+            planes[0] = Some(Plane {
+                normal: [1.0, 0.0, 0.0],
+                pos: middle[0] as f64,
+            });
+            v.set_planes(planes);
+            let half = pink(&mut v);
+            assert!(half > all / 5 && half < all * 4 / 5, "{half} of {all}");
+            v.set_planes([None; MAX_PLANES]);
+            // Behind the model it is faint, and none is left when the file has none.
+            v.set_axes(1, vec![line(b[2] - 0.5)]);
+            let below = pink(&mut v);
+            assert!(below < all * 9 / 10, "{below} of {all}");
+            v.show_layer(1, false);
+            assert!(v.shown_axes().next().is_none());
+            v.show_layer(1, true);
+            v.set_axes(1, Vec::new());
+            assert!(!v.has_axes() && pink(&mut v) == 0);
+        }
+    }
+
+    #[test]
+    fn a_file_with_nothing_but_lines_is_shown() {
+        let Some(mut v) = view([300, 200]) else {
+            println!("skipped: nothing to draw with");
+            return;
+        };
+        let empty = Geometry {
+            unit: 0.001,
+            origin: [1e9, 2e9, 0.0],
+            bounds: EMPTY,
+            ..Default::default()
+        };
+        v.add_layer(1, GpuScene::upload(&v.device, empty), Position::default());
+        let points = vec![Vec3::ZERO, Vec3::new(9000.0, 0.0, 0.0)];
+        let line = axes::Line {
+            road: false,
+            name: "A".into(),
+            points,
+        };
+        v.set_axes(1, vec![line]);
+        assert!(v.axes_shown());
+        assert_eq!(v.space().origin, [1e9, 2e9, 0.0]);
+        assert_eq!(v.bounds(), [0.0, 0.0, 0.0, 9000.0, 0.0, 0.0]);
+        assert_eq!(v.camera.target, Vec3::new(4500.0, 0.0, 0.0));
     }
 
     #[test]

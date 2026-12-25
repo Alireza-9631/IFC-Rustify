@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 
 mod assembly;
+mod axes;
 mod checks;
 mod clouds;
 mod cull;
@@ -88,6 +89,7 @@ fn save_setting(name: &str, on: bool) {
 
 const NO_TABLE: &str = "no-table";
 const LIGHT_BACKGROUND: &str = "light-background";
+const GRIDS: &str = "grids";
 const SIMPLE_SHADING: &str = "simple-shading";
 
 fn log(msg: &str) {
@@ -150,6 +152,7 @@ fn main() -> eframe::Result {
             app.viewer = cc.wgpu_render_state.as_ref().map(Viewer::new);
             if let Some(v) = &mut app.viewer {
                 v.set_light_background(setting(LIGHT_BACKGROUND));
+                v.set_axes_shown(setting(GRIDS));
                 v.set_quality(!setting(SIMPLE_SHADING));
             }
             app.waiting = start_files;
@@ -499,6 +502,8 @@ struct Doc {
     /// Where the 3D view shows the elements, and how often that changed.
     placed: regrow::Shown,
     places: u64,
+    /// Grid lines and road axes of the file.
+    axes: Option<Arc<ifc_core::axes::Axes>>,
 }
 
 impl Doc {
@@ -532,6 +537,9 @@ impl Doc {
             return;
         }
         self.state_sig = sig;
+        if let Some(origin) = v.layer(self.key).map(|l| l.scene.geometry.origin) {
+            v.set_axes(self.key, self.axis_lines(origin));
+        }
         let plan = self
             .plan
             .as_ref()
@@ -989,10 +997,20 @@ impl App {
             });
             let colors = std::mem::take(&mut g.product_colors);
             let mut sizes = std::mem::take(&mut g.quantities);
+            let axes = ifc_core::axes::read(&m);
+            if g.products_with_geometry == 0 {
+                // Nothing but lines: numbers stay small near the first one.
+                if let Some(a) = axes.list.first() {
+                    g.bounds = cull::EMPTY;
+                    g.origin = a.points[0].to_array();
+                }
+            }
             ifc_core::quantity::add_weights(&m, &mut sizes);
             let scene = GpuScene::upload(&device, g);
             tx.send(Msg::Scene(gen, Box::new(scene), colors, sizes))
                 .ok();
+            let done = move |app: &mut App| app.axes_ready(gen, axes);
+            tx.send(Msg::Do(Box::new(done))).ok();
             ctx.request_repaint();
         });
     }
@@ -3131,6 +3149,7 @@ impl App {
         self.picture = None;
         let size = v.picture_size(d.width);
         let with = viewer::With {
+            axes: v.axes_shown() && v.has_axes(),
             measures: d.measures && !v.measures.is_empty(),
             labels: d.labels && !v.labels.is_empty(),
             ink: false,

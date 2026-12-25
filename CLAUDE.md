@@ -78,6 +78,7 @@ cargo test --release -p ifc-app -- --ignored --nocapture how_fast
 
 - The newest features on the 2 GB model. The largest model tried with them had 300,000 elements.
 - Point clouds from a real scanner. The test scans were made from a small model.
+- Grids and road axes from a real program. The test file was made by hand.
 - Attached documents: opening one with a click.
 - Curved shapes (advanced B-reps, NURBS) from a real program. The test bodies were made by hand.
 - Calculated quantities, compared with an independent program. Dimensions in a DXF, in a CAD program.

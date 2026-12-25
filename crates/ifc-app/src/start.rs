@@ -151,6 +151,11 @@ const TASKS: &[(&str, &str)] = &[
          picture. Only elements that can be seen get one; zoom in for more.",
     ),
     (
+        "See the grid lines (A, B, 1, 2) or the axis of a road",
+        "View, then Grids and axes. The names stay in the picture when you zoom in, so you always \
+         know where you are. The button is grey if the file has none.",
+    ),
+    (
         "Change a name, tag or property",
         "Select one or more elements. On the right, type the new value and click Apply, or \
          double-click a property.",

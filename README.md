@@ -33,7 +33,7 @@ are files and undo, always in the same place, and everything else in four tabs:
 | Tab | What is there |
 | --- | --- |
 | **Home** | Select (Select box, Assemblies, By conditions…, More), Look closer (Zoom to fit, Section, Measure, Walk), Remember (Saved views, Notes) |
-| **View** | Labels, File colours, Fade others, Rooms; Best shading, Parallel, Light background; Table, Type objects, Light window |
+| **View** | Labels, File colours, Fade others, Rooms, Grids and axes; Best shading, Parallel, Light background; Table, Type objects, Light window |
 | **Check** | Check rules…, Clash check…, Compare versions…, Build sequence… |
 | **Export** | Excel tables; Picture…, Drawing…, 3D file…; Split into files…, Merge files…, Write quantities… |
 
@@ -177,6 +177,12 @@ are files and undo, always in the same place, and everything else in four tabs:
 - **Walk (W):** go through the model like a person. Click a floor or a step to stand on it, drag to look
   around, and walk with the arrow keys (or W, A, S, D; Shift is faster). Stairs and ramps are followed;
   switch **Stay on the floor** off to fly. Walls do not stop you. Esc ends it.
+- **Grids and axes** (in the View tab): the lines of the grids in the file (`IfcGrid`) and the axes of
+  roads and railways (`IfcAlignment`), with their names. A name stands at the end of its line, or where
+  the line leaves the picture, so it stays in sight when you zoom in. Lines behind something else are
+  faint. Sections cut them, and saved pictures, notes and saved views have them too. To hide or delete
+  one grid, choose it in the list on the left. The app remembers whether they are on; a file with
+  nothing but such lines shows them at once.
 - **Labels (L):** writes the name, tag, status or any other property on the elements, on one or two
   lines. Only elements that can be seen get a label, and labels never cover each other: zoom in for
   more. **Only selected** and **Once per assembly** keep it readable. They also go into a picture.
@@ -416,7 +422,9 @@ names of corners (tags) are not used.
 
 Not drawn yet:
 - Loose surfaces that are no part of a solid.
-- Lines and text: grids, annotations, road axes, structural analysis lines; and spatial zones.
+- Lines and text: annotations, structural analysis lines; and spatial zones. (Grids and road axes are
+  drawn with **View > Grids and axes**. A road that has only a table of its bends and slopes, and no
+  line, is not.)
 
 Rounded inner corners of rolled steel profiles are drawn sharp. `ifc-rustify-cli geom` lists the
 shape types in your file that aren't supported yet (not the lines, text and zones).
@@ -449,7 +457,8 @@ cargo test --release
 - [x] Advanced B-reps: faces on cylinders, spheres, tori, swept and NURBS surfaces, with NURBS edges
 - [x] Mirrored and tapered shapes, hollow pipes, places on a grid and along a road axis
 - [x] Swept profiles, changing sections (bridges, roads), crane rails, trapezium, offset curves
-- [ ] Loose surfaces; grids, axes, annotations and text in 3D
+- [x] Grid lines and road axes with their names in 3D
+- [ ] Loose surfaces, annotations and text in 3D
 - [x] Box select, find and filter by class, attributes and property values
 - [x] Bulk property editing, adding properties (own and standard ones)
 - [x] Transparency
