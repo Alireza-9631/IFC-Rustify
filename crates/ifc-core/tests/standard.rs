@@ -1,16 +1,15 @@
 //! Shapes and places of the IFC standard, one of each kind, with the size and volume they should
-//! have. The numbers in standard_shapes.csv follow from the definitions in the standard: guid, name,
+//! have. The numbers in the .csv files follow from the definitions in the standard: guid, name,
 //! lowest and highest corner, volume in m³ (empty: not compared).
 
 use ifc_core::{geometry, Model};
 use std::path::PathBuf;
 
-#[test]
-fn shapes_are_as_the_standard_says() {
+fn compare(file: &str, count: usize) {
     let data = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data");
-    let m = Model::open(&data.join("standard_shapes.ifc"), &|_, _| {}).unwrap();
+    let m = Model::open(&data.join(format!("{file}.ifc")), &|_, _| {}).unwrap();
     let g = geometry::build(&m, &|_| {});
-    let list = std::fs::read_to_string(data.join("standard_shapes.csv")).unwrap();
+    let list = std::fs::read_to_string(data.join(format!("{file}.csv"))).unwrap();
     let mut wrong = Vec::new();
     for line in list.lines() {
         let cols: Vec<&str> = line.split(';').collect();
@@ -35,5 +34,16 @@ fn shapes_are_as_the_standard_says() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert!(list.lines().count() >= 60);
+    assert!(list.lines().count() >= count);
+}
+
+#[test]
+fn shapes_are_as_the_standard_says() {
+    compare("standard_shapes", 80);
+}
+
+/// Crane rails were taken out of the standard after this version.
+#[test]
+fn shapes_of_ifc2x3() {
+    compare("standard_shapes_ifc2x3", 4);
 }

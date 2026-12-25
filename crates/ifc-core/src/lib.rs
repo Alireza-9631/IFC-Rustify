@@ -32,6 +32,7 @@ pub mod section;
 pub mod sheet;
 pub mod split;
 pub mod step;
+mod sweep;
 pub mod table;
 pub mod takeoff;
 pub mod templates;

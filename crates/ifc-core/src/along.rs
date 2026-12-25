@@ -15,7 +15,7 @@ const GRID: usize = 2_000;
 pub(crate) type Line = Vec<(f64, DVec3)>;
 
 /// A place from its x axis, more or less its z axis, and its origin.
-fn frame(x: DVec3, z: DVec3, at: DVec3) -> DMat4 {
+pub(crate) fn frame(x: DVec3, z: DVec3, at: DVec3) -> DMat4 {
     let x = x.normalize_or(DVec3::X);
     let z = z - x * z.dot(x);
     let z = z.try_normalize().unwrap_or(x.any_orthonormal_vector());
@@ -25,7 +25,7 @@ fn frame(x: DVec3, z: DVec3, at: DVec3) -> DMat4 {
 
 /// Where a line is at a distance from its start, and which way it goes there. Before its start and
 /// after its end it goes on straight. At a bend, the way before it counts.
-fn at(line: &Line, d: f64) -> Option<(DVec3, DVec3)> {
+pub(crate) fn at(line: &Line, d: f64) -> Option<(DVec3, DVec3)> {
     let last = line.len().checked_sub(1).filter(|&l| l > 0)?;
     let i = line.partition_point(|p| p.0 < d).clamp(1, last);
     let ((d0, a), (d1, b)) = (line[i - 1], line[i]);
@@ -61,7 +61,7 @@ fn height(line: &[DVec3], d: f64) -> f64 {
 }
 
 impl Ctx<'_> {
-    fn named(&self, idx: u32, name: &str) -> Option<u32> {
+    pub(crate) fn named(&self, idx: u32, name: &str) -> Option<u32> {
         self.attr(idx, name).and_then(|v| self.r(&v))
     }
 
@@ -79,7 +79,11 @@ impl Ctx<'_> {
         if let Some(p) = self.named(idx, "CartesianPosition") {
             return Some(self.axis2(p));
         }
-        let axes = self.named(idx, "RelativePlacement")?;
+        self.linear_axes(self.named(idx, "RelativePlacement")?, uns)
+    }
+
+    /// Axes at a distance along a line.
+    pub(crate) fn linear_axes(&self, axes: u32, uns: &mut Vec<u16>) -> Option<DMat4> {
         let point = self.named(axes, "Location")?;
         let basis = self.named(point, "BasisCurve")?;
         let line = self.line(basis, uns);
@@ -110,7 +114,7 @@ impl Ctx<'_> {
     }
 
     /// The points of a line in small steps. (Kept: many things are placed along the same one.)
-    fn line(&self, basis: u32, uns: &mut Vec<u16>) -> Arc<Line> {
+    pub(crate) fn line(&self, basis: u32, uns: &mut Vec<u16>) -> Arc<Line> {
         let mut lines = self.lines.lock().unwrap();
         let (line, unknown) = lines.entry(basis).or_insert_with(|| {
             let mut uns = Vec::new();
@@ -328,7 +332,29 @@ impl Ctx<'_> {
     }
 }
 
-/// A line next to another one: to its left.
+/// A line next to another one: to its left, seen from where `up` points to. One that ends where it
+/// starts still does so.
+pub(crate) fn offset(line: &[DVec3], by: f64, up: DVec3) -> Vec<DVec3> {
+    if line.len() < 2 {
+        return Vec::new();
+    }
+    let last = line.len() - 1;
+    let closed =
+        last > 2 && line[0].distance(line[last]) < 1e-9 * line[0].distance(line[1]).max(1.0);
+    let side = |i: usize| up.cross(line[i + 1] - line[i]).normalize_or_zero();
+    (0..=last)
+        .map(|i| {
+            let (a, b) = match closed && (i == 0 || i == last) {
+                true => (side(last - 1), side(0)),
+                false => (side(i.max(1) - 1), side(i.min(last - 1))),
+            };
+            let way = (a + b).normalize_or(a);
+            line[i] + way * (by / way.dot(a).max(0.25))
+        })
+        .collect()
+}
+
+/// The same on a flat plan.
 fn beside(line: &[DVec2], by: f64) -> Vec<DVec2> {
     if by == 0.0 {
         return line.to_vec();

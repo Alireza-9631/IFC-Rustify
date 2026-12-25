@@ -555,9 +555,9 @@ fn bounds_of(m: &MeshF) -> Option<(DVec3, DVec3)> {
 
 /// Working mesh in f64.
 #[derive(Default)]
-struct Mesh {
-    positions: Vec<DVec3>,
-    indices: Vec<u32>,
+pub(crate) struct Mesh {
+    pub(crate) positions: Vec<DVec3>,
+    pub(crate) indices: Vec<u32>,
 }
 
 impl Mesh {
@@ -575,14 +575,14 @@ impl Mesh {
         (lo, hi)
     }
 
-    fn append(&mut self, o: &Mesh) {
+    pub(crate) fn append(&mut self, o: &Mesh) {
         let base = self.base();
         self.positions.extend_from_slice(&o.positions);
         self.indices.extend(o.indices.iter().map(|i| i + base));
     }
 
     /// Flips every triangle when the signed volume is negative (inside out).
-    fn orient_outward(&mut self) {
+    pub(crate) fn orient_outward(&mut self) {
         let c = self.positions.first().copied().unwrap_or_default();
         let vol: f64 = self
             .indices
@@ -668,9 +668,9 @@ impl Mesh {
 
 /// A 2D polygon with holes.
 #[derive(Clone, Debug, Default)]
-struct Polygon {
-    outer: Vec<DVec2>,
-    holes: Vec<Vec<DVec2>>,
+pub(crate) struct Polygon {
+    pub(crate) outer: Vec<DVec2>,
+    pub(crate) holes: Vec<Vec<DVec2>>,
 }
 
 fn clean_ring(mut r: Vec<DVec2>) -> Vec<DVec2> {
@@ -1369,6 +1369,11 @@ impl<'a> Ctx<'a> {
                     pipe(&pts, r, hollow, self.segs(r), xf, mesh);
                 }
             }
+            "IFCFIXEDREFERENCESWEPTAREASOLID"
+            | "IFCDIRECTRIXDERIVEDREFERENCESWEPTAREASOLID"
+            | "IFCSURFACECURVESWEPTAREASOLID" => self.swept(idx, xf, mesh, uns),
+            "IFCSECTIONEDSOLIDHORIZONTAL" => self.sectioned(idx, xf, mesh, uns),
+            "IFCSECTIONEDSPINE" => self.spine(idx, xf, mesh, uns),
             "IFCBLOCK" => {
                 let pos = self
                     .a(idx, &p, "Position")
@@ -2141,6 +2146,19 @@ impl<'a> Ctx<'a> {
                 uns.push(self.m.recs[idx as usize].ty);
                 Vec::new()
             }),
+            "IFCOFFSETCURVE2D" | "IFCOFFSETCURVE3D" => {
+                let by = self.f(idx, &p, "Distance").unwrap_or(0.0);
+                let up = self.opt_dir(self.a(idx, &p, "RefDirection"));
+                let basis = self.a(idx, &p, "BasisCurve").and_then(|v| self.r(v));
+                let line = basis.map_or(Vec::new(), |c| self.chain(c, uns));
+                crate::along::offset(&line, by, up.unwrap_or(DVec3::Z))
+            }
+            // The rails without their tilt.
+            "IFCSEGMENTEDREFERENCECURVE" => {
+                uns.push(self.m.recs[idx as usize].ty);
+                let base = self.a(idx, &p, "BaseCurve").and_then(|v| self.r(v));
+                base.map_or(Vec::new(), |c| self.curve(c, uns, depth + 1))
+            }
             "IFCLINE" => Vec::new(),
             _ => {
                 uns.push(self.m.recs[idx as usize].ty);
@@ -2293,7 +2311,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// The line of a swept disk: all of its directrix, or the part from StartParam to EndParam.
-    fn swept_line(&self, idx: u32, directrix: u32, uns: &mut Vec<u16>) -> Vec<DVec3> {
+    pub(crate) fn swept_line(&self, idx: u32, directrix: u32, uns: &mut Vec<u16>) -> Vec<DVec3> {
         let number = |n: &str| self.attr(idx, n).and_then(|v| v.as_f64());
         let (start, end) = (number("StartParam"), number("EndParam"));
         // IFC2X3 asks for both: programs write 0 and 1 for all of it.
@@ -2302,7 +2320,19 @@ impl<'a> Ctx<'a> {
         if (start, end) == (None, None) || filler {
             return self.chain(directrix, uns);
         }
-        let Some(pieces) = self.pieces(directrix, uns, 0) else {
+        // Lengths along it, or its own parameter.
+        let long = |n: &str| match self.attr(idx, n) {
+            Some(Value::Typed(t, _)) => t == "IFCLENGTHMEASURE",
+            _ => false,
+        };
+        let pieces = if long("StartParam") || long("EndParam") {
+            let line = self.chain(directrix, uns);
+            let step = |w: &[DVec3]| (w[0].distance(w[1]), w.to_vec());
+            Some(line.windows(2).map(step).filter(|p| p.0 > 0.0).collect())
+        } else {
+            self.pieces(directrix, uns, 0)
+        };
+        let Some(pieces) = pieces else {
             if !old {
                 uns.push(self.m.recs[idx as usize].ty);
             }
@@ -2396,7 +2426,7 @@ impl<'a> Ctx<'a> {
 
     // ----- profiles --------------------------------------------------------------------------
 
-    fn profile(&self, idx: u32, uns: &mut Vec<u16>, depth: u32) -> Vec<Polygon> {
+    pub(crate) fn profile(&self, idx: u32, uns: &mut Vec<u16>, depth: u32) -> Vec<Polygon> {
         if depth > 8 {
             return Vec::new();
         }
@@ -2591,6 +2621,71 @@ impl<'a> Ctx<'a> {
                     holes: vec![],
                 }]
             }
+            "IFCTRAPEZIUMPROFILEDEF" => {
+                let (b, t, x) = (f("BottomXDim"), f("TopXDim"), f("TopXOffset"));
+                let h = f("YDim") / 2.0;
+                // The middle of the box around it is its origin.
+                let mid = (x.min(0.0) + b.max(x + t)) / 2.0;
+                let o = [(0.0, -h), (b, -h), (x + t, h), (x, h)];
+                vec![Polygon {
+                    outer: o.iter().map(|&(x, y)| DVec2::new(x - mid, y)).collect(),
+                    holes: vec![],
+                }]
+            }
+            // (IFC2X3. Rail F has a base as wide as its head.)
+            "IFCCRANERAILASHAPEPROFILEDEF" | "IFCCRANERAILFSHAPEPROFILEDEF" => {
+                let (h, head, web) = (
+                    f("OverallHeight") / 2.0,
+                    f("HeadWidth") / 2.0,
+                    f("WebThickness") / 2.0,
+                );
+                let base = self.f(idx, &p, "BaseWidth2").map_or(head, |b| b / 2.0);
+                let mut right = vec![
+                    (base, -h),
+                    (base, -h + f("BaseDepth1")),
+                    (web, -h + f("BaseDepth2")),
+                    (web, h - f("HeadDepth2")),
+                    (head, h - f("HeadDepth3")),
+                    (head, h),
+                ];
+                if let Some(b) = self.f(idx, &p, "BaseWidth4") {
+                    right.insert(2, (b / 2.0, -h + f("BaseDepth3")));
+                }
+                let left: Vec<_> = right.iter().rev().map(|&(x, y)| (-x, y)).collect();
+                right.extend(left);
+                vec![Polygon {
+                    outer: right.iter().map(|&(x, y)| DVec2::new(x, y)).collect(),
+                    holes: vec![],
+                }]
+            }
+            // As thick to both sides, with straight ends.
+            "IFCCENTERLINEPROFILEDEF" => {
+                let line = self.a(idx, &p, "Curve").and_then(|v| self.r(v));
+                let mut line = line.map_or(Vec::new(), |c| self.chain(c, uns));
+                line.dedup_by(|a, b| a.distance_squared(*b) < 1e-18);
+                let side = |by: f64| -> Vec<DVec2> {
+                    let l = crate::along::offset(&line, by, DVec3::Z);
+                    l.into_iter().map(|q| q.truncate()).collect()
+                };
+                let half = f("Thickness") / 2.0;
+                let (mut left, mut right) = (side(half), side(-half));
+                let closed =
+                    line.len() > 3 && line[0].distance_squared(line[line.len() - 1]) < 1e-18;
+                let holes = if closed {
+                    let size = |r: &[DVec2]| {
+                        let turn = r.windows(2).map(|w| w[0].perp_dot(w[1]));
+                        turn.sum::<f64>().abs()
+                    };
+                    if size(&right) > size(&left) {
+                        std::mem::swap(&mut left, &mut right);
+                    }
+                    vec![clean_ring(right)]
+                } else {
+                    left.extend(right.into_iter().rev());
+                    vec![]
+                };
+                vec![Polygon { outer: left, holes }]
+            }
             "IFCCSHAPEPROFILEDEF" => {
                 let (d, w, t, g) = (f("Depth"), f("Width"), f("WallThickness"), f("Girth"));
                 let (x, h) = (w / 2.0, d / 2.0);
@@ -2752,7 +2847,7 @@ fn arc3(a: DVec3, b: DVec3, c: DVec3, segs: impl Fn(f64) -> usize) -> Vec<DVec3>
         .collect()
 }
 
-fn triangulate(poly: &Polygon) -> Vec<usize> {
+pub(crate) fn triangulate(poly: &Polygon) -> Vec<usize> {
     let mut flat = Vec::with_capacity(
         (poly.outer.len() + poly.holes.iter().map(|h| h.len()).sum::<usize>()) * 2,
     );
@@ -2771,7 +2866,7 @@ fn triangulate(poly: &Polygon) -> Vec<usize> {
     earcutr::earcut(&flat, &holes, 2).unwrap_or_default()
 }
 
-fn rings(poly: &Polygon) -> Vec<&Vec<DVec2>> {
+pub(crate) fn rings(poly: &Polygon) -> Vec<&Vec<DVec2>> {
     std::iter::once(&poly.outer)
         .chain(poly.holes.iter())
         .collect()
@@ -2798,7 +2893,7 @@ fn wound(poly: &Polygon) -> Polygon {
 
 /// Two shapes with as many points in each ring, that belong to each other. None if they have not
 /// as many holes.
-fn matched(a: &Polygon, b: &Polygon) -> Option<(Polygon, Polygon)> {
+pub(crate) fn matched(a: &Polygon, b: &Polygon) -> Option<(Polygon, Polygon)> {
     if a.holes.len() != b.holes.len() {
         return None;
     }

@@ -409,12 +409,12 @@ with more than 20,000 triangles is shown uncut. Circles get more sides the large
 
 Mirrored and tapered shapes, hollow pipes, hollow spaces in B-reps and sloping flanges are drawn as
 they are. Elements can be placed on the axes of a grid (`IfcGridPlacement`) or along a line, such as
-the axis of a road with its transition curves and slopes (`IfcLinearPlacement`).
+the axis of a road with its transition curves and slopes (`IfcLinearPlacement`). Profiles can be swept
+along a curve, held by a direction or a surface, and sections can change along the axis of a bridge
+(`IfcSectionedSolidHorizontal`) or a spine. Between two sections, corners are matched in their order;
+names of corners (tags) are not used.
 
 Not drawn yet:
-- Solids: profiles swept along a curve (`IfcFixedReferenceSweptAreaSolid`,
-  `IfcSurfaceCurveSweptAreaSolid`) and changing sections (`IfcSectionedSolid`, `IfcSectionedSpine`).
-- Profiles: trapezium, centre line with thickness, crane rails, and outlines with an offset curve.
 - Loose surfaces that are no part of a solid.
 - Lines and text: grids, annotations, road axes, structural analysis lines; and spatial zones.
 
@@ -448,7 +448,8 @@ cargo test --release
 - [x] Boolean cuts: openings, differences, half-space clipping, intersections, unions
 - [x] Advanced B-reps: faces on cylinders, spheres, tori, swept and NURBS surfaces, with NURBS edges
 - [x] Mirrored and tapered shapes, hollow pipes, places on a grid and along a road axis
-- [ ] IfcSectionedSolid, swept profiles, loose surfaces, more curve types
+- [x] Swept profiles, changing sections (bridges, roads), crane rails, trapezium, offset curves
+- [ ] Loose surfaces; grids, axes, annotations and text in 3D
 - [x] Box select, find and filter by class, attributes and property values
 - [x] Bulk property editing, adding properties (own and standard ones)
 - [x] Transparency
