@@ -84,7 +84,8 @@ are files and undo, always in the same place, and everything else in four tabs:
 - **3D view:** the model in its colours from the file (styles of the shapes, or of their
   materials), else coloured by class. Drag to turn the view around the point you press, right-drag
   (or Shift+drag) to move it, scroll to zoom, click to select (Ctrl+click adds to the selection).
-  Click a side, an edge or a corner of the **view cube** to look from there, or drag it.
+  Click a side, an edge or a corner of the **view cube** to look from there, or drag it; what a click
+  chooses lights up, and the names on it can always be read.
   Transparent colours in the file (glass) are shown transparent. Only what can be seen is drawn. If
   a huge model still turns slowly, small elements are left out while the view moves, and come back
   when it rests. The **View** tab has:

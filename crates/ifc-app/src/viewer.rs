@@ -3,6 +3,7 @@
 
 use crate::axes;
 use crate::clouds::{self, Scan};
+use crate::cube;
 use crate::cull::{self, Draw, Eye, Groups, Pace, EMPTY, INLINE};
 use crate::drawn;
 use crate::post::{self, Post, COLOR_FORMAT, DEPTH_FORMAT, MSAA};
@@ -1502,6 +1503,8 @@ pub struct Viewer {
     /// The place of the view in the last frame, for a menu.
     pub area: Option<egui::Response>,
     light_background: bool,
+    /// Those on the view cube.
+    names: cube::Names,
     drag_from: Option<egui::Pos2>,
     /// Ctrl / Alt held when the box drag started.
     drag_mods: (bool, bool),
@@ -1718,6 +1721,7 @@ impl Viewer {
             ink: Vec::new(),
             lines: Vec::new(),
             light_background: false,
+            names: cube::Names::default(),
             drag_from: None,
             drag_mods: (false, false),
         }
@@ -2579,12 +2583,11 @@ impl Viewer {
     /// The cube in the corner that shows how the view is turned. Clicking a side, an edge or a
     /// corner looks at the model from there; dragging it turns the view.
     fn view_cube(&mut self, ui: &mut egui::Ui, view: egui::Rect) -> Vec<egui::Shape> {
-        const SIZE: f32 = 96.0;
+        const SIZE: f32 = cube::SIZE;
         if self.layers.is_empty() || view.width() < 3.0 * SIZE || view.height() < 2.0 * SIZE {
             return Vec::new();
         }
-        let corner = view.right_top() + egui::vec2(-SIZE - 10.0, 10.0);
-        let rect = egui::Rect::from_min_size(corner, egui::Vec2::splat(SIZE));
+        let rect = cube::place(view);
         let resp = ui.interact(
             rect,
             ui.scope_id().with("view cube"),
@@ -2598,57 +2601,17 @@ impl Viewer {
             self.dirty = true;
         }
         let ((right, up), fwd) = (self.camera.basis(), self.camera.forward());
-        let flat = |p: Vec3| {
-            rect.center() + egui::vec2(p.dot(right), -p.dot(up)) * (SIZE * 0.5 / 3f32.sqrt())
-        };
+        let turned = (right, up, fwd);
         let mouse = resp.hover_pos().filter(|_| !resp.dragged());
-        let mut shapes = Vec::new();
-        let mut chosen = None;
-        for (name, n, x) in [
-            ("TOP", Vec3::Z, Vec3::X),
-            ("BOTTOM", -Vec3::Z, Vec3::X),
-            ("FRONT", -Vec3::Y, Vec3::X),
-            ("BACK", Vec3::Y, -Vec3::X),
-            ("RIGHT", Vec3::X, Vec3::Y),
-            ("LEFT", -Vec3::X, -Vec3::Y),
-        ] {
-            let facing = -n.dot(fwd);
-            if facing < 0.02 {
-                continue;
-            }
-            let y = n.cross(x);
-            let quad = |a: [f32; 2], b: [f32; 2]| {
-                [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]]
-                    .map(|[i, j]| flat(n + x * i + y * j))
-                    .to_vec()
-            };
-            let grey = (120.0 + 115.0 * facing) as u8;
-            shapes.push(egui::Shape::convex_polygon(
-                quad([-1.0; 2], [1.0; 2]),
-                egui::Color32::from_rgb(grey, grey, grey.saturating_add(6)),
-                egui::Stroke::new(1.0, egui::Color32::from_gray(70)),
-            ));
-            // The middle, the edges and the corners of the side.
-            let bounds = [-1.0, -0.6, 0.6, 1.0];
-            for (i, j) in (0..9).map(|k| (k % 3, k / 3)) {
-                let part = quad([bounds[i], bounds[j]], [bounds[i + 1], bounds[j + 1]]);
-                if mouse.is_some_and(|m| within(&part, m)) {
-                    chosen = Some(n + x * (i as f32 - 1.0) + y * (j as f32 - 1.0));
-                    let blue = egui::Color32::from_rgb(90, 170, 255);
-                    shapes.push(egui::Shape::convex_polygon(part, blue, egui::Stroke::NONE));
-                }
-            }
-            if facing > 0.35 {
-                let font = egui::FontId::proportional(11.0);
-                let color = egui::Color32::from_gray(25);
-                let text = ui.painter().layout_no_wrap(name.into(), font, color);
-                let at = egui::Align2::CENTER_CENTER.anchor_size(flat(n), text.size());
-                shapes.push(egui::Shape::galley(at.min, text, color));
-            }
-        }
+        let chosen = mouse.and_then(|m| cube::under(rect, turned, m));
+        let light = self.light_background;
+        let shapes = cube::draw(ui.ctx(), &mut self.names, rect, turned, chosen, light);
         if let (Some(from), true) = (chosen, resp.clicked()) {
             self.look_from(from.as_dvec3().to_array());
             ui.ctx().request_repaint();
+        }
+        if chosen.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         resp.on_hover_text_at_pointer("Click a side, an edge or a corner to look from there");
         shapes
@@ -4205,15 +4168,6 @@ impl Viewer {
 }
 
 /// Is a point inside a convex shape?
-fn within(shape: &[egui::Pos2], p: egui::Pos2) -> bool {
-    let side = |k: usize| {
-        let (a, b) = (shape[k], shape[(k + 1) % shape.len()]);
-        (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
-    };
-    let first = side(0);
-    (0..shape.len()).all(|k| side(k) * first > 0.0)
-}
-
 /// Rounding room for coordinates of this size.
 fn slack(b: [f32; 6]) -> f64 {
     b.iter().fold(0f32, |a, x| a.max(x.abs())) as f64 * 1e-6
@@ -5229,6 +5183,7 @@ mod tests {
         v.add_layer(1, scene, Position::default());
         v.set_state(1, &vec![0x8090a0; count]);
         let ctx = egui::Context::default();
+        crate::look::set_up(&ctx);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 500.0));
         let mut frame = |time: f64, events: Vec<egui::Event>| {
             let input = egui::RawInput {
@@ -5267,5 +5222,69 @@ mod tests {
         println!("{before:?} {rest:?}");
         assert!(!rest.0 && rest.1 > last.1);
         frame(0.8, vec![press(false, 505.0)]);
+    }
+
+    /// Clicks on a side and an edge of the view cube, and drags it.
+    #[test]
+    fn the_view_cube_turns_the_view() {
+        let Some(mut v) = view([900, 500]) else {
+            return;
+        };
+        let g = rooms(1);
+        let count = g.product_bounds.len();
+        let scene = GpuScene::upload(&v.device, g);
+        v.add_layer(1, scene, Position::default());
+        v.set_state(1, &vec![0x8090a0; count]);
+        let ctx = egui::Context::default();
+        crate::look::set_up(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 500.0));
+        let mut time = 0.0;
+        let mut frame = |v: &mut Viewer, events: Vec<egui::Event>| {
+            time += 0.05;
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| {
+                v.ui(ui);
+            });
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(&mut v, vec![]);
+        // Where the view goes, and where on the cube that is.
+        for (from, on) in [
+            (-Vec3::Y, -Vec3::Y),
+            (Vec3::Z, Vec3::new(0.0, -0.2, 1.0)),
+            (Vec3::new(1.0, -1.0, 0.0), Vec3::new(0.85, -1.0, 0.0)),
+        ] {
+            (v.camera.yaw, v.camera.pitch) = (-1.0, 0.6);
+            let ((right, up), fwd) = (v.camera.basis(), v.camera.forward());
+            let area = v.area.as_ref().unwrap().rect;
+            let at = cube::flat(cube::place(area), (right, up, fwd), on);
+            frame(&mut v, vec![egui::Event::PointerMoved(at)]);
+            frame(&mut v, vec![button(at, true)]);
+            frame(&mut v, vec![button(at, false)]);
+            for _ in 0..100 {
+                frame(&mut v, vec![]);
+            }
+            let to = -v.camera.forward();
+            assert!(to.dot(from.normalize()) > 0.999, "{to} is not {from}");
+        }
+        let (at, before) = (cube::place(screen).center(), v.camera);
+        frame(&mut v, vec![egui::Event::PointerMoved(at)]);
+        frame(&mut v, vec![button(at, true)]);
+        for k in 1..5 {
+            let to = at + egui::vec2(12.0 * k as f32, 0.0);
+            frame(&mut v, vec![egui::Event::PointerMoved(to)]);
+        }
+        frame(&mut v, vec![button(at, false)]);
+        assert!((v.camera.yaw - before.yaw).abs() > 0.1);
     }
 }

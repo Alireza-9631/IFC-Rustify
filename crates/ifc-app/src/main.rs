@@ -16,6 +16,7 @@ mod assembly;
 mod axes;
 mod checks;
 mod clouds;
+mod cube;
 mod cull;
 mod cuts;
 mod documents;
