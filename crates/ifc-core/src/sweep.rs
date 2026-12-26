@@ -33,6 +33,25 @@ fn mitred(place: DMat4, before: DVec3, after: DVec3) -> DMat4 {
     DMat4::from_cols(x, y, z, place.w_axis)
 }
 
+/// The strips between chains of points that follow each other. They have as many points each.
+fn strips(stations: &[Station], xf: &DMat4, mesh: &mut Mesh) {
+    let n = stations.first().map_or(0, |s| s.1.outer.len()) as u32;
+    let base = mesh.positions.len() as u32;
+    for (place, line) in stations {
+        let to = *xf * *place;
+        let points = line.outer.iter();
+        let points = points.map(|q| to.transform_point3(q.extend(0.0)));
+        mesh.positions.extend(points);
+    }
+    for s in 1..stations.len() as u32 {
+        for i in 1..n {
+            let c = base + s * n + i;
+            mesh.indices
+                .extend([c - n - 1, c - n, c, c - n - 1, c, c - 1]);
+        }
+    }
+}
+
 /// The surface around profiles that follow each other. They have as many points each.
 fn skin(stations: &[Station], closed: bool, xf: &DMat4, mesh: &mut Mesh) {
     let mut own = Mesh::default();
@@ -277,11 +296,81 @@ impl Ctx<'_> {
         }
     }
 
+    /// The points of an open profile, such as the top of a road.
+    fn open_profile(&self, idx: u32, uns: &mut Vec<u16>) -> Option<Vec<DVec2>> {
+        if self.tn(idx) == "IFCARBITRARYOPENPROFILEDEF" {
+            let c = self.chain(self.named(idx, "Curve")?, uns);
+            return Some(c.iter().map(|p| p.truncate()).collect());
+        }
+        if self.tn(idx) != "IFCOPENCROSSPROFILEDEF" {
+            return None;
+        }
+        let list = |n: &str| Self::numbers(self.attr(idx, n).as_ref());
+        let flat = self.attr(idx, "HorizontalWidths") != Some(Value::Enum("F".into()));
+        let start = self.named(idx, "OffsetPoint").and_then(|p| self.point(p));
+        let mut at = start.unwrap_or_default().truncate();
+        let mut out = vec![at];
+        for (w, slope) in list("Widths").into_iter().zip(list("Slopes")) {
+            let way = DVec2::from_angle(slope * self.angle_scale);
+            at += way * if flat { w / way.x } else { w };
+            out.push(at);
+        }
+        Some(out)
+    }
+
+    /// The top of a road or another surface, with sections at distances along its axis. (Always
+    /// `true`: what is not known is reported.)
+    pub(crate) fn sectioned_surface(
+        &self,
+        idx: u32,
+        xf: &DMat4,
+        mesh: &mut Mesh,
+        uns: &mut Vec<u16>,
+    ) -> bool {
+        let list = self.refs(self.attr(idx, "CrossSections").as_ref());
+        let lines = list.into_iter().map(|p| self.open_profile(p, uns));
+        let lines: Option<Vec<Vec<DVec2>>> = lines.collect();
+        let good = |l: &Vec<Vec<DVec2>>| {
+            l.len() > 1 && l[0].len() > 1 && l.iter().all(|x| x.len() == l[0].len())
+        };
+        let places = self.section_places(idx, uns);
+        let (Some(lines), Some((places, ways))) = (lines.filter(good), places) else {
+            self.unknown(idx, uns);
+            return true;
+        };
+        if lines.len() != places.len() {
+            self.unknown(idx, uns);
+            return true;
+        }
+        let station = |i: usize| {
+            let line = Polygon {
+                outer: lines[i].clone(),
+                holes: Vec::new(),
+            };
+            (places[i], line)
+        };
+        for (i, way) in ways.iter().enumerate() {
+            strips(&between(way, &station(i), &station(i + 1)), xf, mesh);
+        }
+        true
+    }
+
     /// A solid along the axis of a road or a bridge, with sections at distances along it.
     pub(crate) fn sectioned(&self, idx: u32, xf: &DMat4, mesh: &mut Mesh, uns: &mut Vec<u16>) {
-        let Some(directrix) = self.named(idx, "Directrix") else {
-            return;
-        };
+        match self.section_places(idx, uns) {
+            Some((places, ways)) => self.lofted(idx, &places, &ways, xf, mesh, uns),
+            None => self.unknown(idx, uns),
+        }
+    }
+
+    /// Where sections are, and the places along the line from each to the next.
+    #[allow(clippy::type_complexity)]
+    fn section_places(
+        &self,
+        idx: u32,
+        uns: &mut Vec<u16>,
+    ) -> Option<(Vec<DMat4>, Vec<Vec<(f64, DMat4)>>)> {
+        let directrix = self.named(idx, "Directrix")?;
         let line = self.line(directrix, uns);
         let mut places = Vec::new();
         let mut far = Vec::new();
@@ -289,12 +378,8 @@ impl Ctx<'_> {
             let point = self.named(axes, "Location");
             let d = point.and_then(|p| self.attr(p, "DistanceAlong"));
             let place = self.linear_axes(axes, uns);
-            let (Some(d), Some(place)) = (d.and_then(|v| v.as_f64()), place) else {
-                return self.unknown(idx, uns);
-            };
-            let Some((_, way)) = at(&line, d) else {
-                return self.unknown(idx, uns);
-            };
+            let (d, place) = (d.and_then(|v| v.as_f64())?, place?);
+            let (_, way) = at(&line, d)?;
             let [x, y, z] = [place.x_axis, place.y_axis, place.z_axis];
             // The profile has its x axis to the left and its y axis up. Some files say with
             // RefDirection which way the line goes, others where the x axis of the profile is.
@@ -318,10 +403,8 @@ impl Ctx<'_> {
                     .collect()
             })
             .collect();
-        if far.windows(2).any(|d| d[1] <= d[0]) {
-            return self.unknown(idx, uns);
-        }
-        self.lofted(idx, &places, &ways, xf, mesh, uns);
+        let forwards = far.windows(2).all(|d| d[1] > d[0]);
+        forwards.then_some((places, ways))
     }
 
     /// Sections with places of their own, joined along a line that has a piece for each step.

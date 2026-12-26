@@ -4,6 +4,7 @@
 use crate::axes;
 use crate::clouds::{self, Scan};
 use crate::cull::{self, Draw, Eye, Groups, Pace, EMPTY, INLINE};
+use crate::drawn;
 use crate::post::{self, Post, COLOR_FORMAT, DEPTH_FORMAT, MSAA};
 use crate::smooth::smooth;
 use eframe::egui;
@@ -818,6 +819,8 @@ pub struct Layer {
     base: u32,
     globals: wgpu::Buffer,
     state_buf: Option<wgpu::Buffer>,
+    /// Changes when that is another one.
+    state_version: u64,
     bind_group: Option<wgpu::BindGroup>,
     /// Some element is transparent.
     any_clear: bool,
@@ -830,6 +833,8 @@ pub struct Layer {
     slots: [Slot; MAX_PLANES],
     /// Grid lines and road axes.
     axes: Option<axes::Lines>,
+    /// Lines, areas and texts of annotations.
+    drawn: Option<drawn::Drawing>,
 }
 
 impl Layer {
@@ -1485,6 +1490,8 @@ pub struct Viewer {
     scan_pipe: clouds::Pipe,
     axes_pipe: axes::Pipe,
     show_axes: bool,
+    drawn_pipe: drawn::Pipe,
+    show_drawn: bool,
     /// How much of the point clouds is drawn while the view moves.
     share: f32,
     /// The mouse draws, and does not turn the view.
@@ -1652,6 +1659,7 @@ impl Viewer {
         let (cut_tx, cut_rx) = mpsc::channel();
         let scan_pipe = clouds::Pipe::new(&device, COLOR_FORMAT, DEPTH_FORMAT, MSAA);
         let axes_pipe = axes::Pipe::new(&device, COLOR_FORMAT, DEPTH_FORMAT, MSAA);
+        let drawn_pipe = drawn::Pipe::new(&device, COLOR_FORMAT, DEPTH_FORMAT, MSAA);
         Viewer {
             measures: Vec::new(),
             measure_from: None,
@@ -1703,6 +1711,8 @@ impl Viewer {
             scan_pipe,
             axes_pipe,
             show_axes: false,
+            drawn_pipe,
+            show_drawn: false,
             share: 1.0,
             frozen: false,
             ink: Vec::new(),
@@ -1742,6 +1752,7 @@ impl Viewer {
             base: 0,
             globals,
             state_buf: None,
+            state_version: 0,
             bind_group: None,
             any_clear: false,
             kinds: Default::default(),
@@ -1749,6 +1760,7 @@ impl Viewer {
             hidden: Vec::new(),
             slots: Default::default(),
             axes: None,
+            drawn: None,
         });
         self.place_layers();
         if first {
@@ -1831,9 +1843,11 @@ impl Viewer {
         if all[0].is_finite() {
             return all;
         }
-        // A file with nothing but lines.
+        // A file with nothing but lines and texts.
         let lines = self.shown_axes().map(|(l, a)| l.placed(a.bounds()));
-        lines.fold(all, join)
+        let drawn = self.shown_drawn();
+        let drawn = drawn.map(|(l, d)| l.placed(d.shapes.bounds()));
+        lines.chain(drawn).fold(all, join)
     }
 
     /// The lines that are drawn, with their files.
@@ -1865,19 +1879,87 @@ impl Viewer {
         if old == list {
             return;
         }
+        let first = l.axes.is_none();
         let some = !list.is_empty();
         l.axes = some.then(|| axes::Lines::new(&self.device, &self.axes_pipe, list));
         self.dirty = true;
-        if some && self.space.is_none() {
-            // There is nothing else to see.
+        if some && first && self.only_lines(key) {
+            self.show_axes = true;
+            self.fit(self.bounds());
+        }
+    }
+
+    /// Is there nothing else to see than the lines and texts of this file? Then it says where the
+    /// others go.
+    fn only_lines(&mut self, key: u64) -> bool {
+        if let (None, Some(l)) = (self.space, self.layer(key)) {
             let g = &l.scene.geometry;
             self.space = Some(Space {
                 unit: g.unit,
                 origin: g.origin,
             });
-            self.show_axes = true;
             self.place_layers();
+            return true;
+        }
+        // (The lines of the same file may have come before its texts.)
+        self.scans.is_empty() && self.layers.len() == 1 && !self.model_bounds()[0].is_finite()
+    }
+
+    /// The annotations that are drawn, with their files.
+    fn shown_drawn(&self) -> impl Iterator<Item = (&Layer, &drawn::Drawing)> {
+        let shown = self.layers.iter().filter(|l| l.visible && self.show_drawn);
+        shown.filter_map(|l| Some((l, l.drawn.as_ref()?)))
+    }
+
+    /// Does any file have annotations?
+    pub fn has_drawn(&self) -> bool {
+        self.layers.iter().any(|l| l.drawn.is_some())
+    }
+
+    pub fn drawn_shown(&self) -> bool {
+        self.show_drawn
+    }
+
+    pub fn set_drawn_shown(&mut self, on: bool) {
+        self.dirty |= self.show_drawn != on;
+        self.show_drawn = on;
+    }
+
+    /// The annotations of a file.
+    pub fn set_drawn(&mut self, key: u64, shapes: drawn::Shapes) {
+        let Some(l) = self.layers.iter_mut().find(|l| l.key == key) else {
+            return;
+        };
+        let first = l.drawn.is_none();
+        let some = !shapes.is_empty();
+        l.drawn = some.then(|| drawn::Drawing::new(&self.device, shapes));
+        self.dirty = true;
+        if some && first && self.only_lines(key) {
+            self.show_drawn = true;
             self.fit(self.bounds());
+        }
+    }
+
+    /// Gets lines, texts and their names ready for a picture of this size.
+    fn prepare_lines(&self, view: Mat4, size: [u32; 2], scale: f32, wide: f32) {
+        let c = &self.camera;
+        // A thousandth of the distance.
+        let (near, shift) = match c.parallel {
+            true => (0.0, 1e-3 * c.dist / (c.range().1 - c.range().0)),
+            false => (c.near(), 1e-3),
+        };
+        let eye = |l: &Layer, scale: f32| axes::Eye {
+            view: view * l.place.as_mat4(),
+            size,
+            scale,
+            near,
+            shift,
+        };
+        for (l, a) in self.shown_axes() {
+            a.prepare(&self.queue, &eye(l, scale), l.cuts());
+        }
+        for (l, d) in self.shown_drawn() {
+            d.prepare(&self.queue, &eye(l, scale * wide), l.cuts(), l.base);
         }
     }
 
@@ -1964,7 +2046,11 @@ impl Viewer {
     pub fn bounds_of(&self, key: u64, product: u32) -> Option<[f32; 6]> {
         let l = self.layer(key)?;
         let b = *l.scene.product_bounds.get(product as usize)?;
-        (!b[0].is_nan()).then(|| l.placed(b))
+        if b[0].is_nan() {
+            let drawn = l.drawn.as_ref().filter(|_| self.show_drawn)?;
+            return Some(l.placed(drawn.shapes.bounds_of(product)?));
+        }
+        Some(l.placed(b))
     }
 
     /// How far to move a file (metres) to put the middle of its base on that of the others.
@@ -3205,7 +3291,14 @@ impl Viewer {
                     },
                 ],
             }));
+            if let Some(d) = &mut l.drawn {
+                d.set_states(&self.device, &self.drawn_pipe, &buf, self.states);
+            }
             l.state_buf = Some(buf);
+            l.state_version = self.states;
+        }
+        if let (Some(d), Some(b)) = (&mut l.drawn, &l.state_buf) {
+            d.set_states(&self.device, &self.drawn_pipe, b, l.state_version);
         }
         if !bytes.is_empty() {
             self.queue
@@ -3482,22 +3575,7 @@ impl Viewer {
         for s in scans() {
             s.prepare(&self.queue, view, t.size, scale, &self.planes);
         }
-        let c = &self.camera;
-        // A thousandth of the distance.
-        let (near, shift) = match c.parallel {
-            true => (0.0, 1e-3 * c.dist / (c.range().1 - c.range().0)),
-            false => (c.near(), 1e-3),
-        };
-        for (l, a) in self.shown_axes() {
-            let eye = axes::Eye {
-                view: view * l.place.as_mat4(),
-                size: t.size,
-                scale,
-                near,
-                shift,
-            };
-            a.prepare(&self.queue, &eye, l.cuts());
-        }
+        self.prepare_lines(view, t.size, scale, 1.0);
         let mut enc = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -3547,6 +3625,9 @@ impl Viewer {
             }
             self.draw_all(&mut pass, &self.clear_depth, &eyes, cull::CLEAR);
             self.draw_all(&mut pass, &self.clear_color, &eyes, cull::CLEAR);
+            for (_, d) in self.shown_drawn() {
+                d.draw(&mut pass, &self.drawn_pipe, false);
+            }
             for (_, a) in self.shown_axes() {
                 a.draw(&mut pass, &self.axes_pipe);
             }
@@ -3740,6 +3821,16 @@ impl Viewer {
 
     /// Renders element ids and returns the product under pixel (x, y).
     fn pick(&self, x: u32, y: u32) -> Option<Elem> {
+        let id = self
+            .pick_pixels(x, y, x + 1, y + 1)?
+            .first()?
+            .checked_sub(1)?;
+        let (layer, product) = self.element(id)?;
+        Some((self.layers[layer].key, product))
+    }
+
+    /// The same for a click: also annotations count.
+    fn pick_drawn(&self, x: u32, y: u32) -> Option<Elem> {
         self.pick_region(x, y, x + 1, y + 1)?.into_iter().next()
     }
 
@@ -3755,10 +3846,10 @@ impl Viewer {
     }
 
     /// Renders element ids and returns the distinct products visible in pixels
-    /// x0..x1, y0..y1.
+    /// x0..x1, y0..y1. Annotations count too.
     fn pick_region(&self, x0: u32, y0: u32, x1: u32, y1: u32) -> Option<Vec<Elem>> {
         let mut seen = std::collections::HashSet::new();
-        for v in self.pick_pixels(x0, y0, x1, y1)? {
+        for v in self.pick_all(x0, y0, x1, y1, true)? {
             if v != 0 {
                 seen.insert(v - 1);
             }
@@ -3772,6 +3863,11 @@ impl Viewer {
 
     /// The same per pixel, row by row: 0 for the background, else product + 1.
     fn pick_pixels(&self, x0: u32, y0: u32, x1: u32, y1: u32) -> Option<Vec<u32>> {
+        self.pick_all(x0, y0, x1, y1, false)
+    }
+
+    /// `drawn`: annotations too.
+    fn pick_all(&self, x0: u32, y0: u32, x1: u32, y1: u32, drawn: bool) -> Option<Vec<u32>> {
         let [w, h] = self.size()?;
         let (x0, y0) = (x0.min(w), y0.min(h));
         let (x1, y1) = (x1.min(w), y1.min(h));
@@ -3833,6 +3929,13 @@ impl Viewer {
                 multiview_mask: None,
             });
             self.draw_all(&mut pass, &self.ids, &eyes, cull::SOLID | cull::CLEAR);
+            if drawn {
+                // Thin lines are easier to hit when they are wide.
+                self.prepare_lines(view, [rw, rh], self.points, 4.0);
+                for (_, d) in self.shown_drawn() {
+                    d.draw(&mut pass, &self.drawn_pipe, true);
+                }
+            }
         }
         self.queue.submit([enc.finish()]);
         let bytes = self.read(&ids, [0, 0], [rw, rh])?;
@@ -3990,7 +4093,7 @@ impl Viewer {
                 let y = ((pos.y - rect.min.y) * ppp) as u32;
                 let add = ui.input(|i| i.modifiers.command);
                 event = Some(ViewEvent::Picked {
-                    product: self.pick(x, y),
+                    product: self.pick_drawn(x, y),
                     add,
                     at: [
                         (pos.x - rect.min.x) / rect.width() * 2.0 - 1.0,
@@ -4004,7 +4107,7 @@ impl Viewer {
             if let Some(pos) = resp.interact_pointer_pos() {
                 let x = ((pos.x - rect.min.x) * ppp) as u32;
                 let y = ((pos.y - rect.min.y) * ppp) as u32;
-                let product = self.pick(x, y);
+                let product = self.pick_drawn(x, y);
                 event = Some(ViewEvent::Menu { product });
             }
         }
@@ -4586,6 +4689,152 @@ mod tests {
             v.show_layer(1, true);
             v.set_axes(1, Vec::new());
             assert!(!v.has_axes() && pink(&mut v) == 0);
+        }
+    }
+
+    #[test]
+    fn an_area_on_a_floor_has_one_colour() {
+        let size = [700, 420];
+        let Some(mut v) = view(size) else {
+            println!("skipped: nothing to draw with");
+            return;
+        };
+        let data = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../ifc-core/tests/data/annotations.ifc"
+        );
+        let m = ifc_core::Model::open(data.as_ref(), &|_, _| {}).unwrap();
+        let all = ifc_core::annotation::read(&m);
+        let scene = GpuScene::upload(&v.device, ifc_core::geometry::build(&m, &|_| {}));
+        let origin = DVec3::from(scene.geometry.origin);
+        let mut state = vec![0x808080; scene.product_bounds.len()];
+        // Only the zone.
+        for d in all.list.iter().filter(|d| d.areas.is_empty()) {
+            state[d.product as usize] |= HIDDEN;
+        }
+        v.add_layer(1, scene, Position::default());
+        let places: Vec<_> = all.list.iter().map(|d| d.product).collect();
+        let places: Vec<_> = places
+            .into_iter()
+            .map(|p| (p, p, glam::DAffine3::IDENTITY))
+            .collect();
+        v.set_drawn(1, drawn::Shapes::new(&all, &places, origin));
+        v.set_state(1, &state);
+        v.set_quality(false);
+        for parallel in [false, true] {
+            v.set_parallel(parallel);
+            (v.camera.yaw, v.camera.pitch) = (-1.0, 0.35);
+            let mut see = |on: bool| {
+                v.set_drawn_shown(on);
+                v.render(false);
+                let f = &v.target.as_ref().unwrap().0;
+                v.read(&f.result, [0, 0], size).unwrap()
+            };
+            let (plain, green) = (see(false), see(true));
+            // The same share of the floor can be seen through all of it.
+            let both = plain.chunks_exact(4).zip(green.chunks_exact(4));
+            let shares: Vec<f32> = both
+                .filter(|(a, b)| a != b)
+                .map(|(a, b)| b[0] as f32 / a[0] as f32)
+                .collect();
+            let good = shares.iter().filter(|s| (**s - 0.49).abs() < 0.04).count();
+            assert!(shares.len() > 1000, "{}", shares.len());
+            // (All but the rim.)
+            let n = shares.len();
+            assert!(good * 10 > n * 8, "{parallel}: {good} of {n}");
+        }
+    }
+
+    #[test]
+    fn annotations_are_drawn_cut_and_found() {
+        use ifc_core::annotation::{Annotations, Drawn, Text};
+        let size = [300, 200];
+        let Some(mut v) = view(size) else {
+            println!("skipped: nothing to draw with");
+            return;
+        };
+        let scene = GpuScene::upload(&v.device, rooms(2));
+        let origin = DVec3::from(scene.geometry.origin);
+        let mut state = vec![0x808080; scene.product_bounds.len()];
+        v.add_layer(1, scene, Position::default());
+        let b = v.bounds().map(|x| x as f64);
+        let middle = DVec3::new((b[0] + b[3]) / 2.0, (b[1] + b[4]) / 2.0, 0.0);
+        let wide = (b[3] - b[0]) / 2.0;
+        // A text in the middle and a line to the right of it, above the model or below it.
+        let shapes = |z: f64| {
+            let at = |x: f64| origin + middle + DVec3::new(x, 0.0, z);
+            let size = DMat4::from_scale(DVec3::splat(wide * 0.4));
+            let d = Drawn {
+                product: 3,
+                lines: vec![(Some(0x0000ff), vec![at(wide * 0.6), at(wide * 0.9)])],
+                areas: Vec::new(),
+                texts: vec![Text {
+                    text: "OXO".into(),
+                    color: Some(0x0000ff),
+                    place: DMat4::from_translation(at(0.0)) * size,
+                    across: 0.5,
+                    up: Some(0.5),
+                }],
+            };
+            let all = Annotations {
+                list: vec![d],
+                missing: 0,
+            };
+            drawn::Shapes::new(&all, &[(3, 3, glam::DAffine3::IDENTITY)], origin)
+        };
+        let count = |v: &mut Viewer, is: fn(&[u8]) -> bool| {
+            v.render(false);
+            let f = &v.target.as_ref().unwrap().0;
+            let all = v.read(&f.result, [0, 0], size).unwrap();
+            all.chunks_exact(4).filter(|c| is(c)).count()
+        };
+        let red = |c: &[u8]| c[0] > 180 && c[1] < 60 && c[2] < 60;
+        v.camera.dist /= 3.0;
+        let orange = |c: &[u8]| c[0] > 200 && (90..200).contains(&c[1]) && c[2] < 60;
+        for parallel in [false, true] {
+            v.set_state(1, &state);
+            v.set_parallel(parallel);
+            v.camera.target = (middle + DVec3::Z * (b[5] + 0.3)).as_vec3();
+            (v.camera.yaw, v.camera.pitch) = (-FRAC_PI_2, 1.5);
+            v.set_drawn(1, shapes(b[5] + 0.3));
+            v.set_state(1, &state);
+            assert!(v.has_drawn());
+            v.set_drawn_shown(false);
+            assert_eq!(count(&mut v, red), 0);
+            assert!(v.pick_drawn(150, 100) != Some((1, 3)));
+            v.set_drawn_shown(true);
+            let all = count(&mut v, red);
+            assert!(all > 150, "{all}");
+            // A click between the letters finds the text, but not for measuring.
+            assert_eq!(v.pick_drawn(150, 100), Some((1, 3)));
+            assert!(v.pick(150, 100) != Some((1, 3)));
+            assert!(v.bounds_of(1, 0).is_some());
+            // Selected and hidden, like an element.
+            state[3] |= SELECTED;
+            v.set_state(1, &state);
+            assert_eq!(count(&mut v, red), 0);
+            assert!(count(&mut v, orange) > 150);
+            state[3] = 0x808080 | HIDDEN;
+            v.set_state(1, &state);
+            assert_eq!(count(&mut v, red) + count(&mut v, orange), 0);
+            assert!(v.pick_drawn(150, 100) != Some((1, 3)));
+            state[3] = 0x808080;
+            v.set_state(1, &state);
+            // Half of it cut away.
+            let mut planes = [None; MAX_PLANES];
+            planes[0] = Some(Plane {
+                normal: [1.0, 0.0, 0.0],
+                pos: middle.x,
+            });
+            v.set_planes(planes);
+            let half = count(&mut v, red);
+            assert!(half > all / 5 && half < all * 4 / 5, "{half} of {all}");
+            v.set_planes([None; MAX_PLANES]);
+            // Behind the model it can't be seen.
+            v.set_drawn(1, shapes(b[2] - 0.3));
+            v.set_state(1, &state);
+            let below = count(&mut v, red);
+            assert!(below < all / 2, "{below} of {all}");
         }
     }
 

@@ -421,6 +421,94 @@ fn across(axis: DVec3) -> (DVec3, DVec3) {
 }
 
 impl Surface {
+    /// The place with these parameters, outside.
+    pub fn point(&self, t: DVec2) -> DVec3 {
+        self.place.transform_point3(self.at(t))
+    }
+
+    /// How many points the chain has that was moved or turned.
+    pub fn chain_len(&self) -> Option<usize> {
+        match &self.kind {
+            Kind::Extrusion(p, _) | Kind::Revolution(p, ..) => Some(p.len()),
+            _ => None,
+        }
+    }
+
+    /// The parameters at the ends of the whole surface; `depth`: how far an extrusion goes. None: it
+    /// has no end.
+    pub fn range(&self, depth: f64) -> Option<[DVec2; 2]> {
+        let to = |x: f64, y: f64| [DVec2::ZERO, DVec2::new(x, y)];
+        Some(match &self.kind {
+            Kind::Cylinder(_) => return None,
+            Kind::Sphere(_) => [DVec2::new(0.0, -FRAC_PI_2), DVec2::new(TAU, FRAC_PI_2)],
+            Kind::Torus(..) => to(TAU, TAU),
+            Kind::Extrusion(p, _) => to(p.len() as f64 - 1.0, depth),
+            Kind::Revolution(p, ..) => to(TAU, p.len() as f64 - 1.0),
+            Kind::Spline(s) => {
+                let (u, v) = (s.u.range(), s.v.range());
+                [DVec2::new(u[0], v[0]), DVec2::new(u[1], v[1])]
+            }
+        })
+    }
+
+    /// The steps from `lo` to `hi`, both included.
+    fn between(&self, lo: DVec2, hi: DVec2, tol: f64) -> [Vec<f64>; 2] {
+        let scale = self.place.x_axis.truncate().length().max(1e-300);
+        let steps = self.steps(tol / scale, lo, hi);
+        let periods = self.periods();
+        [0, 1].map(|k| {
+            let (a, b) = (lo[k], hi[k]);
+            let turns = match periods[k] {
+                Some(p) => (a / p).floor() as i64..=(b / p).ceil() as i64,
+                None => 0..=0,
+            };
+            let period = periods[k].unwrap_or(0.0);
+            let near = (b - a) * 1e-6;
+            let all = turns.flat_map(|n| steps[k].iter().map(move |s| s + period * n as f64));
+            let mut list: Vec<f64> = all.filter(|x| *x > a + near && *x < b - near).collect();
+            list.extend([a, b]);
+            list.sort_by(f64::total_cmp);
+            list.dedup_by(|x, y| (*x - *y).abs() < near);
+            list
+        })
+    }
+
+    /// The points around a piece of the surface.
+    pub fn rim(&self, lo: DVec2, hi: DVec2, tol: f64) -> Vec<DVec3> {
+        let [us, vs] = self.between(lo, hi, tol);
+        let mut out: Vec<DVec2> = us.iter().map(|&u| DVec2::new(u, lo.y)).collect();
+        out.extend(vs.iter().map(|&v| DVec2::new(hi.x, v)));
+        out.extend(us.iter().rev().map(|&u| DVec2::new(u, hi.y)));
+        out.extend(vs.iter().rev().map(|&v| DVec2::new(lo.x, v)));
+        out.into_iter().map(|t| self.point(t)).collect()
+    }
+
+    /// Triangles for the piece between these parameters.
+    pub fn patch(&self, lo: DVec2, hi: DVec2, tol: f64) -> (Vec<DVec3>, Vec<u32>) {
+        let [us, vs] = self.between(lo, hi, tol);
+        let row = |&v: &f64| {
+            us.iter()
+                .map(move |&u| DVec2::new(u, v))
+                .collect::<Vec<_>>()
+        };
+        let points = vs.iter().flat_map(row).map(|t| self.point(t));
+        let points: Vec<DVec3> = points.collect();
+        let n = us.len() as u32;
+        let mut indices = Vec::new();
+        for j in 0..vs.len() as u32 - 1 {
+            for i in 0..n - 1 {
+                let a = j * n + i;
+                for t in [[a, a + 1, a + n + 1], [a, a + n + 1, a + n]] {
+                    let [p, q, r] = t.map(|i| points[i as usize]);
+                    if (q - p).cross(r - p) != DVec3::ZERO {
+                        indices.extend(t);
+                    }
+                }
+            }
+        }
+        (points, indices)
+    }
+
     /// In the coordinates of the surface.
     fn at(&self, t: DVec2) -> DVec3 {
         let (u, v) = (t.x, t.y);
@@ -481,7 +569,7 @@ impl Surface {
     }
 
     /// After how much a parameter comes back to the same place.
-    fn periods(&self) -> [Option<f64>; 2] {
+    pub fn periods(&self) -> [Option<f64>; 2] {
         match &self.kind {
             Kind::Cylinder(_) | Kind::Sphere(_) => [Some(TAU), None],
             Kind::Torus(..) => [Some(TAU); 2],

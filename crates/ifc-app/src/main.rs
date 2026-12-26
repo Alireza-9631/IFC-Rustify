@@ -20,6 +20,7 @@ mod cull;
 mod cuts;
 mod documents;
 mod drawing;
+mod drawn;
 mod explore;
 mod gltf;
 mod groups;
@@ -90,6 +91,7 @@ fn save_setting(name: &str, on: bool) {
 const NO_TABLE: &str = "no-table";
 const LIGHT_BACKGROUND: &str = "light-background";
 const GRIDS: &str = "grids";
+const TEXTS: &str = "texts";
 const SIMPLE_SHADING: &str = "simple-shading";
 
 fn log(msg: &str) {
@@ -153,6 +155,7 @@ fn main() -> eframe::Result {
             if let Some(v) = &mut app.viewer {
                 v.set_light_background(setting(LIGHT_BACKGROUND));
                 v.set_axes_shown(setting(GRIDS));
+                v.set_drawn_shown(setting(TEXTS));
                 v.set_quality(!setting(SIMPLE_SHADING));
             }
             app.waiting = start_files;
@@ -504,6 +507,9 @@ struct Doc {
     places: u64,
     /// Grid lines and road axes of the file.
     axes: Option<Arc<ifc_core::axes::Axes>>,
+    /// Lines, areas and texts of annotations, and for which state of the file the 3D view has them.
+    drawn: Option<Arc<ifc_core::annotation::Annotations>>,
+    drawn_as: Option<(u64, u64)>,
 }
 
 impl Doc {
@@ -539,6 +545,9 @@ impl Doc {
         self.state_sig = sig;
         if let Some(origin) = v.layer(self.key).map(|l| l.scene.geometry.origin) {
             v.set_axes(self.key, self.axis_lines(origin));
+            if let Some(shapes) = self.new_drawn(origin) {
+                v.set_drawn(self.key, shapes);
+            }
         }
         let plan = self
             .plan
@@ -998,18 +1007,23 @@ impl App {
             let colors = std::mem::take(&mut g.product_colors);
             let mut sizes = std::mem::take(&mut g.quantities);
             let axes = ifc_core::axes::read(&m);
+            let drawn = ifc_core::annotation::read(&m);
             if g.products_with_geometry == 0 {
                 // Nothing but lines: numbers stay small near the first one.
-                if let Some(a) = axes.list.first() {
+                let line = axes.list.first().map(|a| a.points[0]);
+                if let Some(p) = line.or_else(|| drawn.first_place()) {
                     g.bounds = cull::EMPTY;
-                    g.origin = a.points[0].to_array();
+                    g.origin = p.to_array();
                 }
             }
             ifc_core::quantity::add_weights(&m, &mut sizes);
             let scene = GpuScene::upload(&device, g);
             tx.send(Msg::Scene(gen, Box::new(scene), colors, sizes))
                 .ok();
-            let done = move |app: &mut App| app.axes_ready(gen, axes);
+            let done = move |app: &mut App| {
+                app.axes_ready(gen, axes);
+                app.drawn_ready(gen, drawn);
+            };
             tx.send(Msg::Do(Box::new(done))).ok();
             ctx.request_repaint();
         });

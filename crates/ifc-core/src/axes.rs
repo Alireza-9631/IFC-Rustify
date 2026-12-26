@@ -105,7 +105,7 @@ fn road_lines(cx: &Ctx, rec: u32) -> Vec<u32> {
 }
 
 /// Without the points that make less than `off` difference.
-fn thinned(points: Vec<DVec3>, off: f64) -> Vec<DVec3> {
+pub(crate) fn thinned(points: Vec<DVec3>, off: f64) -> Vec<DVec3> {
     let Some(last) = points.len().checked_sub(1) else {
         return points;
     };

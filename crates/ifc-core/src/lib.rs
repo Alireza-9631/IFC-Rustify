@@ -1,6 +1,7 @@
 //! ifc-core: open very large IFC files quickly, inspect them, edit them and save the result.
 
 mod along;
+pub mod annotation;
 pub mod assembly;
 pub mod axes;
 pub mod bcf;
@@ -18,6 +19,7 @@ pub mod geometry;
 pub mod gltf;
 pub mod groups;
 pub mod grow;
+mod loose;
 pub mod measure;
 pub mod merge;
 pub mod model;

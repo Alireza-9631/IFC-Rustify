@@ -39,7 +39,7 @@ struct Piece {
 
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
-struct Globals {
+pub struct Globals {
     view_proj: [[f32; 4]; 4],
     /// Of the picture in pixels; pixels for a point.
     size: [f32; 4],
@@ -47,30 +47,65 @@ struct Globals {
     /// viewer: they are often exactly on a floor.
     near: [f32; 4],
     planes: [[f32; 4]; MAX_PLANES],
+    /// The number of the first element of the file.
+    more: [u32; 4],
 }
 
-const SHADER: &str = r#"
+impl Globals {
+    pub fn new(eye: &Eye, planes: [[f32; 4]; MAX_PLANES], base: u32) -> Globals {
+        Globals {
+            view_proj: eye.view.to_cols_array_2d(),
+            size: [eye.size[0] as f32, eye.size[1] as f32, eye.scale, 0.0],
+            near: [eye.near, eye.shift, 0.0, 0.0],
+            planes,
+            more: [base, 0, 0, 0],
+        }
+    }
+
+    pub fn buffer(device: &wgpu::Device) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("line globals"),
+            size: std::mem::size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    pub fn write(&self, queue: &wgpu::Queue, to: &wgpu::Buffer) {
+        queue.write_buffer(to, 0, bytemuck::bytes_of(self));
+    }
+}
+
+/// Lines as wide strips, for the shader here and that in `drawn.rs`.
+pub const COMMON: &str = r#"
 struct Globals { view_proj: mat4x4<f32>, size: vec4<f32>, near: vec4<f32>,
-                 planes: array<vec4<f32>, 12> };
+                 planes: array<vec4<f32>, 12>, more: vec4<u32> };
 @group(0) @binding(0) var<uniform> g: Globals;
 
-struct VOut {
-    @builtin(position) pos: vec4<f32>,
-    @location(0) world: vec3<f32>,
-    @location(1) @interpolate(flat) rgb: vec3<f32>,
+struct Stroke {
+    pos: vec4<f32>,
+    world: vec3<f32>,
     // Of a long line, the ends can be nearer or further away than the picture reaches. So the
     // depth is limited for each pixel.
-    @location(2) @interpolate(linear) depth: f32,
+    depth: f32,
 };
 
-struct FOut {
-    @location(0) color: vec4<f32>,
-    @builtin(frag_depth) depth: f32,
-};
+// What is often exactly on a floor is moved a little to the viewer.
+fn nearer(depth: f32) -> f32 {
+    if (g.near.x > 0.0) { return depth * (1.0 + g.near.y); }
+    return depth + g.near.y;
+}
 
-@vertex fn vs(@builtin(vertex_index) k: u32, @location(0) a: vec3<f32>, @location(1) b: vec3<f32>,
-              @location(2) c: vec4<f32>) -> VOut {
-    var o: VOut;
+fn cut_away(world: vec3<f32>) -> bool {
+    for (var k = 0u; k < 12u; k++) {
+        if (dot(g.planes[k].xyz, world) > g.planes[k].w) { return true; }
+    }
+    return false;
+}
+
+// Corner k of a strip along a line, as wide as this many points.
+fn stroke(k: u32, a: vec3<f32>, b: vec3<f32>, width: f32) -> Stroke {
+    var o: Stroke;
     var p = g.view_proj * vec4<f32>(a, 1.0);
     var q = g.view_proj * vec4<f32>(b, 1.0);
     var wp = a;
@@ -95,7 +130,7 @@ struct FOut {
     let l = length(way);
     var side = vec2<f32>(0.0, 1.0);
     if (l > 1e-6) { side = vec2<f32>(-way.y, way.x) / l; }
-    let half = max(c.a * 255.0 / 32.0 * g.size.z, 1.0) * 0.5;
+    let half = max(width * g.size.z, 1.0) * 0.5;
     let up = f32(k >> 1u) * 2.0 - 1.0;
     // (A little longer: no gaps in a bend.)
     let on = (f32(k & 1u) * 2.0 - 1.0) * vec2<f32>(side.y, -side.x) * 0.5;
@@ -103,21 +138,33 @@ struct FOut {
     var e = select(q, p, first);
     o.world = select(wq, wp, first);
     e = vec4<f32>(e.xy + (side * up + on) * half * 2.0 / g.size.xy * e.w, e.zw);
-    o.depth = e.z / e.w;
-    if (g.near.x > 0.0) {
-        o.depth *= 1.0 + g.near.y;
-    } else {
-        o.depth += g.near.y;
-    }
+    o.depth = nearer(e.z / e.w);
     o.pos = vec4<f32>(e.xy, 0.5 * e.w, e.w);
-    o.rgb = c.rgb;
     return o;
+}
+"#;
+
+const SHADER: &str = r#"
+struct VOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) @interpolate(flat) rgb: vec3<f32>,
+    @location(2) @interpolate(linear) depth: f32,
+};
+
+struct FOut {
+    @location(0) color: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+};
+
+@vertex fn vs(@builtin(vertex_index) k: u32, @location(0) a: vec3<f32>, @location(1) b: vec3<f32>,
+              @location(2) c: vec4<f32>) -> VOut {
+    let s = stroke(k, a, b, c.a * 255.0 / 32.0);
+    return VOut(s.pos, s.world, c.rgb, s.depth);
 }
 
 fn color(i: VOut, solid: f32) -> FOut {
-    for (var k = 0u; k < 12u; k++) {
-        if (dot(g.planes[k].xyz, i.world) > g.planes[k].w) { discard; }
-    }
+    if (cut_away(i.world)) { discard; }
     return FOut(vec4<f32>(i.rgb, solid), clamp(i.depth, 0.0, 1.0));
 }
 
@@ -142,7 +189,7 @@ impl Pipe {
     ) -> Pipe {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("axes shader"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+            source: wgpu::ShaderSource::Wgsl([COMMON, SHADER].concat().into()),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("axes bgl"),
@@ -257,12 +304,7 @@ impl Lines {
                 color,
             }));
         }
-        let globals = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("axes globals"),
-            size: std::mem::size_of::<Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let globals = Globals::buffer(device);
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("axes bg"),
             layout: &pipe.layout,
@@ -290,13 +332,7 @@ impl Lines {
     }
 
     pub fn prepare(&self, queue: &wgpu::Queue, eye: &Eye, planes: [[f32; 4]; MAX_PLANES]) {
-        let g = Globals {
-            view_proj: eye.view.to_cols_array_2d(),
-            size: [eye.size[0] as f32, eye.size[1] as f32, eye.scale, 0.0],
-            near: [eye.near, eye.shift, 0.0, 0.0],
-            planes,
-        };
-        queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
+        Globals::new(eye, planes, 0).write(queue, &self.globals);
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, pipe: &Pipe) {
@@ -471,12 +507,10 @@ impl Doc {
             let rec = m.products[p as usize].rec;
             !self.hidden_3d.contains(&p) && !hidden(&self.user_deleted, plan, rec)
         };
-        let way = |p: u32| {
-            let moved = self.placed.0.get(&m.products[p as usize].rec).copied();
-            moved.unwrap_or_default()
-        };
+        let mut own: Vec<u32> = axes.list.iter().map(|a| a.product).collect();
+        own.dedup();
         let mut out = Vec::new();
-        let mut add = |of: u32, by: glam::DAffine3| {
+        for (_, of, by) in self.places_of(m, &own).into_iter().filter(|p| shown(p.0)) {
             for a in axes.list.iter().filter(|a| a.product == of) {
                 let at = |p: &glam::DVec3| {
                     let p = by.transform_point3(*p) - glam::DVec3::from(origin);
@@ -488,19 +522,25 @@ impl Doc {
                     points: a.points.iter().map(at).collect(),
                 });
             }
-        };
-        let mut own: Vec<u32> = axes.list.iter().map(|a| a.product).collect();
-        own.dedup();
-        for &p in own.iter().filter(|p| shown(**p)) {
-            add(p, way(p));
         }
+        out
+    }
+
+    /// These elements of the file and their copies: the number, which one it shows, and how that
+    /// was moved.
+    pub fn places_of(&self, m: &Model, own: &[u32]) -> Vec<(u32, u32, glam::DAffine3)> {
         if own.is_empty() {
-            return out;
+            return Vec::new();
         }
+        let way = |p: u32| {
+            let moved = self.placed.0.get(&m.products[p as usize].rec).copied();
+            moved.unwrap_or_default()
+        };
+        let mut out: Vec<_> = own.iter().map(|&p| (p, p, way(p))).collect();
+        let own: HashSet<u32> = own.iter().copied().collect();
         for p in m.in_file().1 as u32..m.products.len() as u32 {
-            let root = m.origin(p).filter(|o| own.contains(&o.root));
-            if let Some(o) = root.filter(|_| shown(p)) {
-                add(o.root, way(p) * o.way);
+            if let Some(o) = m.origin(p).filter(|o| own.contains(&o.root)) {
+                out.push((p, o.root, way(p) * o.way));
             }
         }
         out

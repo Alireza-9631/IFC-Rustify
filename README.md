@@ -49,7 +49,7 @@ are files and undo, always in the same place, and everything else in four tabs:
 | Tab | What is there |
 | --- | --- |
 | **Home** | Select (Select box, Assemblies, By conditions…, More), Look closer (Zoom to fit, Section, Measure, Walk), Remember (Saved views, Notes) |
-| **View** | Labels, File colours, Fade others, Rooms, Grids and axes; Best shading, Parallel, Light background; Table, Type objects, Light window |
+| **View** | Labels, File colours, Fade others, Rooms, Grids and axes, Lines and texts; Best shading, Parallel, Light background; Table, Type objects, Light window |
 | **Check** | Check rules…, Clash check…, Compare versions…, Build sequence… |
 | **Export** | Excel tables; Picture…, Drawing…, 3D file…; Split into files…, Merge files…, Write quantities… |
 
@@ -199,6 +199,11 @@ are files and undo, always in the same place, and everything else in four tabs:
   faint. Sections cut them, and saved pictures, notes and saved views have them too. To hide or delete
   one grid, choose it in the list on the left. The app remembers whether they are on; a file with
   nothing but such lines shows them at once.
+- **Lines and texts** (in the View tab): the lines, dots, coloured areas and texts of annotations
+  (`IfcAnnotation`), where they are in the model, with their size and colour. Black and white ones
+  become grey, so that they can be seen on a dark and on a light background. Click one to select it, and
+  hide, move or delete it like an element. Sections cut them, and saved pictures, notes and saved views
+  have them too. The app remembers whether they are on; a file with nothing else shows them at once.
 - **Labels (L):** writes the name, tag, status or any other property on the elements, on one or two
   lines. Only elements that can be seen get a label, and labels never cover each other: zoom in for
   more. **Only selected** and **Once per assembly** keep it readable. They also go into a picture.
@@ -436,14 +441,20 @@ along a curve, held by a direction or a surface, and sections can change along t
 (`IfcSectionedSolidHorizontal`) or a spine. Between two sections, corners are matched in their order;
 names of corners (tags) are not used.
 
+Surfaces that are no part of a solid are drawn too: flat, curved, swept and NURBS surfaces, whole or
+with a border (`IfcCurveBoundedPlane`, `IfcCurveBoundedSurface`, `IfcRectangularTrimmedSurface`), and
+the top of a road (`IfcSectionedSurface`). They have an area but no volume. A plane or a cylinder
+without a border has no end, so it is not drawn.
+
 Not drawn yet:
-- Loose surfaces that are no part of a solid.
-- Lines and text: annotations, structural analysis lines; and spatial zones. (Grids and road axes are
-  drawn with **View > Grids and axes**. A road that has only a table of its bends and slopes, and no
-  line, is not.)
+- Lines that are the shape of another element than an annotation, such as those of a structural
+  analysis model; and spatial zones.
+- A road that has only a table of its bends and slopes, and no line.
+- Of annotations: patterns (hatching) and pictures in areas, line types, arrows and other symbols of
+  IFC2X3, and the font. The Colour button does not change them. Texts written from right to left are not joined and turned around.
 
 Rounded inner corners of rolled steel profiles are drawn sharp. `ifc-rustify-cli geom` lists the
-shape types in your file that aren't supported yet (not the lines, text and zones).
+shape types in your file that aren't supported yet (not lines, texts and zones).
 
 ## Building from source
 
@@ -474,7 +485,7 @@ cargo test --release
 - [x] Mirrored and tapered shapes, hollow pipes, places on a grid and along a road axis
 - [x] Swept profiles, changing sections (bridges, roads), crane rails, trapezium, offset curves
 - [x] Grid lines and road axes with their names in 3D
-- [ ] Loose surfaces, annotations and text in 3D
+- [x] Loose surfaces, annotations and text in 3D
 - [x] Box select, find and filter by class, attributes and property values
 - [x] Bulk property editing, adding properties (own and standard ones)
 - [x] Transparency

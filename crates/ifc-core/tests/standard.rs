@@ -42,6 +42,41 @@ fn shapes_are_as_the_standard_says() {
     compare("standard_shapes", 80);
 }
 
+/// Surfaces that are no part of a solid. The last column is their area in m².
+#[test]
+fn loose_surfaces() {
+    let data = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let m = Model::open(&data.join("loose_surfaces.ifc"), &|_, _| {}).unwrap();
+    let g = geometry::build(&m, &|_| {});
+    let list = std::fs::read_to_string(data.join("loose_surfaces.csv")).unwrap();
+    let mut wrong = Vec::new();
+    for line in list.lines() {
+        let cols: Vec<&str> = line.split(';').collect();
+        let product = m.product_by_guid(cols[0]).unwrap() as usize;
+        let b = g.product_bounds[product];
+        if cols[2] == "NaN" {
+            // It is reported.
+            assert!(b[0].is_nan());
+            assert_eq!(g.unsupported, [("IFCPLANE".to_string(), 1)]);
+            continue;
+        }
+        for k in 0..6 {
+            let want: f64 = cols[2 + k].parse().unwrap();
+            let got = b[k] as f64 + g.origin[k % 3];
+            if got.is_nan() || (got - want).abs() > 0.011 {
+                wrong.push(format!("{}: side {k} at {got}, not {want}", cols[1]));
+            }
+        }
+        let want: f64 = cols[8].parse().unwrap();
+        let q = g.quantities[product];
+        if q.area.is_nan() || (q.area - want).abs() > 0.006 * want {
+            wrong.push(format!("{}: area {}, not {want}", cols[1], q.area));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(list.lines().count(), 17);
+}
+
 /// Crane rails were taken out of the standard after this version.
 #[test]
 fn shapes_of_ifc2x3() {

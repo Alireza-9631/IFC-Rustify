@@ -107,7 +107,7 @@ fn colours(v: &mut egui::Visuals, dark: bool) {
 }
 
 /// The letters of Windows if they are there, else those that come with the app.
-fn letters() -> egui::FontDefinitions {
+pub fn letters() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     let mut usual = fonts.families[&FontFamily::Proportional].clone();
     let mut heavy = usual.clone();

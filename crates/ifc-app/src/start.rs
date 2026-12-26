@@ -156,6 +156,11 @@ const TASKS: &[(&str, &str)] = &[
          know where you are. The button is grey if the file has none.",
     ),
     (
+        "See the lines and texts that were drawn in the model",
+        "View, then Lines and texts. Click one to select it, for example to hide or delete it. The \
+         button is grey if the file has none.",
+    ),
+    (
         "Change a name, tag or property",
         "Select one or more elements. On the right, type the new value and click Apply, or \
          double-click a property.",

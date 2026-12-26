@@ -198,7 +198,7 @@ fn turned(rows: &[[f32; 4]; 3], by: &DAffine3) -> [[f32; 4]; 3] {
 pub const NO_COLOR: u32 = u32::MAX;
 
 /// Largest gap between a true circle and its polygon, in metres.
-const CIRCLE_TOLERANCE_M: f64 = 0.0003;
+pub(crate) const CIRCLE_TOLERANCE_M: f64 = 0.0003;
 
 /// Sides for a full circle of radius `r` (model units, `unit` metres each): small circles
 /// get few sides, large pipes enough to look round.
@@ -613,7 +613,7 @@ impl Mesh {
     }
 
     /// Adds a polygon with holes (3D loops), triangulated in its own plane.
-    fn add_face(&mut self, loops: &[Vec<DVec3>]) {
+    pub(crate) fn add_face(&mut self, loops: &[Vec<DVec3>]) {
         let Some(outer) = loops.first() else { return };
         if outer.len() < 3 {
             return;
@@ -673,7 +673,7 @@ pub(crate) struct Polygon {
     pub(crate) holes: Vec<Vec<DVec2>>,
 }
 
-fn clean_ring(mut r: Vec<DVec2>) -> Vec<DVec2> {
+pub(crate) fn clean_ring(mut r: Vec<DVec2>) -> Vec<DVec2> {
     r.dedup_by(|a, b| a.distance_squared(*b) < 1e-18);
     while r.len() > 1 && r[0].distance_squared(*r.last().unwrap()) < 1e-18 {
         r.pop();
@@ -831,6 +831,11 @@ impl Colors {
                 let root = cx.attr(item, "TreeRootExpression").and_then(|v| cx.r(&v))?;
                 self.of_item(cx, root, depth + 1)
             }
+            "IFCGEOMETRICSET" => {
+                let list = cx.refs(cx.attr(item, "Elements").as_ref());
+                list.into_iter()
+                    .find_map(|i| self.of_item(cx, i, depth + 1))
+            }
             _ => None,
         }
     }
@@ -967,7 +972,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// The surface colour of a presentation style (sRGB 0xBBGGRR).
-    fn style_color(&self, s: u32, depth: u32) -> Option<u32> {
+    pub(crate) fn style_color(&self, s: u32, depth: u32) -> Option<u32> {
         if depth > 4 {
             return None;
         }
@@ -1069,7 +1074,7 @@ impl<'a> Ctx<'a> {
 
     // ----- points, directions, placements ----------------------------------------------------
 
-    fn point(&self, idx: u32) -> Option<DVec3> {
+    pub(crate) fn point(&self, idx: u32) -> Option<DVec3> {
         let p = self.params(idx)?;
         let c = p.first()?.as_list()?;
         let g = |i: usize| c.get(i).and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -1203,7 +1208,7 @@ impl<'a> Ctx<'a> {
 
     // ----- representations -------------------------------------------------------------------
 
-    fn best_representation(&self, pds: u32) -> Option<u32> {
+    pub(crate) fn best_representation(&self, pds: u32) -> Option<u32> {
         let p = self.params(pds)?;
         let reps = self.refs(self.a(pds, &p, "Representations"));
         let ident = |r: u32| {
@@ -1274,7 +1279,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// (IfcRepresentationMap record, MappingTarget × MappingOrigin)
-    fn mapped(&self, item: u32) -> Option<(u32, DMat4)> {
+    pub(crate) fn mapped(&self, item: u32) -> Option<(u32, DMat4)> {
         let p = self.params(item)?;
         let map = self.a(item, &p, "MappingSource").and_then(|v| self.r(v))?;
         let target = self
@@ -1290,7 +1295,14 @@ impl<'a> Ctx<'a> {
         Some((map, target * origin))
     }
 
-    fn item(&self, idx: u32, xf: &DMat4, mesh: &mut Mesh, uns: &mut Vec<u16>, depth: u32) {
+    pub(crate) fn item(
+        &self,
+        idx: u32,
+        xf: &DMat4,
+        mesh: &mut Mesh,
+        uns: &mut Vec<u16>,
+        depth: u32,
+    ) {
         if depth > 16 {
             return;
         }
@@ -1618,7 +1630,12 @@ impl<'a> Ctx<'a> {
                 }
                 mesh.append(&own);
             }
-            // Curves, text and points are not drawn in 3D.
+            // Lines, texts and points are read apart (`annotation.rs`).
+            "IFCGEOMETRICSET" => {
+                for e in self.refs(self.a(idx, &p, "Elements")) {
+                    self.loose(e, xf, mesh, uns);
+                }
+            }
             "IFCPOLYLINE"
             | "IFCINDEXEDPOLYCURVE"
             | "IFCCOMPOSITECURVE"
@@ -1626,7 +1643,6 @@ impl<'a> Ctx<'a> {
             | "IFCCIRCLE"
             | "IFCLINE"
             | "IFCGEOMETRICCURVESET"
-            | "IFCGEOMETRICSET"
             | "IFCTEXTLITERAL"
             | "IFCTEXTLITERALWITHEXTENT"
             | "IFCCARTESIANPOINT"
@@ -1634,7 +1650,9 @@ impl<'a> Ctx<'a> {
             | "IFCHALFSPACESOLID"
             | "IFCPOLYGONALBOUNDEDHALFSPACE" => return,
             _ => {
-                uns.push(self.m.recs[idx as usize].ty);
+                if !self.loose(idx, xf, mesh, uns) {
+                    uns.push(self.m.recs[idx as usize].ty);
+                }
                 return;
             }
         }
@@ -1925,7 +1943,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// The surface of a face with these borders (in the world).
-    fn surface(
+    pub(crate) fn surface(
         &self,
         idx: u32,
         xf: &DMat4,

@@ -29,6 +29,7 @@ pub enum Cmd {
     FadeOthers,
     Rooms,
     Grids,
+    Texts,
     Shading,
     Parallel,
     LightView,
@@ -240,6 +241,15 @@ const TABS: &[(&str, &[Group])] = &[
                         "Show the grid lines and road axes of the file with their names. Grey: the \
                          file has none",
                         "grid lines axis alignment road railway gridline ifcgrid",
+                    ),
+                    item(
+                        Cmd::Texts,
+                        icons::TEXTS,
+                        "Lines and texts",
+                        "",
+                        "Show the lines, coloured areas and texts that were drawn in the model \
+                         (annotations). Click one to select it. Grey: the file has none",
+                        "annotation annotations text dimension note drawing 2d symbol ifcannotation",
                     ),
                 ],
             ),
@@ -714,6 +724,7 @@ impl App {
             Cmd::FadeOthers => self.fade_others,
             Cmd::Rooms => self.show_spaces,
             Cmd::Grids => v.is_some_and(|v| v.axes_shown() && v.has_axes()),
+            Cmd::Texts => v.is_some_and(|v| v.drawn_shown() && v.has_drawn()),
             Cmd::Shading => v.is_some_and(|v| v.quality()),
             Cmd::Parallel => v.is_some_and(|v| v.parallel()),
             Cmd::LightView => v.is_some_and(|v| v.light_background()),
@@ -747,6 +758,7 @@ impl App {
             }
             Cmd::Everything => self.anything_off(),
             Cmd::Grids => self.viewer.as_ref().is_some_and(|v| v.has_axes()),
+            Cmd::Texts => self.viewer.as_ref().is_some_and(|v| v.has_drawn()),
             _ => model,
         }
     }
@@ -836,6 +848,7 @@ impl App {
             | Cmd::Shading
             | Cmd::Parallel
             | Cmd::Grids
+            | Cmd::Texts
             | Cmd::LightView => {
                 let Some(v) = self.viewer.as_mut() else {
                     return;
@@ -855,6 +868,10 @@ impl App {
                     Cmd::Grids => {
                         v.set_axes_shown(!v.axes_shown());
                         save_setting(GRIDS, v.axes_shown());
+                    }
+                    Cmd::Texts => {
+                        v.set_drawn_shown(!v.drawn_shown());
+                        save_setting(TEXTS, v.drawn_shown());
                     }
                     _ => {
                         v.set_light_background(!v.light_background());
