@@ -202,7 +202,8 @@ are files and undo, always in the same place, and everything else in four tabs:
 - **Lines and texts** (in the View tab): the lines, dots, coloured areas and texts of annotations
   (`IfcAnnotation`), where they are in the model, with their size and colour. Black and white ones
   become grey, so that they can be seen on a dark and on a light background. Click one to select it, and
-  hide, move or delete it like an element. Sections cut them, and saved pictures, notes and saved views
+  hide, move, colour or delete it like an element (the colour goes into its line, text or area style;
+  widths, fonts and patterns stay). Sections cut them, and saved pictures, notes and saved views
   have them too. The app remembers whether they are on; a file with nothing else shows them at once.
 - **Labels (L):** writes the name, tag, status or any other property on the elements, on one or two
   lines. Only elements that can be seen get a label, and labels never cover each other: zoom in for
@@ -451,7 +452,7 @@ Not drawn yet:
   analysis model; and spatial zones.
 - A road that has only a table of its bends and slopes, and no line.
 - Of annotations: patterns (hatching) and pictures in areas, line types, arrows and other symbols of
-  IFC2X3, and the font. The Colour button does not change them. Texts written from right to left are not joined and turned around.
+  IFC2X3, and the font. Texts written from right to left are not joined and turned around.
 
 Rounded inner corners of rolled steel profiles are drawn sharp. `ifc-rustify-cli geom` lists the
 shape types in your file that aren't supported yet (not lines, texts and zones).

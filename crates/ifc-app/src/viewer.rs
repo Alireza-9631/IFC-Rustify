@@ -4718,7 +4718,7 @@ mod tests {
             .into_iter()
             .map(|p| (p, p, glam::DAffine3::IDENTITY))
             .collect();
-        v.set_drawn(1, drawn::Shapes::new(&all, &places, origin));
+        v.set_drawn(1, drawn::Shapes::new(&all, &places, origin, |_| None));
         v.set_state(1, &state);
         v.set_quality(false);
         for parallel in [false, true] {
@@ -4761,7 +4761,7 @@ mod tests {
         let middle = DVec3::new((b[0] + b[3]) / 2.0, (b[1] + b[4]) / 2.0, 0.0);
         let wide = (b[3] - b[0]) / 2.0;
         // A text in the middle and a line to the right of it, above the model or below it.
-        let shapes = |z: f64| {
+        let shapes = |z: f64, new: Option<u32>| {
             let at = |x: f64| origin + middle + DVec3::new(x, 0.0, z);
             let size = DMat4::from_scale(DVec3::splat(wide * 0.4));
             let d = Drawn {
@@ -4780,7 +4780,7 @@ mod tests {
                 list: vec![d],
                 missing: 0,
             };
-            drawn::Shapes::new(&all, &[(3, 3, glam::DAffine3::IDENTITY)], origin)
+            drawn::Shapes::new(&all, &[(3, 3, glam::DAffine3::IDENTITY)], origin, |_| new)
         };
         let count = |v: &mut Viewer, is: fn(&[u8]) -> bool| {
             v.render(false);
@@ -4796,7 +4796,7 @@ mod tests {
             v.set_parallel(parallel);
             v.camera.target = (middle + DVec3::Z * (b[5] + 0.3)).as_vec3();
             (v.camera.yaw, v.camera.pitch) = (-FRAC_PI_2, 1.5);
-            v.set_drawn(1, shapes(b[5] + 0.3));
+            v.set_drawn(1, shapes(b[5] + 0.3, None));
             v.set_state(1, &state);
             assert!(v.has_drawn());
             v.set_drawn_shown(false);
@@ -4805,6 +4805,13 @@ mod tests {
             v.set_drawn_shown(true);
             let all = count(&mut v, red);
             assert!(all > 150, "{all}");
+            // With a colour that is not saved yet.
+            v.set_drawn(1, shapes(b[5] + 0.3, Some(0x00a000)));
+            v.set_state(1, &state);
+            assert_eq!(count(&mut v, red), 0);
+            v.set_drawn(1, shapes(b[5] + 0.3, None));
+            v.set_state(1, &state);
+            assert_eq!(count(&mut v, red), all);
             // A click between the letters finds the text, but not for measuring.
             assert_eq!(v.pick_drawn(150, 100), Some((1, 3)));
             assert!(v.pick(150, 100) != Some((1, 3)));
@@ -4831,7 +4838,7 @@ mod tests {
             assert!(half > all / 5 && half < all * 4 / 5, "{half} of {all}");
             v.set_planes([None; MAX_PLANES]);
             // Behind the model it can't be seen.
-            v.set_drawn(1, shapes(b[2] - 0.3));
+            v.set_drawn(1, shapes(b[2] - 0.3, None));
             v.set_state(1, &state);
             let below = count(&mut v, red);
             assert!(below < all / 2, "{below} of {all}");

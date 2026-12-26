@@ -61,6 +61,8 @@ struct Style {
     area: Option<u32>,
     /// Of letters, in the unit of the file.
     height: Option<f64>,
+    /// That of a mapped item: it counts more than those of the items in it.
+    fixed: bool,
 }
 
 impl Style {
@@ -71,6 +73,15 @@ impl Style {
             letters: self.letters.or(o.letters),
             area: self.area.or(o.area),
             height: self.height.or(o.height),
+            fixed: self.fixed || o.fixed,
+        }
+    }
+
+    /// For an item that has this style of its own, in something with the style `o`.
+    fn within(self, o: Style) -> Style {
+        match o.fixed {
+            true => o.or(self),
+            false => self.or(o),
         }
     }
 }
@@ -253,7 +264,8 @@ impl One<'_, '_> {
         }
         let own = self.read.styled.get(&idx);
         let own = own.map(|&s| cx.refs(cx.attr(s, "Styles").as_ref()));
-        let style = own.map_or(style, |s| self.read.style(s, 0).or(style));
+        let has_own = own.is_some();
+        let style = own.map_or(style, |s| self.read.style(s, 0).within(style));
         let list = |n: &str| cx.refs(cx.attr(idx, n).as_ref());
         match cx.tn(idx) {
             "IFCGEOMETRICSET" | "IFCGEOMETRICCURVESET" => {
@@ -283,12 +295,16 @@ impl One<'_, '_> {
             | "IFCANNOTATIONSURFACE" => {
                 let own = self.read.style(list("Styles"), 0);
                 if let Some(i) = cx.named(idx, "Item") {
-                    self.item(i, xf, own.or(style), depth + 1);
+                    self.item(i, xf, own.within(style), depth + 1);
                 }
             }
             "IFCMAPPEDITEM" => {
                 let Some((map, way)) = cx.mapped(idx) else {
                     return;
+                };
+                let style = Style {
+                    fixed: style.fixed || has_own,
+                    ..style
                 };
                 if let Some(r) = cx.named(map, "MappedRepresentation") {
                     for i in cx.refs(cx.attr(r, "Items").as_ref()) {
@@ -412,7 +428,7 @@ impl One<'_, '_> {
     }
 }
 
-fn is_curve(t: &str) -> bool {
+pub(crate) fn is_curve(t: &str) -> bool {
     let known = [
         "IFCPOLYLINE",
         "IFCLINE",

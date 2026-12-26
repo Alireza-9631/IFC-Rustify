@@ -422,7 +422,13 @@ pub struct Shapes {
 
 impl Shapes {
     /// `places`: the number of an element, whose annotation it shows, and how that was moved.
-    pub fn new(all: &Annotations, places: &[(u32, u32, DAffine3)], origin: DVec3) -> Shapes {
+    /// `given`: colours that are not in the file yet.
+    pub fn new(
+        all: &Annotations,
+        places: &[(u32, u32, DAffine3)],
+        origin: DVec3,
+        given: impl Fn(u32) -> Option<u32>,
+    ) -> Shapes {
         let index = all.list.iter().enumerate();
         let index: HashMap<u32, usize> = index.map(|(i, d)| (d.product, i)).collect();
         let mut font = Letters::new();
@@ -439,6 +445,8 @@ impl Shapes {
             let Some(d) = index.get(&of).map(|&i| &all.list[i]) else {
                 continue;
             };
+            let new = given(id).map(|c| c & 0xffffff);
+            let seen = |color: Option<u32>, alpha| seen(new.or(color), alpha);
             let at = |p: DVec3| (by.transform_point3(p) - origin).as_vec3().to_array();
             let mut points: Vec<[f32; 3]> = Vec::new();
             for (color, line) in &d.lines {
@@ -688,7 +696,8 @@ impl Doc {
             return None;
         }
         let of: Vec<u32> = all.list.iter().map(|d| d.product).collect();
-        let shapes = Shapes::new(all, &self.places_of(m, &of), DVec3::from(origin));
+        let new = |p: u32| self.new_colors.get(&m.products[p as usize].rec).copied();
+        let shapes = Shapes::new(all, &self.places_of(m, &of), DVec3::from(origin), new);
         self.drawn_as = now;
         Some(shapes)
     }

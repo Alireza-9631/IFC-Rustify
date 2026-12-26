@@ -1,5 +1,5 @@
 //! Colouring elements: the chosen ones get the colour in the saved file, the others keep theirs.
-use ifc_core::{color, geometry, plan, query, Edit, Model};
+use ifc_core::{annotation, color, geometry, plan, query, Edit, Model};
 
 const FILES: &[&str] = &[
     "styled_ifc2x3.ifc",
@@ -185,4 +185,180 @@ fn values_agree_with_search() {
         }
         assert!(found > 0, "{f}");
     }
+}
+
+/// What an annotation draws, without its colours; and all its colours.
+type Look = (Vec<String>, Vec<Option<u32>>);
+
+fn drawn(m: &Model, guid: &str) -> Look {
+    let p = m.product_by_guid(guid).unwrap();
+    let all = annotation::read(m);
+    let Some(d) = all.list.iter().find(|d| d.product == p) else {
+        return Look::default();
+    };
+    let (mut what, mut colors) = Look::default();
+    for (c, l) in &d.lines {
+        what.push(format!("line {l:?}"));
+        colors.push(*c);
+    }
+    for (c, p, i) in &d.areas {
+        what.push(format!("area {p:?} {i:?}"));
+        colors.push(*c);
+    }
+    for t in &d.texts {
+        let place = (t.place, t.across, t.up);
+        what.push(format!("text {} {place:?}", t.text));
+        colors.push(t.color);
+    }
+    (what, colors)
+}
+
+fn paint(m: &Model, guids: &[&str], color: u32) -> Model {
+    let recs = guids.iter().map(|g| m.product_by_guid(g).unwrap());
+    let recs: Vec<u32> = recs.map(|p| m.products[p as usize].rec).collect();
+    let targets = color::colorable(m, &recs);
+    assert_eq!(targets.len(), guids.len());
+    save(m, &[Edit::SetColor { targets, color }])
+}
+
+fn count(m: &Model, class: &str) -> usize {
+    let all = 0..m.len() as u32;
+    all.filter(|&i| m.type_name(i) == class).count()
+}
+
+const VIOLET: u32 = 0xc01080;
+const BROWN: u32 = 0x204060;
+
+/// One annotation after the other gets a colour; the others and all shapes stay as they are.
+#[test]
+fn annotations_get_a_colour() {
+    for f in ["annotations.ifc", "annotations_ifc2x3.ifc"] {
+        let m = open(f);
+        let all = annotation::read(&m);
+        let guids: Vec<String> = all
+            .list
+            .iter()
+            .map(|d| m.products[d.product as usize].guid.to_string())
+            .collect();
+        let old: Vec<Look> = guids.iter().map(|g| drawn(&m, g)).collect();
+        for (i, g) in guids.iter().enumerate() {
+            let r = paint(&m, &[g], VIOLET);
+            for (k, other) in guids.iter().enumerate() {
+                let (what, colors) = drawn(&r, other);
+                assert_eq!(what, old[k].0, "{f} {i} {k}");
+                if i == k {
+                    assert!(colors.iter().all(|c| *c == Some(VIOLET)), "{f} {i}");
+                } else {
+                    assert_eq!(colors, old[k].1, "{f} {i} {k}");
+                }
+            }
+        }
+        // All at once, and then once more: no more styled items than needed.
+        let all: Vec<&str> = guids.iter().map(|g| g.as_str()).collect();
+        let once = paint(&m, &all, VIOLET);
+        let twice = paint(&once, &all, BROWN);
+        assert_eq!(
+            count(&once, "IFCSTYLEDITEM"),
+            count(&twice, "IFCSTYLEDITEM")
+        );
+        for (g, old) in all.iter().zip(&old) {
+            let (what, colors) = drawn(&twice, g);
+            assert_eq!(what, old.0);
+            assert!(colors.iter().all(|c| *c == Some(BROWN)));
+        }
+    }
+}
+
+/// Two annotations with the same symbol, and two with the same set of lines.
+#[test]
+fn shared_symbols_and_what_a_style_says() {
+    let m = Model::from_bytes(
+        b"ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('','',(''),(''),'','','');
+FILE_SCHEMA(('IFC4'));
+ENDSEC;
+DATA;
+#1=IFCPROJECT('0000000000000000000001',$,'P',$,$,$,$,$,$);
+#10=IFCANNOTATION('0000000000000000000010',$,'a',$,$,$,#20);
+#11=IFCANNOTATION('0000000000000000000011',$,'b',$,$,$,#21);
+#12=IFCANNOTATION('0000000000000000000012',$,'c',$,$,$,#22);
+#13=IFCANNOTATION('0000000000000000000013',$,'d',$,$,$,#22);
+#20=IFCPRODUCTDEFINITIONSHAPE($,$,(#30));
+#21=IFCPRODUCTDEFINITIONSHAPE($,$,(#31));
+#22=IFCPRODUCTDEFINITIONSHAPE($,$,(#32));
+#30=IFCSHAPEREPRESENTATION($,'Annotation','Annotation3D',(#40));
+#31=IFCSHAPEREPRESENTATION($,'Annotation','Annotation3D',(#41));
+#32=IFCSHAPEREPRESENTATION($,'Annotation','GeometricCurveSet',(#45));
+#40=IFCMAPPEDITEM(#42,#43);
+#41=IFCMAPPEDITEM(#42,#43);
+#42=IFCREPRESENTATIONMAP(#54,#44);
+#43=IFCCARTESIANTRANSFORMATIONOPERATOR3D($,$,#50,2.,$);
+#44=IFCSHAPEREPRESENTATION($,'Annotation','Annotation3D',(#60,#61,#62));
+#45=IFCGEOMETRICCURVESET((#60,#52));
+#50=IFCCARTESIANPOINT((0.,0.,0.));
+#51=IFCCARTESIANPOINT((4.,0.,0.));
+#52=IFCCARTESIANPOINT((4.,3.,0.));
+#54=IFCAXIS2PLACEMENT3D(#50,$,$);
+#60=IFCPOLYLINE((#50,#51,#52,#50));
+#61=IFCTEXTLITERAL('x',#54,.RIGHT.);
+#62=IFCANNOTATIONFILLAREA(#60,$);
+#70=IFCSTYLEDITEM(#60,(#80),$);
+#71=IFCSTYLEDITEM(#61,(#81),$);
+#72=IFCSTYLEDITEM(#62,(#82),$);
+#80=IFCCURVESTYLE('thick',$,IFCPOSITIVELENGTHMEASURE(0.7),#90,$);
+#81=IFCTEXTSTYLE('t',#83,$,#84,$);
+#82=IFCFILLAREASTYLE('h',(#85),$);
+#83=IFCTEXTSTYLEFORDEFINEDFONT(#90,$);
+#84=IFCTEXTSTYLEFONTMODEL('f',('Arial'),$,$,$,IFCLENGTHMEASURE(0.5));
+#85=IFCFILLAREASTYLEHATCHING(#80,IFCPOSITIVELENGTHMEASURE(1.),$,$,45.);
+#90=IFCCOLOURRGB($,1.,0.,0.);
+ENDSEC;
+END-ISO-10303-21;
+"
+        .to_vec(),
+    )
+    .unwrap();
+    let [a, b, c, d] = [10, 11, 12, 13].map(|n| format!("{n:022}"));
+    let red = Some(0x0000ff);
+    for g in [&a, &b] {
+        assert_eq!(drawn(&m, g).1, [red; 3]);
+    }
+    let looks = |r: &Model| [&a, &b, &c, &d].map(|g| drawn(r, g));
+    let r = paint(&m, &[&a], VIOLET);
+    for (k, (new, old)) in looks(&r).iter().zip(looks(&m)).enumerate() {
+        assert_eq!(new.0, old.0);
+        match k {
+            0 => assert_eq!(new.1, [Some(VIOLET); 3]),
+            _ => assert_eq!(new.1, old.1),
+        }
+    }
+    // The symbol has a style for lines, for texts and for areas; what they say besides the colour
+    // is still there.
+    let new = |class: &str| {
+        let all = (0..r.len() as u32).filter(|&i| r.type_name(i) == class);
+        all.last().unwrap()
+    };
+    let width = r.attr(new("IFCCURVESTYLE"), "CurveWidth").unwrap();
+    assert_eq!(width.as_f64(), Some(0.7));
+    let font = r.attr(new("IFCTEXTSTYLE"), "TextFontStyle").unwrap();
+    assert_eq!(font.as_ref_id(), Some(84));
+    let fill = r.attr(new("IFCFILLAREASTYLE"), "FillStyles").unwrap();
+    let hatch = r.idx_of(ifc_core::step::ref_ids(&fill)[0]).unwrap();
+    assert_eq!(r.type_name(hatch), "IFCFILLAREASTYLEHATCHING");
+    let angle = r.attr(hatch, "HatchLineAngle").unwrap();
+    assert_eq!(angle.as_f64(), Some(45.0));
+
+    // One of two with the same lines, and both.
+    let r = paint(&m, &[&c], VIOLET);
+    assert_eq!(drawn(&r, &c).1, [Some(VIOLET); 2]);
+    assert_eq!(looks(&r)[3], looks(&m)[3]);
+    assert_eq!(looks(&r)[..2], looks(&m)[..2]);
+    let r = paint(&m, &[&c, &d], VIOLET);
+    assert_eq!(drawn(&r, &d).1, [Some(VIOLET); 2]);
+    assert_eq!(looks(&r)[..2], looks(&m)[..2]);
+    // (The set is still one; only its line was copied, as the symbol has that too.)
+    assert_eq!(count(&r, "IFCGEOMETRICCURVESET"), 1);
+    assert_eq!(count(&r, "IFCPOLYLINE"), 2);
 }

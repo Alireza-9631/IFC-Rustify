@@ -157,7 +157,7 @@ const TASKS: &[(&str, &str)] = &[
     ),
     (
         "See the lines and texts that were drawn in the model",
-        "View, then Lines and texts. Click one to select it, for example to hide or delete it. The \
+        "View, then Lines and texts. Click one to select it, for example to colour, hide or delete it. The \
          button is grey if the file has none.",
     ),
     (
