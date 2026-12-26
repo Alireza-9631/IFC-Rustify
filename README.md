@@ -24,7 +24,7 @@ elements, change or delete them, check them, and save a new IFC file. Your origi
   makes PDF and DXF drawings, Excel tables and glTF files.
 - Is made to be used without a course: plain words, a name on every button, and help for the usual tasks.
 
-This is an early version (0.1). What is not drawn yet is listed under [3D geometry](#3d-geometry), and
+This is an early version (0.2). What is not drawn yet is listed under [3D geometry](#3d-geometry), and
 what comes next in the [roadmap](#roadmap). Please report what goes wrong under
 [Issues](https://github.com/Alireza-9631/IFC-Rustify/issues).
 
