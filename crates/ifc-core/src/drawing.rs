@@ -851,10 +851,18 @@ pub fn dxf(d: &Drawing, dims: &[Dim], letters: f64, fill: bool) -> Vec<u8> {
         .map(|k| ["CUT_", "VIEW_"].map(|s| format!("{s}{}", clean(k))))
         .collect();
     let mm = |x: f64| format!("{:.4}", x * 1000.0);
+    // Two percent signs start a special character; three are one percent sign.
+    let plain = |s: &str| s.replace("%%", "%%%%%%");
     let [lo, hi] = extent(d, dims, letters / 1000.0).unwrap_or_default();
     put(0, "SECTION");
     put(2, "HEADER");
-    for (name, code, value) in [("$ACADVER", 1, "AC1009"), ("$DWGCODEPAGE", 3, "ansi_1252")] {
+    for (name, code, value) in [
+        ("$ACADVER", 1, "AC1009"),
+        ("$DWGCODEPAGE", 3, "ansi_1252"),
+        // Millimetres.
+        ("$INSUNITS", 70, "4"),
+        ("$MEASUREMENT", 70, "1"),
+    ] {
         put(9, name);
         put(code, value);
     }
@@ -899,6 +907,21 @@ pub fn dxf(d: &Drawing, dims: &[Dim], letters: f64, fill: bool) -> Vec<u8> {
         put(6, "CONTINUOUS");
     }
     put(0, "ENDTAB");
+    // The usual font of CAD software has no letters such as ² or Ω.
+    put(0, "TABLE");
+    put(2, "STYLE");
+    put(70, "1");
+    put(0, "STYLE");
+    put(2, "IFC_TEXT");
+    put(70, "0");
+    put(40, "0.0");
+    put(41, "1.0");
+    put(50, "0.0");
+    put(71, "0");
+    put(42, "2.5");
+    put(3, "arial.ttf");
+    put(4, "");
+    put(0, "ENDTAB");
     put(0, "ENDSEC");
     put(0, "SECTION");
     put(2, "ENTITIES");
@@ -934,7 +957,8 @@ pub fn dxf(d: &Drawing, dims: &[Dim], letters: f64, fill: bool) -> Vec<u8> {
                 put(code + 20, "0.0");
             }
             put(40, &format!("{letters:.3}"));
-            put(1, line);
+            put(1, &plain(line));
+            put(7, "IFC_TEXT");
             put(72, "1");
             put(73, "2");
         }
@@ -959,7 +983,8 @@ pub fn dxf(d: &Drawing, dims: &[Dim], letters: f64, fill: bool) -> Vec<u8> {
             put(code + 20, "0.0");
         }
         put(40, &format!("{letters:.3}"));
-        put(1, &t.text);
+        put(1, &plain(&t.text));
+        put(7, "IFC_TEXT");
         put(50, &format!("{:.4}", t.turn.to_degrees()));
         put(72, "1");
         put(73, "2");

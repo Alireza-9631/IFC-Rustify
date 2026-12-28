@@ -82,5 +82,5 @@ cargo test --release -p ifc-app -- --ignored --nocapture how_fast
 - Annotations and loose surfaces from a real program. The test files were made by hand.
 - Attached documents: opening one with a click.
 - Curved shapes (advanced B-reps, NURBS) from a real program. The test bodies were made by hand.
-- Calculated quantities, compared with an independent program. Dimensions in a DXF, in a CAD program.
+- Calculated quantities, compared with an independent program.
 - Moving elements, turning and copying them while several files with different positions are open.

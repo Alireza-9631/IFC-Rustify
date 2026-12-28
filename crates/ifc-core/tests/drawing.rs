@@ -202,6 +202,19 @@ fn dimensions_take_room_and_are_written() {
         "{x}"
     );
     assert!(x.contains("\r\n4000\r\n"));
+    // It says that it is in millimetres, and its texts have a font with all letters.
+    assert!(x.contains("$INSUNITS\r\n70\r\n4\r\n") && x.contains("\r\narial.ttf\r\n"));
+    assert_eq!(
+        x.matches("\r\nTEXT\r\n8\r\n").count(),
+        x.matches("\r\n7\r\nIFC_TEXT\r\n").count()
+    );
+    // Two percent signs would start a special character.
+    let note = Dim::Note {
+        at: DVec2::ZERO,
+        text: "100%%d".into(),
+    };
+    let x = String::from_utf8(dxf(&d, &[note], 50.0, true)).unwrap();
+    assert!(x.contains("\r\n100%%%%%%d\r\n"));
 }
 
 /// Empty or nothing in reach: no crash.
